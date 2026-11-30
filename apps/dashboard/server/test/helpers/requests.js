@@ -137,6 +137,8 @@ export function fakeJellyfin({ apiKey = JF_KEY_DEFAULT } = {}) {
     calls: [],
     down: false,
     // fail[step] = 'network' | 'timeout' | 'lost' (applied, answer lost: POST /Users/New only) | HTTP status
+    //   | {applied: status} (POST /Users/New only: the user is made, then this status comes back)
+    onUsers: null, // (callCount) => void, run before each GET /Users answer
     fail: {},
     defaultPolicy: () => ({
       IsAdministrator: false,
@@ -169,7 +171,11 @@ export function fakeJellyfin({ apiKey = JF_KEY_DEFAULT } = {}) {
       if (f === 'network') throw networkError();
       if (f === 'timeout') return hangUntilAbort(init);
       if (typeof f === 'number') return json({ error: 'x' }, f);
-      if (step === 'users') return json(jf.users.map((x) => ({ ...x })));
+      if (step === 'users') {
+        jf.usersCalls = (jf.usersCalls ?? 0) + 1;
+        jf.onUsers?.(jf.usersCalls);
+        return json(jf.users.map((x) => ({ ...x })));
+      }
       if (step === 'libraries') return json(jf.libraries);
       if (step === 'create') {
         if (jf.users.some((x) => x.Name.toLowerCase() === String(body.Name).toLowerCase())) return json({ error: 'exists' }, 400);
@@ -179,6 +185,7 @@ export function fakeJellyfin({ apiKey = JF_KEY_DEFAULT } = {}) {
         jf.created.push(user.Id);
         jf.passwords[user.Id] = body.Password;
         if (f === 'lost') throw networkError();
+        if (f && typeof f === 'object' && f.applied) return json({ error: 'x' }, f.applied);
         return json(user);
       }
       const id = path.split('/')[2];

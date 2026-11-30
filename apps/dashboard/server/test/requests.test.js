@@ -739,18 +739,6 @@ test('review 2: a flood of new ids costs at most 3 pushes plus one summary; rows
   assert.ok(!Object.hasOwn(kept, fake[0]) && Object.hasOwn(kept, fake.at(-1)), 'the oldest went first');
 });
 
-test('review 3: after a clear create failure (HTTP 500), a hand-made user with that name is refused, not adopted', async (t) => {
-  const s = setup(t);
-  const { row } = await s.site.add();
-  await s.svc.poll();
-  s.jellyfin.fail.create = 500;
-  await assert.rejects(s.svc.approve(row.id, { username: 'jordan', preset: 'friend' }), { code: 'jellyfin-error' });
-  s.jellyfin.users.push({ Id: 'c0000000000000000000000000000001', Name: 'Jordan', Policy: s.jellyfin.defaultPolicy() }); // made by hand
-  await assert.rejects(s.svc.approve(row.id, { username: 'jordan', preset: 'friend' }), { status: 409, code: 'username-taken' });
-  assert.equal(s.jellyfin.created.length, 0);
-  assert.equal(s.jellyfin.passwords.c0000000000000000000000000000001, undefined, 'its password was never touched');
-});
-
 test('review 3: after an unclear create, a same-name user that existed before the POST is never adopted', async (t) => {
   const s = setup(t);
   const { row } = await s.site.add();
@@ -806,4 +794,99 @@ test('review 6: the access line passes the Worker rules whatever the library nam
   await s.svc.poll();
   await s.svc.approve(row.id, { username: 'jordan', preset: 'custom', libraries: odd.map((_, i) => `e00000000000000000000000000000b${i}`), maxBitrate: null, maxSessions: 2, downloads: false, canRequest: false });
   assert.equal(s.site.find(row.id).state, 'approved');
+});
+
+// ---- review round 2 (2026-11-30) ----------------------------------------------------------------------------
+
+for (const status of [500, 502, 504]) {
+  test(`round 2, 1: Jellyfin makes the user and answers ${status}: the retry adopts that user, sets the policy and password`, async (t) => {
+    const s = setup(t);
+    const { row, keys } = await s.site.add();
+    await s.svc.poll();
+    s.jellyfin.fail.create = { applied: status };
+    await assert.rejects(s.svc.approve(row.id, { username: 'jordan', preset: 'friend' }), { status: 502, code: 'jellyfin-error' });
+    const orphan = jordanUsers(s.jellyfin)[0];
+    assert.ok(orphan, 'Jellyfin did make it');
+    assert.equal(s.svc.store.job(row.id).creating, true, `${status} is unclear: creating stays`);
+    await s.svc.approve(row.id, {});
+    const { user, ticket } = await approved(s, keys, row.id); // one user, Friend policy, no password file left
+    assert.equal(user.Id, orphan.Id, 'that exact user');
+    assert.equal(s.jellyfin.passwords[orphan.Id], ticket.password, 'its password is the stored one');
+    assert.equal(s.svc.store.job(row.id).steps.find((x) => x.step === 'user-created').adopted, true);
+  });
+}
+
+test('round 2, 1: definite refusals (400, 401, 403, 404, 409, 422) mean nothing was made; 408 is unclear', async (t) => {
+  for (const status of [400, 401, 403, 404, 409, 422]) {
+    const s = setup(t);
+    const { row } = await s.site.add();
+    await s.svc.poll();
+    s.jellyfin.fail.create = status;
+    await assert.rejects(s.svc.approve(row.id, { username: 'jordan', preset: 'friend' }));
+    assert.equal(s.svc.store.job(row.id).creating, false, String(status));
+  }
+  const s = setup(t);
+  const { row } = await s.site.add();
+  await s.svc.poll();
+  s.jellyfin.fail.create = 408;
+  await assert.rejects(s.svc.approve(row.id, { username: 'jordan', preset: 'friend' }));
+  assert.equal(s.svc.store.job(row.id).creating, true, '408');
+});
+
+test('round 2, 1: a 500 on a duplicate name that existed before the POST (id in the snapshot) is refused, untouched', async (t) => {
+  const s = setup(t);
+  const { row } = await s.site.add();
+  await s.svc.poll();
+  const dupId = 'c0000000000000000000000000000003';
+  // Made between the username check (GET /Users #1) and the snapshot right before the POST (GET /Users #2).
+  s.jellyfin.onUsers = (n) => {
+    if (n === 2 && !s.jellyfin.users.some((u) => u.Id === dupId)) s.jellyfin.users.push({ Id: dupId, Name: 'Jordan', Policy: s.jellyfin.defaultPolicy() });
+  };
+  s.jellyfin.fail.create = 500;
+  await assert.rejects(s.svc.approve(row.id, { username: 'jordan', preset: 'friend' }), { code: 'jellyfin-error' });
+  assert.ok(s.svc.store.job(row.id).existingUserIds.includes(dupId));
+  await assert.rejects(s.svc.approve(row.id, {}), { status: 409, code: 'username-taken' });
+  assert.equal(s.jellyfin.created.length, 0);
+  assert.equal(s.jellyfin.passwords[dupId], undefined, 'its password was never set');
+  assert.equal(s.jellyfin.policies[dupId], undefined, 'its policy was never set');
+});
+
+test('round 2, 2: the row cap keeps every waiting request; answered rows fill the rest, newest first', async (t) => {
+  const s = setup(t);
+  const keys = await browserKeys();
+  const at = (m) => new Date(NOW - m * 60_000).toISOString();
+  const denied = Array.from({ length: 205 }, (_, i) => ({ id: `deny${String(i).padStart(18, '0')}`, name: 'x', username: null, contact: null, createdAt: at(1000 - i), pubKey: keys.pubKey, state: 'denied', answeredAt: at(500 - i), pickedUp: null }));
+  const waiting = { id: `wait${'0'.repeat(18)}`, name: 'Old friend', username: 'oldfriend', contact: null, createdAt: at(5000), pubKey: keys.pubKey, state: 'pending', answeredAt: null, pickedUp: null };
+  s.site.handle = async () => new Response(JSON.stringify({ requests: [...denied.slice().reverse(), waiting] }), { status: 200 }); // newest first, the pending one last
+  await s.svc.poll();
+  const list = s.svc.list().requests;
+  assert.equal(list.length, 200);
+  assert.equal(list[0].id, waiting.id, 'the waiting request is kept');
+  assert.deepEqual(s.pushes.map((p) => p.body), ['Old friend wants a streaming account.']);
+  assert.equal(s.svc.summary().pending, 1);
+  assert.ok(list.some((r) => r.id === denied.at(-1).id) && !list.some((r) => r.id === denied[0].id), 'the newest answered rows are the ones kept');
+});
+
+test('round 2, 3: trimming the pushed-ids never drops an id the site still lists', async (t) => {
+  const s = setup(t);
+  const { row } = await s.site.add(); // pushed first, so the oldest
+  await s.svc.poll();
+  assert.equal(s.pushes.length, 1);
+  const store = s.svc.store;
+  const live = store.requests();
+  for (let i = 0; i < 1000; i++) store.replace(live, { notify: [`newer${String(i).padStart(17, '0')}`], at: new Date(NOW + (i + 1) * 1000).toISOString() });
+  const kept = JSON.parse(fs.readFileSync(path.join(s.dir, 'requests/state.json'), 'utf8')).notified;
+  assert.equal(Object.keys(kept).length, 1000);
+  assert.ok(Object.hasOwn(kept, row.id), 'the live id stays although it is the oldest');
+  await s.make().poll();
+  assert.equal(s.pushes.length, 1, 'so it is never pushed again');
+});
+
+test('round 2, 4: the summary push says "1 new account request" for one', async (t) => {
+  const s = setup(t);
+  const keys = await browserKeys();
+  for (let i = 0; i < 4; i++) await s.site.add({ name: `Friend ${i}`, keys });
+  await s.svc.poll();
+  assert.equal(s.pushes.length, 4);
+  assert.deepEqual(s.pushes[3], { title: '1 new account request', body: '1 more person wants a streaming account. Open Requests to see it.', tag: 'account-requests', url: '/#requests' });
 });

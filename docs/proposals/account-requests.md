@@ -42,8 +42,9 @@ link can open it.
 - **Push:** a pending id seen for the first time is marked "pushed" in `state.json` **before** the push is sent,
   then one push: title "New account request", body "<name> wants a streaming account.", tag
   `account-request-<id>`, url `/#requests`. **At most 3 such pushes per poll;** more new ids in one poll get one
-  summary push ("N new account requests", tag `account-requests`). At most 200 rows are accepted per poll, and the
-  pushed-ids list keeps at most 1000 entries (the oldest go first). So a restart never pushes it again (at most once). It is not a drill, so
+  summary push ("1 new account request" / "N new account requests", tag `account-requests`). At most 200 rows
+  are kept per poll: every pending row first, then the newest answered rows. The pushed-ids list keeps at most 1000
+  entries; over that the oldest go first, but never an id the site still lists. So a restart never pushes it again (at most once). It is not a drill, so
   rehearsal mode doesn't change it. The service worker treats `#requests` as `#/requests` when it reuses a window.
 - When the site lists a request as approved while a local job still waits for its POST answer (the answer was
   lost), the job is marked done and its password file deleted. A password file of any answered request is deleted.
@@ -57,12 +58,13 @@ jellyseerr-imported | jellyseerr-failed (only when "can request titles") → sea
    `ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789` (`crypto.randomInt`, shown in groups of 4 with `-`) is
    written to `jobs/<id>.password` (0600) **before** the user exists.
 2. **user-created:** the ids of every Jellyfin user right before the POST are saved in the job
-   (`existingUserIds`) with `creating: true`, then `POST /Users/New {Name, Password}`. Any HTTP error status
-   (4xx or 5xx) clears `creating`: nothing was made, and the name is checked again next time. No answer (timeout,
-   dropped connection) or a 2xx without a usable id is unclear: `creating` stays, and the retry looks the name up
-   first. It adopts only a same-name user whose id is **not** in `existingUserIds`, that never signed in and is
+   (`existingUserIds`) with `creating: true`, then `POST /Users/New {Name, Password}`. Only a definite refusal
+   (400, 401, 403, 404, 409, 422) clears `creating`: nothing was made, and the name is checked again next time.
+   Everything else is unclear and keeps `creating`: any 5xx (Jellyfin makes the user and can then fail setting
+   its password; a proxy answers 502/504), 408, no answer, or a 2xx without a usable id. The retry looks the name
+   up first. It adopts only a same-name user whose id is **not** in `existingUserIds`, that never signed in and is
    not an administrator (its password is set to the stored one with `POST /Users/{id}/Password`); any other user
-   with that name stops the job (409 `username-taken`). **Never a second user.** Once a user exists (or
+   with that name stops the job (409 `username-taken`); with no such user it creates one. **Never a second user.** Once a user exists (or
    `creating` is set) the username and options are fixed: a retry with another name gets 409 `username-locked`, and
    a retry body may be `{}`.
 3. **policy-set:** `GET /Users/{id}`, then `POST /Users/{id}/Policy` with that user's **current** policy and only

@@ -24,6 +24,8 @@ export const STATES = ['pending', 'approved', 'denied', 'picked_up'];
 export const NOTE_MAX = 200;
 export const MAX_ROWS = 200; // rows accepted per poll (the site holds at most 50 pending)
 export const MAX_PUSHES = 3; // individual pushes per poll; beyond that one summary push
+const MAX_RAW_ROWS = 2000; // rows looked at per poll, before the cap
+const DEFINITE_REFUSAL = new Set([400, 401, 403, 404, 409, 422]);
 const USERS_CACHE_MS = 5000;
 const LIBRARIES_CACHE_MS = 60_000;
 export const USERNAME_RULE = '2 to 32 characters: a-z, 0-9, dot, dash or underscore.';
@@ -228,13 +230,19 @@ export function createRequests({ cfg, settings, push, log, clock = () => Date.no
       setStatus({ state, message, since: status.state === state ? status.since : now() });
       return;
     }
-    const rows = [];
+    const clean = [];
     let dropped = 0;
-    for (const r of raw.slice(0, MAX_ROWS)) {
-      const clean = sanitizeRow(r);
-      if (clean) rows.push(clean);
+    for (const r of raw.slice(0, MAX_RAW_ROWS)) {
+      const c = sanitizeRow(r);
+      if (c) clean.push(c);
       else dropped += 1;
     }
+    // Every waiting request first, then the newest answered ones up to the cap: the site lists answered rows for
+    // 30 days, newest first, and an old pending one must never fall off (review round 2).
+    const pending = clean.filter((r) => r.state === 'pending').slice(0, MAX_ROWS);
+    const answered = clean.filter((r) => r.state !== 'pending').slice(0, MAX_ROWS - pending.length);
+    const rows = [...pending, ...answered];
+    dropped += clean.length - rows.length;
     if (dropped) log?.warn('requests: rows dropped', { dropped });
     const fresh = rows.filter((r) => r.state === 'pending' && !store.wasNotified(r.id));
     store.replace(rows, { notify: fresh.map((r) => r.id), at: now() }); // marked before any push goes out
@@ -247,7 +255,13 @@ export function createRequests({ cfg, settings, push, log, clock = () => Date.no
     const rest = fresh.length - MAX_PUSHES;
     if (rest > 0) {
       try {
-        await push.send({ title: `${rest} new account requests`, body: `${rest} more people want a streaming account. Open Requests to see them all.`, tag: 'account-requests', url: PUSH_URL });
+        const one = rest === 1;
+        await push.send({
+          title: `${rest} new account request${one ? '' : 's'}`,
+          body: `${rest} more ${one ? 'person wants' : 'people want'} a streaming account. Open Requests to see ${one ? 'it' : 'them all'}.`,
+          tag: 'account-requests',
+          url: PUSH_URL,
+        });
       } catch (err) {
         log?.warn('account request push failed', { summary: rest, error: err?.message ?? String(err) });
       }
@@ -388,10 +402,11 @@ export function createRequests({ cfg, settings, push, log, clock = () => Date.no
     try {
       user = await jf.createUser(job.username, pw);
     } catch (err) {
-      // Jellyfin answered with an error status: nothing was made, so the username is checked again next time.
-      // No answer (timeout, dropped connection) or a 2xx without a usable id is unclear: `creating` stays and the
-      // retry uses the adopt rule above (review 3, 4).
-      if (err instanceof UpstreamError && ['http', 'unauthorized', 'conflict', 'not-found'].includes(err.kind)) {
+      // Only a definite refusal (400, 401, 403, 404, 409, 422) means nothing was made: the username is checked
+      // again next time. Everything else is unclear and keeps `creating`: a 5xx (Jellyfin makes the user, then
+      // can fail setting its password; a proxy answers 502/504), 408, no answer, or a 2xx without a usable id.
+      // The retry then uses the adopt rule above (review rounds 1-2).
+      if (err instanceof UpstreamError && DEFINITE_REFUSAL.has(err.status)) {
         job.creating = false;
         store.saveJob(job);
       }

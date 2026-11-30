@@ -67,10 +67,11 @@ export function createRequestStore({ dir, log, clock = () => Date.now(), fs = no
       const cutoff = clock() - NOTIFIED_KEEP_MS;
       const live = new Set(rows.map((r) => r.id));
       for (const [id, when] of Object.entries(state.notified)) if (!live.has(id) && Date.parse(when) < cutoff) delete state.notified[id];
+      // Over the cap, the oldest go first, but never an id the site still lists (it would be pushed again).
       const ids = Object.keys(state.notified);
       if (ids.length > NOTIFIED_MAX) {
-        ids.sort((a, b) => (Date.parse(state.notified[a]) || 0) - (Date.parse(state.notified[b]) || 0));
-        for (const id of ids.slice(0, ids.length - NOTIFIED_MAX)) delete state.notified[id];
+        const evictable = ids.filter((id) => !live.has(id)).sort((a, b) => (Date.parse(state.notified[a]) || 0) - (Date.parse(state.notified[b]) || 0));
+        for (const id of evictable.slice(0, ids.length - NOTIFIED_MAX)) delete state.notified[id];
       }
       save();
     },
