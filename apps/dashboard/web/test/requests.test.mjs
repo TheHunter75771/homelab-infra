@@ -290,3 +290,27 @@ test('sign-in address: watch.<host>/watch, a leading www. dropped, https only', 
   assert.equal(watchUrlFor('http://site.example'), null);
   assert.equal(watchUrlFor(''), null);
 });
+
+test('an unclear create with Jellyfin unreachable shows the "check Users first" warning on the request', async () => {
+  fake.setScenario('normal');
+  fake.resetRequests();
+  const b = await openApp({ base, hash: '#/requests/reqAAAAAAAAAAAAAAAAAA1', width: 390 });
+  try {
+    await b.until(() => b.button('Approve and create account')?.disabled === false, 'ready');
+    const message = 'Jellyfin was unreachable during creation; check Users for "jordan" before retrying.';
+    fake.failNextApprove({
+      status: 502,
+      body: {
+        error: message,
+        code: 'jellyfin-uncertain',
+        job: { status: 'failed', outcome: null, username: 'jordan', userCreated: false, steps: [{ step: 'username-checked' }], error: { code: 'jellyfin-uncertain', message, step: 'user-created' }, jellyseerr: null, access: null, preset: 'friend', uncertain: { at: new Date().toISOString(), message } },
+      },
+    });
+    b.click(b.button('Approve and create account'));
+    await b.until(() => b.$('.req-check[role="note"]')?.textContent.includes(message), 'warning');
+    assert.ok(b.button('Retry approval'), 'Retry is offered');
+    assert.deepEqual(b.errors, []);
+  } finally {
+    await b.close();
+  }
+});

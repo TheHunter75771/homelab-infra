@@ -61,10 +61,18 @@ jellyseerr-imported | jellyseerr-failed (only when "can request titles") → sea
    (`existingUserIds`) with `creating: true`, then `POST /Users/New {Name, Password}`. Only a definite refusal
    (400, 401, 403, 404, 409, 422) clears `creating`: nothing was made, and the name is checked again next time.
    Everything else is unclear and keeps `creating`: any 5xx (Jellyfin makes the user and can then fail setting
-   its password; a proxy answers 502/504), 408, no answer, or a 2xx without a usable id. The retry looks the name
-   up first. It adopts only a same-name user whose id is **not** in `existingUserIds`, that never signed in and is
-   not an administrator (its password is set to the stored one with `POST /Users/{id}/Password`); any other user
-   with that name stops the job (409 `username-taken`); with no such user it creates one. **Never a second user.** Once a user exists (or
+   its password; a proxy answers 502/504), 408, no answer, or a 2xx without a usable id. **An unclear create is
+   settled in the same run:** the job lists `/Users` again (3 tries over about 5 s).
+   - A same-name user whose id is **not** in `existingUserIds`, that never signed in and is not an administrator,
+     is ours: it is adopted at once (its password set to the stored one with `POST /Users/{id}/Password`, its id in
+     the step log as `user-created {userId, adopted: true, when: "same-run"}`), and the job goes on.
+   - Jellyfin answers and there is no such user: nothing was made; `creating` is cleared and the error returned
+     (any other user with that name: 409 `username-taken`).
+   - Jellyfin can't be reached at all: `creating` stays, `uncertainAt` records the time, and the error is 502
+     `jellyfin-uncertain`: "Jellyfin was unreachable during creation; check Users for "<name>" before retrying."
+     The job view carries `uncertain: {at, message}` and the Requests screen shows it. A later retry adopts only
+     under the same rule (not in the snapshot, never signed in, not an admin), refuses any other same-name user
+     (409), and creates the user when there is none. Never a second user. **Never a second user.** Once a user exists (or
    `creating` is set) the username and options are fixed: a retry with another name gets 409 `username-locked`, and
    a retry body may be `{}`.
 3. **policy-set:** `GET /Users/{id}`, then `POST /Users/{id}/Policy` with that user's **current** policy and only
@@ -87,7 +95,7 @@ jellyseerr-imported | jellyseerr-failed (only when "can request titles") → sea
 
 Errors come back as `{error, code, job}`: the message names the service and where the job stopped, and ends with
 "Retry picks up from there." when a retry will help. Codes: `username-invalid`, `invalid`, `username-taken`,
-`username-locked`, `answered`, `busy`, `off`, `jellyfin-key`, `bad-key`, `jellyfin-unreachable`, `jellyfin-error`,
+`username-locked`, `answered`, `busy`, `off`, `jellyfin-key`, `bad-key`, `jellyfin-unreachable`, `jellyfin-error`, `jellyfin-uncertain`,
 `jellyfin-unauthorized`, `worker-unreachable`, `worker-error`, `worker-unauthorized`.
 
 #### 11.8.4 Presets

@@ -40,6 +40,7 @@ function setup(t, { integrations = {}, fx = requestsFetch() } = {}) {
       clock: () => NOW,
       fetchImpl: fx.fetchImpl,
       timeoutMs: 300,
+      resolveDelayMs: 5,
       onChange: () => {
         changes += 1;
       },
@@ -385,7 +386,6 @@ test('approve: refused without the Jellyfin key, while answering another, with n
 const RESUME = [
   ['username check (GET /Users)', (s) => (s.jellyfin.fail.users = 'network'), 'jellyfin-unreachable', null],
   ['create, nothing made (timeout)', (s) => (s.jellyfin.fail.create = 'timeout'), 'jellyfin-unreachable', 'user-created'],
-  ['create, made but the answer was lost', (s) => (s.jellyfin.fail.create = 'lost'), 'jellyfin-unreachable', 'user-created'],
   ['create refused (HTTP 500)', (s) => (s.jellyfin.fail.create = 500), 'jellyfin-error', 'user-created'],
   ['read the new user', (s) => (s.jellyfin.fail.user = 'network'), 'jellyfin-unreachable', 'policy-set'],
   ['set the policy', (s) => (s.jellyfin.fail.policy = 503), 'jellyfin-error', 'policy-set'],
@@ -455,17 +455,6 @@ test('approve: after a user was made, a retry keeps its username; the poll finis
   assert.equal(s.svc.store.hasPassword(row.id), false);
   assert.equal(s.svc.list().requests[0].job.status, 'done');
   await approved(s, keys, row.id);
-});
-
-test('approve: a user found by name after an unclear create is adopted only if it never signed in and is not an admin', async (t) => {
-  const s = setup(t);
-  const { row } = await s.site.add();
-  await s.svc.poll();
-  s.jellyfin.fail.create = 'lost';
-  await assert.rejects(s.svc.approve(row.id, { username: 'jordan', preset: 'friend' }));
-  jordanUsers(s.jellyfin)[0].LastLoginDate = '2026-11-30T11:00:00Z'; // someone signed in with it meanwhile
-  await assert.rejects(s.svc.approve(row.id, { username: 'jordan', preset: 'friend' }), { status: 409, code: 'username-taken' });
-  assert.equal(s.jellyfin.created.length, 1, 'never a second user');
 });
 
 test('approve: refused when the request was answered elsewhere', async (t) => {
@@ -739,42 +728,6 @@ test('review 2: a flood of new ids costs at most 3 pushes plus one summary; rows
   assert.ok(!Object.hasOwn(kept, fake[0]) && Object.hasOwn(kept, fake.at(-1)), 'the oldest went first');
 });
 
-test('review 3: after an unclear create, a same-name user that existed before the POST is never adopted', async (t) => {
-  const s = setup(t);
-  const { row } = await s.site.add();
-  await s.svc.poll();
-  s.jellyfin.users.push({ Id: 'c0000000000000000000000000000002', Name: 'jordan-old', Policy: s.jellyfin.defaultPolicy() });
-  s.jellyfin.fail.create = 'timeout';
-  await assert.rejects(s.svc.approve(row.id, { username: 'jordan', preset: 'friend' }), { code: 'jellyfin-unreachable' });
-  const job = s.svc.store.job(row.id);
-  assert.ok(job.creating && job.existingUserIds.includes('c0000000000000000000000000000002'), 'the ids before the POST are in the job');
-  s.jellyfin.users.at(-1).Name = 'jordan'; // renamed by hand to the same name meanwhile
-  await assert.rejects(s.svc.approve(row.id, {}), { status: 409, code: 'username-taken' });
-  assert.equal(s.jellyfin.created.length, 0);
-  assert.equal(s.jellyfin.passwords.c0000000000000000000000000000002, undefined);
-});
-
-test('review 4: a 200 from POST /Users/New without a usable id is unclear: the retry adopts the user it made', async (t) => {
-  const s = setup(t);
-  const { row, keys } = await s.site.add();
-  await s.svc.poll();
-  const real = s.jellyfin.handle;
-  let once = true;
-  s.jellyfin.handle = async (u, init) => {
-    const res = await real(u, init);
-    if (once && init.method === 'POST' && u.pathname.endsWith('/Users/New')) {
-      once = false;
-      return new Response(JSON.stringify({ Name: 'jordan' }), { status: 200 }); // made, but no Id in the answer
-    }
-    return res;
-  };
-  await assert.rejects(s.svc.approve(row.id, { username: 'jordan', preset: 'friend' }), { code: 'jellyfin-error' });
-  assert.equal(s.svc.store.job(row.id).creating, true, '`creating` stays');
-  await s.svc.approve(row.id, {});
-  await approved(s, keys, row.id);
-  assert.equal(s.svc.store.job(row.id).steps.find((x) => x.step === 'user-created').adopted, true);
-});
-
 test('review 5: the sign-in address drops a leading www.', () => {
   assert.equal(watchUrlFor('https://www.site.example.test'), 'https://watch.site.example.test/watch');
   assert.equal(watchUrlFor('https://WWW.site.example.test'), 'https://watch.site.example.test/watch');
@@ -798,58 +751,6 @@ test('review 6: the access line passes the Worker rules whatever the library nam
 
 // ---- review round 2 (2026-11-30) ----------------------------------------------------------------------------
 
-for (const status of [500, 502, 504]) {
-  test(`round 2, 1: Jellyfin makes the user and answers ${status}: the retry adopts that user, sets the policy and password`, async (t) => {
-    const s = setup(t);
-    const { row, keys } = await s.site.add();
-    await s.svc.poll();
-    s.jellyfin.fail.create = { applied: status };
-    await assert.rejects(s.svc.approve(row.id, { username: 'jordan', preset: 'friend' }), { status: 502, code: 'jellyfin-error' });
-    const orphan = jordanUsers(s.jellyfin)[0];
-    assert.ok(orphan, 'Jellyfin did make it');
-    assert.equal(s.svc.store.job(row.id).creating, true, `${status} is unclear: creating stays`);
-    await s.svc.approve(row.id, {});
-    const { user, ticket } = await approved(s, keys, row.id); // one user, Friend policy, no password file left
-    assert.equal(user.Id, orphan.Id, 'that exact user');
-    assert.equal(s.jellyfin.passwords[orphan.Id], ticket.password, 'its password is the stored one');
-    assert.equal(s.svc.store.job(row.id).steps.find((x) => x.step === 'user-created').adopted, true);
-  });
-}
-
-test('round 2, 1: definite refusals (400, 401, 403, 404, 409, 422) mean nothing was made; 408 is unclear', async (t) => {
-  for (const status of [400, 401, 403, 404, 409, 422]) {
-    const s = setup(t);
-    const { row } = await s.site.add();
-    await s.svc.poll();
-    s.jellyfin.fail.create = status;
-    await assert.rejects(s.svc.approve(row.id, { username: 'jordan', preset: 'friend' }));
-    assert.equal(s.svc.store.job(row.id).creating, false, String(status));
-  }
-  const s = setup(t);
-  const { row } = await s.site.add();
-  await s.svc.poll();
-  s.jellyfin.fail.create = 408;
-  await assert.rejects(s.svc.approve(row.id, { username: 'jordan', preset: 'friend' }));
-  assert.equal(s.svc.store.job(row.id).creating, true, '408');
-});
-
-test('round 2, 1: a 500 on a duplicate name that existed before the POST (id in the snapshot) is refused, untouched', async (t) => {
-  const s = setup(t);
-  const { row } = await s.site.add();
-  await s.svc.poll();
-  const dupId = 'c0000000000000000000000000000003';
-  // Made between the username check (GET /Users #1) and the snapshot right before the POST (GET /Users #2).
-  s.jellyfin.onUsers = (n) => {
-    if (n === 2 && !s.jellyfin.users.some((u) => u.Id === dupId)) s.jellyfin.users.push({ Id: dupId, Name: 'Jordan', Policy: s.jellyfin.defaultPolicy() });
-  };
-  s.jellyfin.fail.create = 500;
-  await assert.rejects(s.svc.approve(row.id, { username: 'jordan', preset: 'friend' }), { code: 'jellyfin-error' });
-  assert.ok(s.svc.store.job(row.id).existingUserIds.includes(dupId));
-  await assert.rejects(s.svc.approve(row.id, {}), { status: 409, code: 'username-taken' });
-  assert.equal(s.jellyfin.created.length, 0);
-  assert.equal(s.jellyfin.passwords[dupId], undefined, 'its password was never set');
-  assert.equal(s.jellyfin.policies[dupId], undefined, 'its policy was never set');
-});
 
 test('round 2, 2: the row cap keeps every waiting request; answered rows fill the rest, newest first', async (t) => {
   const s = setup(t);
@@ -889,4 +790,114 @@ test('round 2, 4: the summary push says "1 new account request" for one', async 
   await s.svc.poll();
   assert.equal(s.pushes.length, 4);
   assert.deepEqual(s.pushes[3], { title: '1 new account request', body: '1 more person wants a streaming account. Open Requests to see it.', tag: 'account-requests', url: '/#requests' });
+});
+
+// ---- round 3: an unclear create is settled in the same run ---------------------------------------------------
+
+for (const [label, fail] of [['answers 500', { applied: 500 }], ['answers 502', { applied: 502 }], ['answers 504', { applied: 504 }], ['answer is lost', 'lost']]) {
+  test(`round 3: Jellyfin makes the user and the ${label}: adopted in the same run, policy and password set`, async (t) => {
+    const s = setup(t);
+    const { row, keys } = await s.site.add();
+    await s.svc.poll();
+    s.jellyfin.fail.create = fail;
+    const res = await s.svc.approve(row.id, { username: 'jordan', preset: 'friend' });
+    assert.equal(res.request.state, 'approved', 'no retry needed');
+    const { user, ticket } = await approved(s, keys, row.id); // one user, Friend policy, no password file
+    assert.equal(s.jellyfin.passwords[user.Id], ticket.password);
+    const step = s.svc.store.job(row.id).steps.find((x) => x.step === 'user-created');
+    assert.deepEqual([step.userId, step.adopted, step.when], [user.Id, true, 'same-run'], 'its id is in the step log');
+  });
+}
+
+test('round 3: a 2xx without a usable id is unclear too: adopted in the same run', async (t) => {
+  const s = setup(t);
+  const { row, keys } = await s.site.add();
+  await s.svc.poll();
+  const real = s.jellyfin.handle;
+  let once = true;
+  s.jellyfin.handle = async (u, init) => {
+    const res = await real(u, init);
+    if (once && init.method === 'POST' && u.pathname.endsWith('/Users/New')) {
+      once = false;
+      return new Response(JSON.stringify({ Name: 'jordan' }), { status: 200 });
+    }
+    return res;
+  };
+  await s.svc.approve(row.id, { username: 'jordan', preset: 'friend' });
+  await approved(s, keys, row.id);
+});
+
+test('round 3: an unclear answer with nothing made is cleared in the same run; definite refusals clear at once', async (t) => {
+  for (const fail of [500, 502, 408, 'timeout']) {
+    const s = setup(t);
+    const { row } = await s.site.add();
+    await s.svc.poll();
+    s.jellyfin.fail.create = fail;
+    const before = s.jellyfin.calls.length;
+    await assert.rejects(s.svc.approve(row.id, { username: 'jordan', preset: 'friend' }), { status: 502 });
+    const job = s.svc.store.job(row.id);
+    assert.deepEqual([job.creating, job.uncertainAt ?? null], [false, null], String(fail));
+    assert.ok(s.jellyfin.calls.slice(before).filter((c) => c.path === '/Users').length >= 3, 'snapshot, then a re-list after the create');
+    assert.equal(s.jellyfin.created.length, 0);
+    await s.svc.approve(row.id, { username: 'jordan', preset: 'friend' }); // nothing was made: a plain retry
+    assert.equal(s.jellyfin.created.length, 1);
+  }
+  for (const status of [400, 401, 403, 404, 409, 422]) {
+    const s = setup(t);
+    const { row } = await s.site.add();
+    await s.svc.poll();
+    s.jellyfin.fail.create = status;
+    await assert.rejects(s.svc.approve(row.id, { username: 'jordan', preset: 'friend' }));
+    assert.equal(s.svc.store.job(row.id).creating, false, String(status));
+  }
+});
+
+test('round 3: a duplicate name that existed before the POST (id in the snapshot) is refused in the same run, untouched', async (t) => {
+  const s = setup(t);
+  const { row } = await s.site.add();
+  await s.svc.poll();
+  const dupId = 'c0000000000000000000000000000003';
+  // made between the username check (GET /Users #1) and the snapshot right before the POST (#2)
+  s.jellyfin.onUsers = (n) => {
+    if (n === 2 && !s.jellyfin.users.some((u) => u.Id === dupId)) s.jellyfin.users.push({ Id: dupId, Name: 'Jordan', Policy: s.jellyfin.defaultPolicy() });
+  };
+  s.jellyfin.fail.create = 500;
+  await assert.rejects(s.svc.approve(row.id, { username: 'jordan', preset: 'friend' }), { status: 409, code: 'username-taken' });
+  assert.ok(s.svc.store.job(row.id).existingUserIds.includes(dupId));
+  assert.equal(s.jellyfin.created.length, 0);
+  assert.equal(s.jellyfin.passwords[dupId], undefined, 'its password was never set');
+  assert.equal(s.jellyfin.policies[dupId], undefined, 'its policy was never set');
+});
+
+test('round 3: Jellyfin down right after the create: stays unclear, says so, and a later retry adopts only under the rule', async (t) => {
+  const s = setup(t);
+  const { row, keys } = await s.site.add();
+  await s.svc.poll();
+  s.jellyfin.fail.create = 'lost-then-down';
+  const err = await s.svc.approve(row.id, { username: 'jordan', preset: 'friend' }).then(() => assert.fail('should fail'), (e) => e);
+  assert.deepEqual([err.status, err.code], [502, 'jellyfin-uncertain']);
+  assert.equal(err.message, 'Jellyfin was unreachable during creation; check Users for "jordan" before retrying.');
+  const job = s.svc.store.job(row.id);
+  assert.equal(job.creating, true);
+  assert.equal(job.uncertainAt, new Date(NOW).toISOString(), 'the time of the unclear create is kept');
+  const view = s.svc.list().requests[0].job;
+  assert.deepEqual(view.uncertain, { at: job.uncertainAt, message: err.message }, 'the UI gets the warning');
+  assert.equal(view.error.code, 'jellyfin-uncertain');
+  // Jellyfin is back; the user it made never signed in and wasn't in the snapshot: the retry adopts it
+  s.jellyfin.down = false;
+  await s.svc.approve(row.id, {});
+  await approved(s, keys, row.id);
+  assert.equal(s.svc.list().requests[0].job.uncertain, null);
+});
+
+test('round 3: after an unreachable create, a same-name user that signed in meanwhile is refused, never a second user', async (t) => {
+  const s = setup(t);
+  const { row } = await s.site.add();
+  await s.svc.poll();
+  s.jellyfin.fail.create = 'lost-then-down';
+  await assert.rejects(s.svc.approve(row.id, { username: 'jordan', preset: 'friend' }), { code: 'jellyfin-uncertain' });
+  s.jellyfin.down = false;
+  jordanUsers(s.jellyfin)[0].LastLoginDate = '2026-11-30T11:00:00Z';
+  await assert.rejects(s.svc.approve(row.id, {}), { status: 409, code: 'username-taken' });
+  assert.equal(s.jellyfin.created.length, 1, 'never a second user');
 });

@@ -205,6 +205,8 @@ function Detail({ r, libs, ctx, lock, actions, now }) {
       </fieldset>
     </div>
 
+    ${job?.uncertain &&
+    html`<span class="req-check tc tone-warn" role="note"><${Icon} name="warning" />${job.uncertain.message}</span>`}
     ${errText &&
     html`<div class="err-panel" role="alert">
       <span class="err-title"><${Icon} name="warning-octagon" />${failed?.userCreated ? 'Stopped part way' : "Couldn't approve"}</span>

@@ -131,7 +131,10 @@ const STEP_WORDS = {
   posted: 'sending the answer to the request site',
 };
 
-export function createRequests({ cfg, settings, push, log, clock = () => Date.now(), fetchImpl = globalThis.fetch, onChange = () => {}, pollMs = POLL_MS, timeoutMs = 10_000 }) {
+export const RESOLVE_TRIES = 3;
+export const uncertainMessage = (name) => `Jellyfin was unreachable during creation; check Users for "${name}" before retrying.`;
+
+export function createRequests({ cfg, settings, push, log, clock = () => Date.now(), fetchImpl = globalThis.fetch, onChange = () => {}, pollMs = POLL_MS, timeoutMs = 10_000, resolveDelayMs = 2500 }) {
   const store = createRequestStore({ dir: path.join(cfg.stateDir, 'requests'), log, clock });
   const conf = () => {
     const it = settings.get().integrations ?? {};
@@ -343,6 +346,7 @@ export function createRequests({ cfg, settings, push, log, clock = () => Date.no
       jellyseerr: job.jellyseerr ?? null,
       access: job.access ?? null,
       preset: job.options?.preset ?? null,
+      uncertain: job.uncertainAt && !job.done ? { at: job.uncertainAt, message: uncertainMessage(job.username) } : null,
     };
   }
   function rowView(r, jobIds = new Set(store.jobIds())) {
@@ -368,6 +372,55 @@ export function createRequests({ cfg, settings, push, log, clock = () => Date.no
     store.saveJob(job);
   }
 
+  // A same-name user is ours only if it wasn't there right before the POST (its id is not in existingUserIds),
+  // never signed in, and is not an admin.
+  const takenMessage = (name) => `A Jellyfin user named "${name}" already exists and is not the one this dashboard made. Deny this request, or delete that user first.`;
+  function candidate(list, job) {
+    const found = byName(list, job.username);
+    if (!found) return null;
+    const ours = Array.isArray(job.existingUserIds) && !job.existingUserIds.includes(found.Id) && found.Policy?.IsAdministrator !== true && !found.LastLoginDate;
+    return { found, ours };
+  }
+  async function adopt(job, found, pw, when) {
+    await jellyfin().setPassword(found.Id, pw);
+    job.userId = found.Id;
+    job.creating = false;
+    job.uncertainAt = null;
+    caches.users = null;
+    record(job, 'user-created', { userId: found.Id, adopted: true, when });
+  }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // Right after an unclear create, in the same run: list the users again (RESOLVE_TRIES times over about 5 s).
+  // Ours is there -> adopt it now. Jellyfin answers and it isn't -> nothing was made. Jellyfin never answers ->
+  // the create stays unclear (`creating`, `uncertainAt`) and the owner is told to look in Jellyfin first.
+  async function resolveCreate(job, pw, err) {
+    for (let i = 0; i < RESOLVE_TRIES; i++) {
+      if (i) await sleep(resolveDelayMs);
+      let list;
+      try {
+        list = await jellyfin().users();
+      } catch {
+        continue;
+      }
+      const c = candidate(list, job);
+      if (c?.ours) {
+        await adopt(job, c.found, pw, 'same-run');
+        log?.warn('requests: unclear create resolved, user adopted', { request: job.id, kind: err?.kind ?? null, status: err?.status ?? null });
+        return true;
+      }
+      job.creating = false;
+      job.uncertainAt = null;
+      store.saveJob(job);
+      if (c) throw new RequestError(409, 'username-taken', takenMessage(job.username));
+      throw err;
+    }
+    job.uncertainAt = now();
+    store.saveJob(job);
+    log?.warn('requests: create unclear and Jellyfin unreachable', { request: job.id });
+    throw new RequestError(502, 'jellyfin-uncertain', uncertainMessage(job.username));
+  }
+
   async function stepCreate(job) {
     const jf = jellyfin();
     let pw = store.readPassword(job.id);
@@ -376,20 +429,12 @@ export function createRequests({ cfg, settings, push, log, clock = () => Date.no
       store.writePassword(job.id, pw);
     }
     if (job.creating) {
-      // An earlier try sent POST /Users/New and never got a clear answer: the user may exist. Never make a second
-      // one. Adopt only a same-name user that wasn't there before that POST (its id is not in existingUserIds),
-      // never signed in, and is not an admin (review 3).
-      const found = byName(await users(true), job.username);
-      if (found) {
-        const before = new Set(Array.isArray(job.existingUserIds) ? job.existingUserIds : null);
-        const known = Array.isArray(job.existingUserIds);
-        if (!known || before.has(found.Id) || found.Policy?.IsAdministrator === true || found.LastLoginDate) {
-          throw new RequestError(409, 'username-taken', `A Jellyfin user named "${job.username}" already exists and is not the one this dashboard made. Deny this request, or delete that user first.`);
-        }
-        await jf.setPassword(found.Id, pw);
-        job.userId = found.Id;
-        job.creating = false;
-        record(job, 'user-created', { userId: found.Id, adopted: true });
+      // A create whose outcome Jellyfin couldn't tell us (it was unreachable): the user may exist. Never make a
+      // second one: adopt it only under the rule above, refuse any other user with that name.
+      const c = candidate(await users(true), job);
+      if (c && !c.ours) throw new RequestError(409, 'username-taken', takenMessage(job.username));
+      if (c) {
+        await adopt(job, c.found, pw, 'retry');
         return;
       }
     }
@@ -409,7 +454,9 @@ export function createRequests({ cfg, settings, push, log, clock = () => Date.no
       if (err instanceof UpstreamError && DEFINITE_REFUSAL.has(err.status)) {
         job.creating = false;
         store.saveJob(job);
+        throw err;
       }
+      if (await resolveCreate(job, pw, err)) return;
       throw err;
     }
     job.userId = user.Id;

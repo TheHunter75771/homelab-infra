@@ -185,6 +185,10 @@ export function fakeJellyfin({ apiKey = JF_KEY_DEFAULT } = {}) {
         jf.created.push(user.Id);
         jf.passwords[user.Id] = body.Password;
         if (f === 'lost') throw networkError();
+        if (f === 'lost-then-down') {
+          jf.down = true; // Jellyfin goes away right after making the user
+          throw networkError();
+        }
         if (f && typeof f === 'object' && f.applied) return json({ error: 'x' }, f.applied);
         return json(user);
       }
