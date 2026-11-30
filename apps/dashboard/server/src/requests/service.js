@@ -461,6 +461,7 @@ export function createRequests({ cfg, settings, push, log, clock = () => Date.no
     }
     job.userId = user.Id;
     job.creating = false;
+    job.uncertainAt = null; // a retry made the user itself: no stale "check Users" warning
     caches.users = null;
     record(job, 'user-created', { userId: user.Id });
   }

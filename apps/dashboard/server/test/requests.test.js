@@ -901,3 +901,22 @@ test('round 3: after an unreachable create, a same-name user that signed in mean
   await assert.rejects(s.svc.approve(row.id, {}), { status: 409, code: 'username-taken' });
   assert.equal(s.jellyfin.created.length, 1, 'never a second user');
 });
+
+test('round 3 nit: a retry that creates the user itself drops the stale "check Users" warning', async (t) => {
+  const s = setup(t);
+  const { row, keys } = await s.site.add();
+  await s.svc.poll();
+  s.jellyfin.fail.create = 'down'; // nothing made, and Jellyfin unreachable for the re-list
+  await assert.rejects(s.svc.approve(row.id, { username: 'jordan', preset: 'friend' }), { code: 'jellyfin-uncertain' });
+  assert.ok(s.svc.list().requests[0].job.uncertain, 'the warning is shown');
+  s.jellyfin.down = false;
+  s.jellyfin.fail.policy = 500; // the retry creates the user, then stops later
+  await assert.rejects(s.svc.approve(row.id, {}), { code: 'jellyfin-error' });
+  assert.equal(s.jellyfin.created.length, 1);
+  const view = s.svc.list().requests[0].job;
+  assert.equal(view.uncertain, null, 'no stale warning');
+  assert.equal(view.error.step, 'policy-set');
+  assert.equal(s.svc.store.job(row.id).uncertainAt, null);
+  await s.svc.approve(row.id, {});
+  await approved(s, keys, row.id);
+});

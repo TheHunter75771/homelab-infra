@@ -170,6 +170,10 @@ export function fakeJellyfin({ apiKey = JF_KEY_DEFAULT } = {}) {
       if (f) delete jf.fail[step]; // fails once
       if (f === 'network') throw networkError();
       if (f === 'timeout') return hangUntilAbort(init);
+      if (f === 'down') {
+        jf.down = true; // Jellyfin goes away before making anything
+        throw networkError();
+      }
       if (typeof f === 'number') return json({ error: 'x' }, f);
       if (step === 'users') {
         jf.usersCalls = (jf.usersCalls ?? 0) + 1;
