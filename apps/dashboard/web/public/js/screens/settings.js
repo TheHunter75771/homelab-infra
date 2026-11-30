@@ -2,6 +2,7 @@ import { html, Icon, Btn, Reason } from '../ui.js';
 import { useState, useEffect } from '../../vendor/hooks.mjs';
 import { renewals, pick } from '../model.js';
 import { fmtDaysLeft, shortImage, dayKey } from '../format.js';
+import { watchUrlFor } from '../requests.js';
 
 const RUNBOOKS = [
   'Failed boot gate',
@@ -132,6 +133,7 @@ function RequestSite({ state, ctx, actions }) {
   useEffect(() => setUrl(saved), [saved]);
   const off = Boolean(ctx.paused);
   const urlOk = /^https:\/\/[^\s/?#]+\/?$/.test(url.trim());
+  const watch = watchUrlFor(urlOk ? url.trim() : saved);
   const saveUrl = async (e) => {
     e.preventDefault();
     if (url.trim() === saved) return;
@@ -148,6 +150,8 @@ function RequestSite({ state, ctx, actions }) {
         <${Btn} type="submit" icon="check" label="Save" reason=${off ? 'Paused' : url.trim() === saved ? 'No change' : url.trim() && !urlOk ? 'Use https://' : null} />
       </span>
     </form>
+    ${watch && html`<span class="caption">Friends sign in at <span class="mono">${watch}</span>. If that host is wrong, the site address is wrong.</span>`}
+    <span class="caption">Changing the address clears the token: enter it again after saving.</span>
     <${KeyField} id="requests" field="requestsToken" label="Admin token" info=${info} disabled=${off} actions=${actions} />
   </section>`;
 }

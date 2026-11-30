@@ -85,11 +85,16 @@ export function createSettings({ stateDir, log }) {
       if (!it || typeof it !== 'object' || Array.isArray(it)) throw new SettingsError('integrations must be an object');
       for (const [field, value] of Object.entries(it)) {
         if (field === 'requestsUrl') {
+          let url;
           try {
-            next.integrations.requestsUrl = normalizeSiteUrl(value);
+            url = normalizeSiteUrl(value);
           } catch (err) {
             throw new SettingsError(err.message);
           }
+          // A new address drops the token: it must be entered again, so it can never follow the address to
+          // another host (review 1). A token in the same patch is that re-entry.
+          if (!fromDisk && url !== base.integrations.requestsUrl && !Object.hasOwn(it, 'requestsToken')) next.integrations.requestsToken = '';
+          next.integrations.requestsUrl = url;
           continue;
         }
         if (!Object.hasOwn(KEY_FIELDS, field)) throw new SettingsError(`unknown integration field ${field}`);

@@ -124,15 +124,23 @@ export function qualityLabel(bitrate) {
   return `${Math.round(bitrate / 1e5) / 10} Mbps`;
 }
 
-// "Movies and Shows · up to 1080p · up to 2 screens". requestsOk: the Jellyseerr login was made.
+// No control, zero-width, bidi or line-separator characters, no < or >; single spaces (the Worker's access rules).
+export const accessText = (s) =>
+  String(s)
+    .replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff<>]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+// "Movies and Shows · up to 1080p · up to 2 screens". requestsOk: the Jellyseerr login was made. Always 1-200
+// characters that pass the Worker's rules, whatever the library names (review 6).
 export function accessSummary(opts, { requestsOk = false } = {}) {
-  const clean = (s) => String(s).replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, 40);
+  const clean = (s) => accessText(s).slice(0, 40).trim();
   const parts = [opts.allLibraries ? 'All libraries' : joinAnd(opts.libraryNames.map(clean).filter(Boolean)) || 'Some libraries'];
   const q = qualityLabel(opts.maxBitrate);
   if (q) parts.push(`up to ${q}`);
   parts.push(`up to ${opts.maxSessions} screen${opts.maxSessions === 1 ? '' : 's'}`);
   if (opts.downloads) parts.push('downloads allowed');
   if (opts.canRequest && requestsOk) parts.push('can request titles');
-  const text = parts.join(' · ');
+  const text = accessText(parts.join(' · '));
   return text.length > 200 ? `${text.slice(0, 199)}…` : text;
 }

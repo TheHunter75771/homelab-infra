@@ -22,7 +22,8 @@ export const MAX_BACKOFF_MS = 15 * 60_000;
 export const PUSH_URL = '/#requests';
 export const STATES = ['pending', 'approved', 'denied', 'picked_up'];
 export const NOTE_MAX = 200;
-const MAX_ROWS = 500;
+export const MAX_ROWS = 200; // rows accepted per poll (the site holds at most 50 pending)
+export const MAX_PUSHES = 3; // individual pushes per poll; beyond that one summary push
 const USERS_CACHE_MS = 5000;
 const LIBRARIES_CACHE_MS = 60_000;
 export const USERNAME_RULE = '2 to 32 characters: a-z, 0-9, dot, dash or underscore.';
@@ -96,11 +97,11 @@ export function normalizeSiteUrl(value) {
 }
 
 // Where the friend signs in, sent inside the sealed ticket: the "watch." host of the request site, path /watch
-// (contract C1). Derived, so no real host name lives in this public repo.
+// (contract C1). Derived, so no real host name lives in this public repo. A leading "www." is dropped first.
 export function watchUrlFor(siteUrl) {
   try {
     const u = new URL(siteUrl);
-    return `https://watch.${u.hostname}/watch`;
+    return `https://watch.${u.hostname.replace(/^www\./i, '')}/watch`;
   } catch {
     return null;
   }
@@ -241,7 +242,17 @@ export function createRequests({ cfg, settings, push, log, clock = () => Date.no
     failures = 0;
     reconcile(rows);
     setStatus({ state: 'ok', message: null, since: null });
-    for (const r of fresh) await notify(r);
+    // A flood of new ids (a broken or hostile site) costs at most MAX_PUSHES + 1 pushes per poll (review 2).
+    for (const r of fresh.slice(0, MAX_PUSHES)) await notify(r);
+    const rest = fresh.length - MAX_PUSHES;
+    if (rest > 0) {
+      try {
+        await push.send({ title: `${rest} new account requests`, body: `${rest} more people want a streaming account. Open Requests to see them all.`, tag: 'account-requests', url: PUSH_URL });
+      } catch (err) {
+        log?.warn('account request push failed', { summary: rest, error: err?.message ?? String(err) });
+      }
+      log?.info('account request summary push', { requests: rest });
+    }
   }
 
   function poll() {
@@ -351,10 +362,14 @@ export function createRequests({ cfg, settings, push, log, clock = () => Date.no
       store.writePassword(job.id, pw);
     }
     if (job.creating) {
-      // An earlier try sent POST /Users/New and never heard back: the user may exist. Never make a second one.
+      // An earlier try sent POST /Users/New and never got a clear answer: the user may exist. Never make a second
+      // one. Adopt only a same-name user that wasn't there before that POST (its id is not in existingUserIds),
+      // never signed in, and is not an admin (review 3).
       const found = byName(await users(true), job.username);
       if (found) {
-        if (found.Policy?.IsAdministrator === true || found.LastLoginDate) {
+        const before = new Set(Array.isArray(job.existingUserIds) ? job.existingUserIds : null);
+        const known = Array.isArray(job.existingUserIds);
+        if (!known || before.has(found.Id) || found.Policy?.IsAdministrator === true || found.LastLoginDate) {
           throw new RequestError(409, 'username-taken', `A Jellyfin user named "${job.username}" already exists and is not the one this dashboard made. Deny this request, or delete that user first.`);
         }
         await jf.setPassword(found.Id, pw);
@@ -364,14 +379,19 @@ export function createRequests({ cfg, settings, push, log, clock = () => Date.no
         return;
       }
     }
+    // The users that exist right before the POST: whatever appears later with this name and an id outside this
+    // set can only be ours (or someone's in the same seconds, which the sign-in check then catches).
+    job.existingUserIds = (await users(true)).map((x) => x.Id).filter((x) => typeof x === 'string').slice(0, 5000);
     job.creating = true;
     store.saveJob(job);
     let user;
     try {
       user = await jf.createUser(job.username, pw);
     } catch (err) {
-      // Jellyfin said no (4xx): nothing was made, so the username is checked again on the next try.
-      if (err instanceof UpstreamError && err.kind !== 'timeout' && err.kind !== 'network' && Number.isInteger(err.status) && err.status < 500) {
+      // Jellyfin answered with an error status: nothing was made, so the username is checked again next time.
+      // No answer (timeout, dropped connection) or a 2xx without a usable id is unclear: `creating` stays and the
+      // retry uses the adopt rule above (review 3, 4).
+      if (err instanceof UpstreamError && ['http', 'unauthorized', 'conflict', 'not-found'].includes(err.kind)) {
         job.creating = false;
         store.saveJob(job);
       }

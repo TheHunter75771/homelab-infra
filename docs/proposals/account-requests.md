@@ -20,7 +20,11 @@ link can open it.
   {configured, last4, url}`), and it is registered with the redactor, so it never reaches a log line.
 - **No built-in address.** This repo is public, so the site's real host name is entered in Settings. The feature is
   off (`state: off`, no calls) until both fields are set.
-- The sign-in address sent inside the ticket is derived: `https://watch.<site host>/watch`.
+- **Tailnet only:** a PUT whose `integrations` touches `requestsUrl` or `requestsToken` is 403 for `remote`, so
+  nobody outside the tailnet can point the bearer token at another host. **A new address clears the stored token**
+  (it must be entered again; a token in the same PUT is that re-entry).
+- The sign-in address sent inside the ticket is derived: `https://watch.<site host>/watch`, with a leading `www.`
+  dropped from the host first. Settings shows it under the address field, so a wrong host is visible.
 
 #### 11.8.2 Poller
 - Every 60 s: `GET <requestsUrl>/api/admin/requests` with `Authorization: Bearer <token>`. Timeout 10 s, body cap
@@ -37,7 +41,9 @@ link can open it.
   already pushed, the last good poll), `jobs/<id>.json` (step log), `jobs/<id>.password` (see 11.8.3).
 - **Push:** a pending id seen for the first time is marked "pushed" in `state.json` **before** the push is sent,
   then one push: title "New account request", body "<name> wants a streaming account.", tag
-  `account-request-<id>`, url `/#requests`. So a restart never pushes it again (at most once). It is not a drill, so
+  `account-request-<id>`, url `/#requests`. **At most 3 such pushes per poll;** more new ids in one poll get one
+  summary push ("N new account requests", tag `account-requests`). At most 200 rows are accepted per poll, and the
+  pushed-ids list keeps at most 1000 entries (the oldest go first). So a restart never pushes it again (at most once). It is not a drill, so
   rehearsal mode doesn't change it. The service worker treats `#requests` as `#/requests` when it reuses a window.
 - When the site lists a request as approved while a local job still waits for its POST answer (the answer was
   lost), the job is marked done and its password file deleted. A password file of any answered request is deleted.
@@ -50,11 +56,13 @@ jellyseerr-imported | jellyseerr-failed (only when "can request titles") → sea
    The options are resolved here (11.8.4). A 20-character password from the alphabet
    `ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789` (`crypto.randomInt`, shown in groups of 4 with `-`) is
    written to `jobs/<id>.password` (0600) **before** the user exists.
-2. **user-created:** `creating: true` is saved, then `POST /Users/New {Name, Password}`. A clear refusal (4xx)
-   clears `creating` (nothing was made; the name is checked again next time). After an unclear failure (timeout,
-   dropped connection, 5xx) the retry looks the name up first: a user that never signed in and is not an
-   administrator is adopted (its password is set to the stored one with `POST /Users/{id}/Password`); any other
-   user with that name stops the job (409 `username-taken`). **Never a second user.** Once a user exists (or
+2. **user-created:** the ids of every Jellyfin user right before the POST are saved in the job
+   (`existingUserIds`) with `creating: true`, then `POST /Users/New {Name, Password}`. Any HTTP error status
+   (4xx or 5xx) clears `creating`: nothing was made, and the name is checked again next time. No answer (timeout,
+   dropped connection) or a 2xx without a usable id is unclear: `creating` stays, and the retry looks the name up
+   first. It adopts only a same-name user whose id is **not** in `existingUserIds`, that never signed in and is
+   not an administrator (its password is set to the stored one with `POST /Users/{id}/Password`); any other user
+   with that name stops the job (409 `username-taken`). **Never a second user.** Once a user exists (or
    `creating` is set) the username and options are fixed: a retry with another name gets 409 `username-locked`, and
    a retry body may be `{}`.
 3. **policy-set:** `GET /Users/{id}`, then `POST /Users/{id}/Policy` with that user's **current** policy and only
@@ -67,7 +75,8 @@ jellyseerr-imported | jellyseerr-failed (only when "can request titles") → sea
    rolled back.
 5. **sealed:** per C1 (11.8.5) with `{username, password, server}`. The access line is built here, e.g.
    "Movies and Shows · up to 1080p · up to 2 screens · can request titles" (the last part only when the Jellyseerr
-   login was made); 1–200 characters, no `<` or `>`. If the password file is missing, a new password is set on the
+   login was made). It always passes the Worker's rules: control, zero-width, bidi and line-separator characters
+   and `<` `>` are removed (library names included), spaces collapsed, 1–200 characters. If the password file is missing, a new password is set on the
    user first.
 6. **posted:** `POST <requestsUrl>/api/admin/requests/<id>/approve {sealed, access}`. A 409 whose body (or, without
    one, the site's list) says `approved`/`picked_up` counts as success (an earlier POST went through); any other

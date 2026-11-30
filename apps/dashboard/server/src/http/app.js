@@ -516,7 +516,12 @@ export function createApp({
       sendJson(res, 200, settings.view());
     },
 
-    putSettings(req, res, { body }) {
+    putSettings(req, res, { body, access: acc }) {
+      // The request site's address and token decide where the bearer token goes: tailnet only (review 1).
+      const it = body?.integrations;
+      if (acc !== 'tailnet' && it && typeof it === 'object' && (Object.hasOwn(it, 'requestsUrl') || Object.hasOwn(it, 'requestsToken'))) {
+        throw new HttpError(403, TAILNET_ONLY);
+      }
       let view;
       try {
         view = settings.update(body);

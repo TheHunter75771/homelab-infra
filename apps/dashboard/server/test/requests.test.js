@@ -164,7 +164,7 @@ test('untrusted rows: checked, capped, control and bidi characters stripped; unu
   const keys = await browserKeys();
   const row = sanitizeRow({
     id: 'AAAAAAAAAAAAAAAAAAAAAA',
-    name: '  Jor‮dan\u0000<script>' + 'x'.repeat(100),
+    name: '  Jor\u202edan\u0000<script>' + 'x'.repeat(100),
     username: ' Jordan ',
     contact: 'call\nme',
     createdAt: '2026-11-30T10:00:00Z',
@@ -173,7 +173,7 @@ test('untrusted rows: checked, capped, control and bidi characters stripped; unu
     extra: 'ignored',
   });
   assert.equal(row.name.length, 60);
-  assert.ok(!/[\u0000-\u001f‮]/.test(row.name));
+  assert.ok(!/[\u0000-\u001f\u202e]/.test(row.name));
   assert.equal(row.username, 'jordan');
   assert.equal(row.contact, 'call me');
   assert.equal(row.extra, undefined);
@@ -181,7 +181,7 @@ test('untrusted rows: checked, capped, control and bidi characters stripped; unu
   assert.equal(sanitizeRow({ ...row, pubKey: 'garbage' }).pubKey, null);
   assert.equal(sanitizeRow({ ...row, name: '' }).name, 'Someone');
   for (const bad of [null, {}, { ...row, id: '../../etc/passwd' }, { ...row, id: 'short' }, { ...row, state: 'hacked' }]) assert.equal(sanitizeRow(bad), null);
-  assert.equal(cleanText('a b​c', 10), 'a b c');
+  assert.equal(cleanText('a\u2028b\u200bc', 10), 'a b c');
 });
 
 test('site address: https origin only; the watch address is derived from it', () => {
@@ -524,6 +524,11 @@ async function dashboardWithRequests(t, opts = {}) {
   const fx = requestsFetch();
   const webpush = stubWebpush();
   const d = await startDashboard(t, 'normal', { fetch: fx.fetchImpl, webpush, ...opts });
+  if (opts.access) {
+    // a remote client may not set the request site (review 1): set it the way the tailnet would
+    d.dash.settings.update({ integrations: { requestsUrl: SITE, requestsToken: TOKEN } });
+    return { d, ...fx, webpush };
+  }
   const put = await request(d.base, 'PUT', '/api/settings', { body: { integrations: { requestsUrl: `${SITE}/`, requestsToken: TOKEN } } });
   assert.equal(put.status, 200, put.text);
   assert.deepEqual(put.json.integrations.requests, { configured: true, last4: TOKEN.slice(-4), url: SITE });
@@ -675,4 +680,130 @@ test('wire: a retried deny whose first answer was lost (409 state "denied") coun
   await s2.svc.poll();
   s2.site.find(r2.row.id).state = 'approved';
   await assert.rejects(s2.svc.deny(r2.row.id, {}), { status: 409, code: 'answered', message: 'The request site says this request was already answered (approved).' });
+});
+
+// ---- review fixes (2026-11-30) ------------------------------------------------------------------------------
+
+test('review 1: only the tailnet may change the request site; a new address clears the token', async (t) => {
+  const { d } = await dashboardWithRequests(t);
+  const s = await getJson(d.base, '/api/settings');
+  assert.equal(s.json.integrations.requests.configured, true);
+  // same address (normalised) keeps the token
+  let r = await request(d.base, 'PUT', '/api/settings', { body: { integrations: { requestsUrl: SITE } } });
+  assert.equal(r.json.integrations.requests.configured, true);
+  r = await request(d.base, 'PUT', '/api/settings', { body: { integrations: { requestsUrl: 'https://other.example.test' } } });
+  assert.deepEqual(r.json.integrations.requests, { configured: false, last4: null, url: 'https://other.example.test' }, 'the token must be entered again');
+  assert.equal(d.dash.requests.summary().state, 'off');
+  r = await request(d.base, 'PUT', '/api/settings', { body: { integrations: { requestsUrl: SITE, requestsToken: TOKEN } } });
+  assert.equal(r.json.integrations.requests.configured, true, 'address and token together is the re-entry');
+  const remote = await startDashboard(t, 'normal', { fetch: requestsFetch().fetchImpl, access: { decide: async () => 'remote' } });
+  for (const integrations of [{ requestsUrl: 'https://evil.example.test' }, { requestsToken: 'abcdefghijkl' }, { requestsUrl: null }]) {
+    const x = await request(remote.base, 'PUT', '/api/settings', { body: { integrations } });
+    assert.deepEqual([x.status, x.json.error], [403, 'Only available on the tailnet'], JSON.stringify(integrations));
+  }
+  assert.equal((await request(remote.base, 'PUT', '/api/settings', { body: { thresholds: { diskWarnPct: 80 } } })).status, 200, 'other settings still work remotely');
+  // the settings module on its own: the token is dropped on an address change, kept otherwise
+  const dir = tempDir(t);
+  const st = createSettings({ stateDir: dir });
+  st.update({ integrations: { requestsUrl: SITE, requestsToken: TOKEN } });
+  st.update({ integrations: { jellyfinApiKey: KEYS.jellyfin } });
+  assert.equal(st.get().integrations.requestsToken, TOKEN);
+  st.update({ integrations: { requestsUrl: 'https://www.example.test' } });
+  assert.equal(st.get().integrations.requestsToken, '');
+  assert.equal(createSettings({ stateDir: dir }).get().integrations.requestsToken, '', 'on disk too');
+});
+
+test('review 2: a flood of new ids costs at most 3 pushes plus one summary; rows and pushed-ids are capped', async (t) => {
+  const s = setup(t);
+  const keys = await browserKeys();
+  for (let i = 0; i < 10; i++) await s.site.add({ name: `Friend ${i}`, keys });
+  await s.svc.poll();
+  assert.equal(s.pushes.length, 4);
+  assert.ok(s.pushes.slice(0, 3).every((p) => p.title === 'New account request'));
+  assert.deepEqual(s.pushes[3], { title: '7 new account requests', body: '7 more people want a streaming account. Open Requests to see them all.', tag: 'account-requests', url: '/#requests' });
+  await s.svc.poll();
+  assert.equal(s.pushes.length, 4, 'all ten were marked pushed');
+  // a site sending 300 rows: 200 are kept
+  const many = setup(t);
+  const rows = Array.from({ length: 300 }, (_, i) => ({ id: `flood${String(i).padStart(17, '0')}`, name: 'x', username: null, contact: null, createdAt: '2026-11-30T10:00:00Z', pubKey: keys.pubKey, state: 'pending', answeredAt: null, pickedUp: null }));
+  many.site.handle = async () => new Response(JSON.stringify({ requests: rows }), { status: 200 });
+  await many.svc.poll();
+  assert.equal(many.svc.list().requests.length, 200);
+  assert.equal(many.pushes.length, 4);
+  // pushed-ids beyond 1000 lose the oldest
+  const store = many.svc.store;
+  const fake = Array.from({ length: 1100 }, (_, i) => `old${String(i).padStart(17, '0')}`);
+  for (let i = 0; i < fake.length; i++) store.replace(store.requests(), { notify: [fake[i]], at: new Date(NOW - (fake.length - i) * 1000).toISOString() });
+  const kept = JSON.parse(fs.readFileSync(path.join(many.dir, 'requests/state.json'), 'utf8')).notified;
+  assert.equal(Object.keys(kept).length, 1000);
+  assert.ok(!Object.hasOwn(kept, fake[0]) && Object.hasOwn(kept, fake.at(-1)), 'the oldest went first');
+});
+
+test('review 3: after a clear create failure (HTTP 500), a hand-made user with that name is refused, not adopted', async (t) => {
+  const s = setup(t);
+  const { row } = await s.site.add();
+  await s.svc.poll();
+  s.jellyfin.fail.create = 500;
+  await assert.rejects(s.svc.approve(row.id, { username: 'jordan', preset: 'friend' }), { code: 'jellyfin-error' });
+  s.jellyfin.users.push({ Id: 'c0000000000000000000000000000001', Name: 'Jordan', Policy: s.jellyfin.defaultPolicy() }); // made by hand
+  await assert.rejects(s.svc.approve(row.id, { username: 'jordan', preset: 'friend' }), { status: 409, code: 'username-taken' });
+  assert.equal(s.jellyfin.created.length, 0);
+  assert.equal(s.jellyfin.passwords.c0000000000000000000000000000001, undefined, 'its password was never touched');
+});
+
+test('review 3: after an unclear create, a same-name user that existed before the POST is never adopted', async (t) => {
+  const s = setup(t);
+  const { row } = await s.site.add();
+  await s.svc.poll();
+  s.jellyfin.users.push({ Id: 'c0000000000000000000000000000002', Name: 'jordan-old', Policy: s.jellyfin.defaultPolicy() });
+  s.jellyfin.fail.create = 'timeout';
+  await assert.rejects(s.svc.approve(row.id, { username: 'jordan', preset: 'friend' }), { code: 'jellyfin-unreachable' });
+  const job = s.svc.store.job(row.id);
+  assert.ok(job.creating && job.existingUserIds.includes('c0000000000000000000000000000002'), 'the ids before the POST are in the job');
+  s.jellyfin.users.at(-1).Name = 'jordan'; // renamed by hand to the same name meanwhile
+  await assert.rejects(s.svc.approve(row.id, {}), { status: 409, code: 'username-taken' });
+  assert.equal(s.jellyfin.created.length, 0);
+  assert.equal(s.jellyfin.passwords.c0000000000000000000000000000002, undefined);
+});
+
+test('review 4: a 200 from POST /Users/New without a usable id is unclear: the retry adopts the user it made', async (t) => {
+  const s = setup(t);
+  const { row, keys } = await s.site.add();
+  await s.svc.poll();
+  const real = s.jellyfin.handle;
+  let once = true;
+  s.jellyfin.handle = async (u, init) => {
+    const res = await real(u, init);
+    if (once && init.method === 'POST' && u.pathname.endsWith('/Users/New')) {
+      once = false;
+      return new Response(JSON.stringify({ Name: 'jordan' }), { status: 200 }); // made, but no Id in the answer
+    }
+    return res;
+  };
+  await assert.rejects(s.svc.approve(row.id, { username: 'jordan', preset: 'friend' }), { code: 'jellyfin-error' });
+  assert.equal(s.svc.store.job(row.id).creating, true, '`creating` stays');
+  await s.svc.approve(row.id, {});
+  await approved(s, keys, row.id);
+  assert.equal(s.svc.store.job(row.id).steps.find((x) => x.step === 'user-created').adopted, true);
+});
+
+test('review 5: the sign-in address drops a leading www.', () => {
+  assert.equal(watchUrlFor('https://www.site.example.test'), 'https://watch.site.example.test/watch');
+  assert.equal(watchUrlFor('https://WWW.site.example.test'), 'https://watch.site.example.test/watch');
+  assert.equal(watchUrlFor('https://wwwx.example.test'), 'https://watch.wwwx.example.test/watch');
+});
+
+test('review 6: the access line passes the Worker rules whatever the library names', async (t) => {
+  const odd = ['\u202eEvil\u200b<b>name</b>', 'Tabs\tand\nnewlines\u2028', '\u0000\u0007', 'x'.repeat(300)];
+  const libs = odd.map((name, i) => ({ id: `id${i}`, name }));
+  const line = accessSummary(resolveOptions({ preset: 'custom', libraries: libs.map((l) => l.id), maxBitrate: 12_345_678, maxSessions: 10, downloads: true, canRequest: true }, libs), { requestsOk: true });
+  assert.ok(line.length >= 1 && line.length <= 200, String(line.length));
+  assert.doesNotMatch(line, /[<>\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/);
+  // end to end: the fake site applies the Worker's own check (validApproveBody) and would answer 400
+  const s = setup(t);
+  for (const [i, name] of odd.entries()) s.jellyfin.libraries.push({ Name: name, ItemId: `e00000000000000000000000000000b${i}`, CollectionType: 'movies' });
+  const { row } = await s.site.add();
+  await s.svc.poll();
+  await s.svc.approve(row.id, { username: 'jordan', preset: 'custom', libraries: odd.map((_, i) => `e00000000000000000000000000000b${i}`), maxBitrate: null, maxSessions: 2, downloads: false, canRequest: false });
+  assert.equal(s.site.find(row.id).state, 'approved');
 });

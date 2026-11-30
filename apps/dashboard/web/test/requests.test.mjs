@@ -19,6 +19,7 @@ import {
   requestStateView,
   requestsSummary,
   sortRequests,
+  watchUrlFor,
 } from '../public/js/requests.js';
 
 const LIBS = REQUEST_LIBRARIES;
@@ -272,9 +273,20 @@ test('settings: the request site address and token are saved write-only', async 
     await b.until(() => b.text().includes('Account requests') && b.text().includes('set · ends 9f3a'), 'card');
     const url = b.$('input[aria-label="Request site address"]');
     await b.until(() => url.value === 'https://site.example', 'saved address shown');
+    assert.ok(b.text().includes('Friends sign in at https://watch.site.example/watch.'), 'the derived sign-in address is shown');
+    assert.ok(b.text().includes('Changing the address clears the token'));
+    b.type(url, 'https://www.other.example');
+    await b.until(() => b.text().includes('Friends sign in at https://watch.other.example/watch.'), 'follows the field, without www.');
     assert.ok(!b.document.body.innerHTML.includes('site-admin'), 'the token itself is never on the page');
     assert.deepEqual(b.errors, []);
   } finally {
     await b.close();
   }
+});
+
+test('sign-in address: watch.<host>/watch, a leading www. dropped, https only', () => {
+  assert.equal(watchUrlFor('https://site.example'), 'https://watch.site.example/watch');
+  assert.equal(watchUrlFor('https://www.site.example/'), 'https://watch.site.example/watch');
+  assert.equal(watchUrlFor('http://site.example'), null);
+  assert.equal(watchUrlFor(''), null);
 });

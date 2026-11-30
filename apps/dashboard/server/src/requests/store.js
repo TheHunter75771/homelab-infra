@@ -10,6 +10,7 @@ import { readJson, writeFileAtomic, writeJsonAtomic } from '../util/fsx.js';
 export const ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
 export const isRequestId = (v) => typeof v === 'string' && ID_RE.test(v);
 const NOTIFIED_KEEP_MS = 45 * 86_400_000; // the site deletes rows after 30 days
+export const NOTIFIED_MAX = 1000; // pushed-ids kept; the oldest go first (review 2)
 
 export function createRequestStore({ dir, log, clock = () => Date.now(), fs = nodeFs }) {
   const jobsDir = path.join(dir, 'jobs');
@@ -66,6 +67,11 @@ export function createRequestStore({ dir, log, clock = () => Date.now(), fs = no
       const cutoff = clock() - NOTIFIED_KEEP_MS;
       const live = new Set(rows.map((r) => r.id));
       for (const [id, when] of Object.entries(state.notified)) if (!live.has(id) && Date.parse(when) < cutoff) delete state.notified[id];
+      const ids = Object.keys(state.notified);
+      if (ids.length > NOTIFIED_MAX) {
+        ids.sort((a, b) => (Date.parse(state.notified[a]) || 0) - (Date.parse(state.notified[b]) || 0));
+        for (const id of ids.slice(0, ids.length - NOTIFIED_MAX)) delete state.notified[id];
+      }
       save();
     },
     patchRequest(id, patch) {

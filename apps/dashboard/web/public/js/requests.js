@@ -176,3 +176,15 @@ export function requestsSummary(s) {
 }
 
 export const pendingLabel = (n) => `${n} waiting`;
+
+// Where friends sign in (the server derives the same, CONTRACTS §11.8.1): "watch." + the site host without a
+// leading "www.", path /watch. null for anything that isn't an https address.
+export function watchUrlFor(siteUrl) {
+  try {
+    const u = new URL(String(siteUrl || ''));
+    if (u.protocol !== 'https:' || !u.hostname) return null;
+    return `https://watch.${u.hostname.replace(/^www\./i, '')}/watch`;
+  } catch {
+    return null;
+  }
+}
