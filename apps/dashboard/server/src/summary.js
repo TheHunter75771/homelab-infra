@@ -40,6 +40,7 @@ export function forAccess(summary, access) {
       reboot: { ...summary.hostActions.reboot, lock: TAILNET_ONLY },
       mediaUpdate: { ...summary.hostActions.mediaUpdate, lock: TAILNET_ONLY },
     },
+    requests: summary.requests && { ...summary.requests, lock: TAILNET_ONLY },
   };
 }
 
@@ -53,6 +54,7 @@ export function createSummaryService({
   uptimeStore,
   media,
   reminders,
+  requests,
   run,
   statfs,
   log,
@@ -187,6 +189,9 @@ export function createSummaryService({
         dockerState: c.dockerState,
         mediaRunning: hs.mediaRunning,
       }),
+      // Account requests: counts and the poller's state only. Names and contacts stay behind GET /api/requests,
+      // out of the summary (which the service worker keeps for the offline screen).
+      requests: requests?.summary() ?? { enabled: false, state: 'off', message: null, since: null, pending: 0, answered: 0, lock: null },
       issues: [],
     };
     summary.issues = buildIssues(summary, { now: c.at, timeZone });

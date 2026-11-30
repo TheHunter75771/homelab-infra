@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { SCENARIOS, LOG_LINES, mediaCheck as baseCheck } from './fixtures.mjs';
+import { SCENARIOS, LOG_LINES, mediaCheck as baseCheck, requestList, REQUEST_LIBRARIES } from './fixtures.mjs';
 
 // The fixture check plus one `ahead` app (a placeholder name, not one of the fixture containers).
 const mediaCheck = (t) => {
@@ -59,9 +59,13 @@ export function createFakeApi({ scenario = 'normal', now = () => Date.now(), tic
   let settings = {
     thresholds: { diskWarnPct: 90, backupMaxAgeH: 36 },
     subscriptions: (summary.subscriptions || []).map(({ key, name: n, date }) => ({ key, name: n, date })),
-    integrations: { jellyfin: { configured: true, last4: 'c0de' }, jellyseerr: { configured: false, last4: null } },
+    integrations: { jellyfin: { configured: true, last4: 'c0de' }, jellyseerr: { configured: false, last4: null }, requests: { configured: true, last4: '9f3a', url: 'https://site.example' } },
   };
   const requests = [];
+  // Account requests: the list, what was posted (approve/deny bodies), and a failure to return once.
+  let accountRequests = requestList(now());
+  const requestPosts = [];
+  let approveFail = null; // {status, body} returned once by the next approve
 
   const hashOf = () => crypto.createHash('sha1').update(JSON.stringify({ ...summary, generatedAt: null })).digest('hex').slice(0, 16);
 
@@ -349,6 +353,36 @@ export function createFakeApi({ scenario = 'normal', now = () => Date.now(), tic
     }
     if (m === 'POST' && p === '/api/subscribe') return json(res, 201, { ok: true, created: true, device: { id: 'aaaabbbbccccdddd', label: body.label || 'device' }, devices: summary.push?.devices || [] });
     if (m === 'POST' && p === '/api/unsubscribe') return json(res, 200, { ok: true, removed: false, devices: summary.push?.devices || [] });
+    if (m === 'GET' && p === '/api/requests') return json(res, 200, accountRequests);
+    if (m === 'GET' && p === '/api/requests/libraries') return json(res, 200, { libraries: REQUEST_LIBRARIES });
+    if (m === 'GET' && p === '/api/requests/username') {
+      const name = String(url.searchParams.get('name') || '').trim().toLowerCase();
+      const valid = /^[a-z0-9._-]{2,32}$/.test(name);
+      const taken = ['admin', 'marcus'].includes(name);
+      return json(res, 200, { username: name, valid, available: valid ? !taken : null, message: !valid ? 'invalid' : taken ? 'Taken in Jellyfin' : 'Available in Jellyfin' });
+    }
+    const rq = p.match(/^\/api\/requests\/([A-Za-z0-9_-]+)\/(approve|deny)$/);
+    if (m === 'POST' && rq) {
+      if (summary.access === 'remote') return json(res, 403, { error: 'Only available on the tailnet' });
+      const row = accountRequests.requests.find((r) => r.id === rq[1]);
+      if (!row) return json(res, 404, { error: 'No such request.', code: 'not-found', job: null });
+      requestPosts.push({ id: rq[1], verb: rq[2], body });
+      if (!row.canAnswer) return json(res, 409, { error: 'This request was already answered.', code: 'answered', job: row.job });
+      if (rq[2] === 'approve' && approveFail) {
+        const f = approveFail;
+        approveFail = null;
+        row.job = f.body.job;
+        return json(res, f.status, f.body);
+      }
+      const answeredAt = iso(now());
+      Object.assign(row, rq[2] === 'approve'
+        ? { state: 'approved', answeredAt, canAnswer: false, job: { status: 'done', outcome: 'approved', username: body.username, userCreated: true, steps: [], error: null, jellyseerr: { ok: true, error: null }, access: 'Movies and Shows · up to 1080p · up to 2 screens', preset: body.preset } }
+        : { state: 'denied', answeredAt, canAnswer: false });
+      mutate((s) => {
+        s.requests = { ...s.requests, pending: accountRequests.requests.filter((r) => r.state === 'pending').length, answered: accountRequests.requests.filter((r) => r.state !== 'pending').length };
+      });
+      return json(res, 200, { ok: true, request: row, warning: null });
+    }
     if (m === 'GET' && p === '/api/settings') return json(res, 200, settings);
     if (m === 'PUT' && p === '/api/settings') {
       const unknown = Object.keys(body).filter((k) => !['thresholds', 'subscriptions', 'integrations'].includes(k));
@@ -358,9 +392,13 @@ export function createFakeApi({ scenario = 'normal', now = () => Date.now(), tic
       if (body.subscriptions) next.subscriptions = body.subscriptions.map((s) => ({ key: s.key || s.name.toLowerCase().replace(/[^a-z0-9]+/g, '-'), name: s.name, date: s.date }));
       if (body.integrations) {
         for (const [field, v] of Object.entries(body.integrations)) {
-          const appName = field.replace(/ApiKey$/, '');
+          if (field === 'requestsUrl') {
+            next.integrations.requests = { ...next.integrations.requests, url: v || null };
+            continue;
+          }
+          const appName = field === 'requestsToken' ? 'requests' : field.replace(/ApiKey$/, '');
           if (!(appName in next.integrations)) return json(res, 400, { error: `unknown integration field ${field}` });
-          next.integrations[appName] = v ? { configured: true, last4: String(v).slice(-4) } : { configured: false, last4: null };
+          next.integrations[appName] = { ...(appName === 'requests' ? { url: next.integrations.requests?.url ?? null } : {}), ...(v ? { configured: true, last4: String(v).slice(-4) } : { configured: false, last4: null }) };
         }
       }
       settings = next;
@@ -437,6 +475,16 @@ export function createFakeApi({ scenario = 'normal', now = () => Date.now(), tic
       return new Promise((resolve) => server.close(() => resolve()));
     },
     setScenario,
+    // Account requests: what the page posted; the next approve fails with this {status, body} once; a fresh list.
+    requestPosts,
+    failNextApprove(f) {
+      approveFail = f;
+    },
+    resetRequests() {
+      accountRequests = requestList(now());
+      requestPosts.length = 0;
+      approveFail = null;
+    },
     setMediaFail(n) {
       mediaFail = n || null;
     },

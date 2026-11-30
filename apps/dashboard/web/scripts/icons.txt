@@ -61,6 +61,7 @@ squares-four
 stop
 stop-circle
 timer
+user-plus
 warning
 warning-octagon
 wrench

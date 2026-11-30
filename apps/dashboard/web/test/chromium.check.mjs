@@ -43,7 +43,7 @@ before(async () => {
 after(() => fake?.close());
 
 const CASES = [
-  ['normal', ['', 'apps', 'apps/radarr', 'drive', 'media', 'alerts', 'uptime', 'settings', 'more']],
+  ['normal', ['', 'apps', 'apps/radarr', 'drive', 'media', 'alerts', 'requests', 'uptime', 'settings', 'more']],
   ['bad', ['', 'apps', 'drive', 'media', 'alerts']],
   ['clean', ['', 'drive', 'alerts']],
   ['sab', ['media']],
@@ -192,7 +192,7 @@ test('chromium: at 390 px every interactive element on every route is at least 4
     await b.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     for (const scenario of ['normal', 'bad', 'clean', 'sab', 'troubled', 'real-one-app-down']) {
       fake.setScenario(scenario);
-      for (const r of ['', 'apps', 'apps/radarr', 'drive', 'media', 'alerts', 'uptime', 'settings', 'more']) {
+      for (const r of ['', 'apps', 'apps/radarr', 'drive', 'media', 'alerts', 'requests', 'uptime', 'settings', 'more']) {
         await b.send('Page.navigate', { url: `${base}/#/${r}` });
         await b.sleep(900);
         const found = await b.run(`(() => [...document.querySelectorAll('a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])')]

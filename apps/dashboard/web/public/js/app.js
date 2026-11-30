@@ -1,4 +1,4 @@
-import { html, Icon, Btn, Dot, useNow, useMedia, DESKTOP_QUERY, hrefFor } from './ui.js';
+import { html, Icon, Btn, Dot, CountBadge, useNow, useMedia, DESKTOP_QUERY, hrefFor } from './ui.js';
 import { useState, useEffect, useMemo, useRef } from '../vendor/hooks.mjs';
 import { buildView } from './model.js';
 import { actionsPausedReason, serverStale } from './store.js';
@@ -14,6 +14,8 @@ import { Alerts } from './screens/alerts.js';
 import { Uptime } from './screens/uptime.js';
 import { Settings } from './screens/settings.js';
 import { More } from './screens/more.js';
+import { Requests } from './screens/requests.js';
+import { pendingLabel } from './requests.js';
 import { Offline } from './screens/offline.js';
 
 export const TOAST_MS = 3800;
@@ -63,7 +65,8 @@ function AccessBadge({ access }) {
 function Header({ state, view, route, desktop, titleRef }) {
   const parent = parentOf(route, !desktop);
   const app = route.name === 'app' && view ? view.apps.find((a) => a.name === route.id) : null;
-  const title = titleOf(route, app?.label);
+  const req = route.name === 'requests' && route.id && !desktop ? state.requests?.requests?.find((r) => r.id === route.id) : null;
+  const title = req ? req.name : titleOf(route, app?.label);
   return html`<header class="header">
     ${parent && html`<a class="back" href=${hrefFor(parent)} aria-label="Back"><${Icon} name="caret-left" /></a>`}
     <div class="header-text">
@@ -80,6 +83,7 @@ const NAV = [
   { name: 'drive', label: 'Drive & Gate', icon: 'hard-drive', dot: 'drive' },
   { name: 'media', label: 'Media', icon: 'film-strip', dot: 'media' },
   { name: 'alerts', label: 'Alerts', icon: 'bell', dot: 'alerts' },
+  { name: 'requests', label: 'Requests', icon: 'user-plus', count: 'requests' },
   { name: 'uptime', label: 'Uptime', icon: 'pulse' },
   { name: 'settings', label: 'Settings', icon: 'gear-six' },
 ];
@@ -88,7 +92,7 @@ const TABS = [
   { name: 'apps', label: 'Apps', icon: 'squares-four', match: ['apps', 'app'], dot: 'apps' },
   { name: 'media', label: 'Media', icon: 'film-strip', dot: 'media' },
   { name: 'alerts', label: 'Alerts', icon: 'bell', dot: 'alerts' },
-  { name: 'more', label: 'More', icon: 'dots-three-outline', match: ['more', 'drive', 'uptime', 'settings'], dot: 'more' },
+  { name: 'more', label: 'More', icon: 'dots-three-outline', match: ['more', 'drive', 'requests', 'uptime', 'settings'], dot: 'more', count: 'requests' },
 ];
 const isActive = (item, route) => (item.match || [item.name]).includes(route.name);
 
@@ -101,8 +105,9 @@ function Sidebar({ view, route }) {
     <nav aria-label="Main">
       ${NAV.map((n) => {
         const tone = view && n.dot ? view.dots[n.dot] : null;
+        const count = view && n.count === 'requests' ? view.requests.pending : 0;
         return html`<a class="nav-item" href=${hrefFor({ name: n.name })} aria-current=${isActive(n, route) ? 'page' : undefined}>
-          <${Icon} name=${n.icon} /><span class="nav-label">${n.label}</span>${tone && html`<${Dot} tone=${tone} label=${dotLabel(tone)} />`}
+          <${Icon} name=${n.icon} /><span class="nav-label">${n.label}</span>${tone && html`<${Dot} tone=${tone} label=${dotLabel(tone)} />`}<${CountBadge} n=${count} label=${pendingLabel(count)} />
         </a>`;
       })}
     </nav>
@@ -114,8 +119,9 @@ function TabBar({ view, route }) {
   return html`<nav class="tabbar" aria-label="Main">
     ${TABS.map((n) => {
       const tone = view && n.dot ? view.dots[n.dot] : null;
+      const count = view && n.count === 'requests' ? view.requests.pending : 0;
       return html`<a class="tab" href=${hrefFor({ name: n.name })} aria-current=${isActive(n, route) ? 'page' : undefined}>
-        <${Icon} name=${n.icon} />${n.label}${tone && html`<${Dot} cls="tab-dot" tone=${tone} label=${dotLabel(tone)} />`}
+        <${Icon} name=${n.icon} />${n.label}${tone && html`<${Dot} cls="tab-dot" tone=${tone} label=${dotLabel(tone)} />`}${!tone && count > 0 && html`<span class="tab-count"><${CountBadge} n=${count} label=${`Account requests: ${pendingLabel(count)}`} /></span>`}
       </a>`;
     })}
   </nav>`;
@@ -326,6 +332,8 @@ function Screen({ route, view, state, ctx, actions }) {
       return html`<${Settings} ...${props} />`;
     case 'more':
       return html`<${More} ...${props} />`;
+    case 'requests':
+      return html`<${Requests} ...${props} />`;
     default:
       return html`<${Overview} ...${props} />`;
   }

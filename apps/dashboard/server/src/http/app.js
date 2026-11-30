@@ -9,6 +9,7 @@ import { buildPayload, sendToAll, TEST_MESSAGE } from '../push/sender.js';
 import { StoreCorruptError, StoreFullError, ValidationError, toDevice } from '../push/store.js';
 import { VapidError } from '../push/vapid.js';
 import { parseLogItem } from '../redact.js';
+import { RequestError } from '../requests/service.js';
 import { SettingsError } from '../settings.js';
 import { forAccess } from '../summary.js';
 import { checkReadGuards, checkWriteGuards, HttpError, openSse, parseTarget, readJsonBody, sendJson, SSE_MAX_BUFFER } from './common.js';
@@ -34,6 +35,11 @@ const ROUTES = [
   ['GET', '/api/media/updates', 'mediaUpdates'],
   ['POST', '/api/media/update', 'mediaUpdate'],
   ['POST', '/api/host/reboot', 'hostReboot'],
+  ['GET', '/api/requests', 'requestsList'],
+  ['GET', '/api/requests/libraries', 'requestsLibraries'],
+  ['GET', '/api/requests/username', 'requestsUsername'],
+  ['POST', '/api/requests/:id/approve', 'requestApprove'],
+  ['POST', '/api/requests/:id/deny', 'requestDeny'],
   ['GET', '/api/push/devices', 'devices'],
   ['DELETE', '/api/push/devices/:id', 'deleteDevice'],
   ['GET', '/api/settings', 'getSettings'],
@@ -82,6 +88,7 @@ export function createApp({
   mediaUpdates,
   settings,
   reminders,
+  requests,
   access,
   staticFiles,
   secrets,
@@ -431,6 +438,37 @@ export function createApp({
       sendJson(res, 202, { ok: true, action: actionView(a) });
     },
 
+    // ---- account requests (contract C3) -------------------------------------------------------------------
+    // Errors carry {error, code, job}: the web shows the message and, for a stopped approval, where it stopped.
+    requestsList(req, res) {
+      if (!requests) throw new HttpError(503, 'Account requests are not available.');
+      sendJson(res, 200, requests.list());
+    },
+
+    async requestsLibraries(req, res) {
+      if (!requests) throw new HttpError(503, 'Account requests are not available.');
+      await answerRequests(res, () => requests.libraries());
+    },
+
+    async requestsUsername(req, res, { query }) {
+      if (!requests) throw new HttpError(503, 'Account requests are not available.');
+      const name = query.get('name') ?? '';
+      if (name.length > 64) throw new HttpError(400, 'name is too long');
+      sendJson(res, 200, await requests.checkUsername(name));
+    },
+
+    async requestApprove(req, res, { params, body, access: acc }) {
+      if (acc !== 'tailnet') throw new HttpError(403, TAILNET_ONLY);
+      if (!requests) throw new HttpError(503, 'Account requests are not available.');
+      await answerRequests(res, () => requests.approve(params.id, body));
+    },
+
+    async requestDeny(req, res, { params, body, access: acc }) {
+      if (acc !== 'tailnet') throw new HttpError(403, TAILNET_ONLY);
+      if (!requests) throw new HttpError(503, 'Account requests are not available.');
+      await answerRequests(res, () => requests.deny(params.id, body));
+    },
+
     actionStream(req, res, { params }) {
       const a = actions.get(params.id);
       if (!a) throw new HttpError(404, 'no such action');
@@ -493,6 +531,17 @@ export function createApp({
       sendJson(res, 200, view);
     },
   };
+
+  async function answerRequests(res, fn) {
+    let result;
+    try {
+      result = await fn();
+    } catch (err) {
+      if (err instanceof RequestError) return sendJson(res, err.status, { error: err.message, code: err.code, job: err.job ?? null });
+      throw err;
+    }
+    sendJson(res, 200, result);
+  }
 
   async function route(req, res, pathname, query) {
     const m = matchRoute(req.method, pathname);

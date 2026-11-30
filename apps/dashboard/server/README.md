@@ -90,6 +90,11 @@ code 78 and a JSON `config error` line on stderr.
 | GET | `/api/media/updates?refresh=1` | §11.7.2: `{checkedAt, apps: [{name, label, current: {version, pin}, latest: {version, pin}\|null, status: update\|current\|ahead\|deprecated\|error, major, message}]}` (`ahead`: the pin is newer than the registry's latest, never offered); cached 10 min (`refresh=1` skips it); 403 when remote; 503 before the app list is known |
 | POST | `/api/media/update` | `{apps: [name, …]}` (1–10 different names) → 202 `{ok, action}` (kind `media-update`); 400 bad body; 409 "Check for updates again" unless each app is `update` in a check at most 10 min old with its pin unchanged; 409 with the lock reason; 403 when remote |
 | POST | `/api/host/reboot` | 202 `{ok, action}` (kind `reboot`, already `done`); 409 `Busy` while any action runs, the helper's `busy`/`too-soon` message, or the uptime lock; 403 when remote |
+| GET | `/api/requests` | account requests (proposal `docs/proposals/account-requests.md`): `{enabled, state, message, since, checkedAt, lastOkAt, jellyfinConfigured, jellyseerrConfigured, requests: [{id, name, username, contact, createdAt, state, answeredAt, pickedUp, pickedUpAt, canAnswer, job}]}`, pending first |
+| GET | `/api/requests/libraries` | `{libraries: [{id, name, type}]}` from Jellyfin's `/Library/VirtualFolders` (cached 60 s); 409 without the Jellyfin key, 502 when Jellyfin fails |
+| GET | `/api/requests/username?name=` | `{username, valid, available: bool\|null, message}`: the rule and a case-insensitive check against Jellyfin's users (cached 5 s) |
+| POST | `/api/requests/:id/approve` | `{username, preset: family\|friend\|custom, libraries[], allLibraries?, maxBitrate\|null, maxSessions, downloads, canRequest}` → 200 `{ok, request}`; errors `{error, code, job}`: 400 `username-invalid`/`invalid`, 404, 409 `username-taken`/`username-locked`/`answered`/`busy`/`off`/`jellyfin-key`/`bad-key`, 502 `jellyfin-unreachable`/`jellyfin-error`/`worker-unreachable`/`worker-error`/`*-unauthorized`; 403 when remote |
+| POST | `/api/requests/:id/deny` | `{note?}` (≤ 200 characters) → 200 `{ok, request, warning}`; 400, 404, 409 `answered`/`busy`, 502; 403 when remote |
 | GET | `/api/push/devices` | `{"devices": [{id, label, created}]}` |
 | DELETE | `/api/push/devices/:id` | `{ok, removed, devices}`; 404 unknown id |
 | GET / PUT | `/api/settings` | the settings view (below); PUT takes a partial patch, 400 with the reason |
@@ -237,6 +242,7 @@ subscriptions: [{key, name, date, daysLeft, remindOn, reminderDue, reminded}]
 settings: {thresholds: {diskWarnPct, backupMaxAgeH}}
 links:   {runbooks: [{title, url}]}                       [] unless runbook_base_url + runbooks are configured
 hostActions: {reboot: {lock}, mediaUpdate: {lock, running: <action id>|null}}         §11.7.2; lock: null or the reason
+requests: {enabled, state: off|pending|ok|error|unauthorized, message, since, pending, answered, lock}   counts only; lock: tailnet-only when remote
 issues:  [{severity: fail|warn, text, target: drive|apps|media|alerts|backups|settings, app?}]   fail first
 ```
 
@@ -308,6 +314,8 @@ issues:  [{severity: fail|warn, text, target: drive|apps|media|alerts|backups|se
  subscriptions: [{key, name, date}] (≤ 20; key derived from name when absent),
  integrations: {jellyfin: {configured, last4}, jellyseerr: {configured, last4}}}      (GET)
 PUT {integrations: {jellyfinApiKey|jellyseerrApiKey: "<key>" | null}}                 (null clears)
+ integrations.requests: {configured, last4, url}                                        (GET; the request site)
+PUT {integrations: {requestsToken: "<token>" | null, requestsUrl: "https://<host>" | null}}   (https origin only)
 ```
 
 ## Helper protocol
@@ -343,6 +351,7 @@ connection, carrying only the fields the op accepts.
 | `stopped.json` | apps stopped on purpose |
 | `declared.json` | the last-known declared apps |
 | `drive-last.json` | the last-known drive usage |
+| `requests/` (0700) | account requests: `state.json` (the site's last list, which ids were pushed), `jobs/<id>.json` (the approve/deny step log), `jobs/<id>.password` (only between "user created" and a successful approve POST); every file 0600 |
 
 ## Push
 

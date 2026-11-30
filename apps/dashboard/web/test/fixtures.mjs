@@ -302,6 +302,7 @@ export function normal(now) {
     subscriptions: subs.map((s) => ({ ...s, daysLeft: Math.round((Date.parse(`${s.date}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / D), remindOn: addDays(s.date, -7), reminderDue: false, reminded: false })),
     settings: { thresholds: { diskWarnPct: 90, backupMaxAgeH: 36 } },
     hostActions: { reboot: { lock: null }, mediaUpdate: { lock: null, running: null } },
+    requests: { enabled: true, state: 'ok', message: null, since: null, pending: 2, answered: 2, lock: null },
     links: {
       runbooks: [
         { title: 'Failed boot gate', url: 'https://example.org/runbooks/failed-boot-gate.md' },
@@ -497,9 +498,40 @@ export const SCENARIOS = {
       apps: s.apps.map((a) => ({ ...a, locks: { ...a.locks, update: 'Only available on the tailnet' } })),
       gate: { ...s.gate, canRerun: false, rerunLock: 'Only available on the tailnet' },
       hostActions: { reboot: { lock: 'Only available on the tailnet' }, mediaUpdate: { lock: 'Only available on the tailnet', running: null } },
+      requests: { ...s.requests, lock: 'Only available on the tailnet' },
     };
   },
 };
+
+// GET /api/requests for the fake API: untrusted text on purpose (HTML in a name and a contact), two waiting,
+// one approved and picked up, one denied. Placeholder people and ids only.
+export function requestList(now) {
+  const H = 3600e3;
+  const iso = (ms) => new Date(ms).toISOString();
+  return {
+    enabled: true,
+    state: 'ok',
+    message: null,
+    since: null,
+    checkedAt: iso(now - 20e3),
+    lastOkAt: iso(now - 20e3),
+    jellyfinConfigured: true,
+    jellyseerrConfigured: true,
+    requests: [
+      { id: 'reqAAAAAAAAAAAAAAAAAA1', name: 'Jordan', username: 'jordan', contact: '(555) 010-4477', createdAt: iso(now - 2 * H), state: 'pending', answeredAt: null, pickedUp: false, pickedUpAt: null, canAnswer: true, job: null },
+      { id: 'reqAAAAAAAAAAAAAAAAAA2', name: '<b>Aunt</b> Dee', username: null, contact: '<img src=x onerror=alert(1)>', createdAt: iso(now - 26 * H), state: 'pending', answeredAt: null, pickedUp: false, pickedUpAt: null, canAnswer: true, job: null },
+      { id: 'reqAAAAAAAAAAAAAAAAAA3', name: 'Marcus', username: 'marcus', contact: null, createdAt: iso(now - 80 * H), state: 'approved', answeredAt: iso(now - 70 * H), pickedUp: true, pickedUpAt: iso(now - 60 * H), canAnswer: false,
+        job: { status: 'done', outcome: 'approved', username: 'marcus', userCreated: true, steps: [], error: null, jellyseerr: { ok: true, error: null }, access: 'Movies and Shows · up to 1080p · up to 2 screens', preset: 'friend' } },
+      { id: 'reqAAAAAAAAAAAAAAAAAA4', name: 'test test', username: 'test', contact: null, createdAt: iso(now - 90 * H), state: 'denied', answeredAt: iso(now - 89 * H), pickedUp: false, pickedUpAt: null, canAnswer: false, job: null },
+    ],
+  };
+}
+
+export const REQUEST_LIBRARIES = [
+  { id: 'f00000000000000000000000000000a1', name: 'Movies', type: 'movies' },
+  { id: 'f00000000000000000000000000000a2', name: 'Shows', type: 'tvshows' },
+  { id: 'f00000000000000000000000000000a3', name: 'Kids', type: 'movies' },
+];
 
 // The real server's summaries for its own test scenarios (scripts/dump-server-summaries.mjs), served as-is.
 const REAL_DIR = new URL('./server-summaries/', import.meta.url);

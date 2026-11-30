@@ -1199,6 +1199,15 @@
       "running": null
     }
   },
+  "requests": {
+    "enabled": false,
+    "state": "off",
+    "message": "Add the request site address and token in Settings.",
+    "since": null,
+    "pending": 0,
+    "answered": 0,
+    "lock": null
+  },
   "issues": [
     {
       "severity": "fail",

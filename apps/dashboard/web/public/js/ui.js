@@ -108,5 +108,12 @@ export const DESKTOP_QUERY = '(min-width: 900px)';
 export function hrefFor(route) {
   if (!route || route.name === 'overview') return '#/';
   if (route.name === 'app') return `#/apps/${encodeURIComponent(route.id || '')}`;
+  if (route.name === 'requests' && route.id) return `#/requests/${encodeURIComponent(route.id)}`;
   return `#/${route.name}`;
+}
+
+// A count next to a nav entry: the number and its meaning in words, never colour alone.
+export function CountBadge({ n, label }) {
+  if (!n) return null;
+  return html`<span class="count-badge" role="img" aria-label=${label || `${n}`}>${n}</span>`;
 }

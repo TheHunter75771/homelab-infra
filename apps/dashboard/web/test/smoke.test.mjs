@@ -22,6 +22,7 @@ const ROUTES = [
   ['drive', 'Drive & Gate'],
   ['media', 'Media'],
   ['alerts', 'Alerts'],
+  ['requests', 'Account requests'],
   ['uptime', 'Uptime & drills'],
   ['settings', 'Settings'],
   ['more', 'More'],
@@ -36,7 +37,8 @@ const EXPECT = {
     media: ['Arrival (2016)', 'Direct play', '912 / 1000 API calls today', 'Requests · 2 pending', 'Usenet provider', 'Edit dates in Settings'],
     alerts: ['Media drive back', 'Resolved', '3 subscribed', 'Sends a push to 3 devices.', 'sonarr crashed and restarted', 'Resolved · recovered on its own'],
     uptime: ['99.95%', 'Monthly uptime per app', 'Media-drive failures per month', 'later'],
-    settings: ['Disk warning at', 'Subscription renewal dates', 'API keys', 'Pinned versions', 'dashboard 2.0.0'],
+    settings: ['Disk warning at', 'Subscription renewal dates', 'API keys', 'Account requests', 'Pinned versions', 'dashboard 2.0.0'],
+    requests: ['2 waiting · 2 answered', 'Jordan', 'Approved · picked up', 'Denied', 'Checked every minute.'],
   },
   bad: {
     '': ['1 issue', 'Media drive failed after a power-cycle. 8 apps held.', 'failed', '2.64 TB free*', 'Last known · drive offline', 'Reboot needed', '0 / 8 healthy', '8 held by the gate'],

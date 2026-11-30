@@ -19,6 +19,7 @@ import {
   plural,
   setTimeZone,
 } from './format.js';
+import { requestsSummary } from './requests.js';
 
 // Known containers (CORRECTIONS 1): fallback labels, purposes and links when the server sends none.
 // ADR 0015: the dashboard has 443 to itself; the path apps are on 8444 and Jellyseerr on 8443.
@@ -766,6 +767,7 @@ export function buildView(summary, { pending = {}, now = Date.now() } = {}) {
       rebootPackages: arr(pick(host, 'rebootPackages')),
     },
     hostActions: hostActionsView(s),
+    requests: requestsSummary(s),
     drive,
     media,
     backups,

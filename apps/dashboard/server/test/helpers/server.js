@@ -45,6 +45,7 @@ export async function startDashboard(t, scenario = 'normal', opts = {}) {
     registryFetch: opts.registryFetch ?? noNetworkRegistry,
     registryOptions: opts.registryOptions,
     appOptions: opts.appOptions,
+    requestsOptions: opts.requestsOptions,
   });
   await new Promise((resolve) => dash.server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {

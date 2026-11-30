@@ -695,6 +695,67 @@ export function createActions(store, deps = {}) {
       }
     },
 
+    // ---- account requests ------------------------------------------------------------------------------
+    async loadRequests() {
+      try {
+        const { data } = await getJSON('/api/requests');
+        store.dispatch({ type: 'requests', data, at: now() });
+        return data;
+      } catch (err) {
+        store.dispatch({ type: 'requests/error', error: errText(err) });
+        return null;
+      }
+    },
+
+    // {libraries} or {error}: the form shows the error in place of the checkboxes.
+    async loadRequestLibraries() {
+      try {
+        const { data } = await getJSON('/api/requests/libraries');
+        return { libraries: Array.isArray(data?.libraries) ? data.libraries : [], error: null };
+      } catch (err) {
+        return { libraries: [], error: errText(err) };
+      }
+    },
+
+    async checkRequestUsername(name, { signal } = {}) {
+      try {
+        const { data } = await getJSON(`/api/requests/username?name=${encodeURIComponent(name)}`, { signal });
+        return data;
+      } catch (err) {
+        if (err?.name === 'AbortError') return null;
+        return { username: name, valid: true, available: null, message: `Can't check: ${errText(err)}` };
+      }
+    },
+
+    // -> {ok, request} or {ok: false, error, code, job}. Approving can take a few Jellyfin round trips.
+    async approveRequest(id, body) {
+      try {
+        const res = await post(`/api/requests/${encodeURIComponent(id)}/approve`, body, { timeoutMs: 90000 });
+        if (res?.request) store.dispatch({ type: 'requests/row', row: res.request });
+        const js = res?.request?.job?.jellyseerr;
+        if (js && js.ok === false) toast('warn', 'Approved. The Jellyseerr login was not made: see the request.');
+        else toast('ok', 'Approved. The password is on its way to their pickup link.', 'check-circle');
+        live.refresh();
+        return { ok: true, request: res?.request ?? null };
+      } catch (err) {
+        const data = err instanceof ApiError ? err.data : null;
+        if (data?.job) store.dispatch({ type: 'requests/row', row: { id, job: data.job } });
+        return { ok: false, error: errText(err), code: data?.code ?? null, job: data?.job ?? null };
+      }
+    },
+
+    async denyRequest(id, note) {
+      try {
+        const res = await post(`/api/requests/${encodeURIComponent(id)}/deny`, note ? { note } : {}, { timeoutMs: 30000 });
+        if (res?.request) store.dispatch({ type: 'requests/row', row: res.request });
+        toast(res?.warning ? 'warn' : 'ok', res?.warning || 'Denied. They see it on their pickup link.');
+        live.refresh();
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: errText(err) };
+      }
+    },
+
     refresh: () => live.refresh(),
 
     dispose() {

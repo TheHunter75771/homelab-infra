@@ -22,7 +22,7 @@ test('settings: defaults, partial updates, 0600 file, keys masked in the view', 
   assert.deepEqual(s.get(), DEFAULT_SETTINGS);
   const view = s.update({ thresholds: { diskWarnPct: 85 }, integrations: { jellyfinApiKey: JF } });
   assert.deepEqual(view.thresholds, { diskWarnPct: 85, backupMaxAgeH: 36 });
-  assert.deepEqual(view.integrations, { jellyfin: { configured: true, last4: '6789' }, jellyseerr: { configured: false, last4: null } });
+  assert.deepEqual(view.integrations, { jellyfin: { configured: true, last4: '6789' }, jellyseerr: { configured: false, last4: null }, requests: { configured: false, last4: null, url: null } });
   assert.ok(!JSON.stringify(view).includes(JF));
   const file = path.join(dir, 'settings.json');
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
@@ -84,7 +84,11 @@ test('GET/PUT /api/settings over HTTP: never returns keys; 400 with the reason; 
   const d = await startDashboard(t, 'normal');
   const g = await getJson(d.base, '/api/settings');
   assert.equal(g.status, 200);
-  assert.deepEqual(g.json.integrations, { jellyfin: { configured: true, last4: KEYS.jellyfin.slice(-4) }, jellyseerr: { configured: true, last4: KEYS.jellyseerr.slice(-4) } });
+  assert.deepEqual(g.json.integrations, {
+    jellyfin: { configured: true, last4: KEYS.jellyfin.slice(-4) },
+    jellyseerr: { configured: true, last4: KEYS.jellyseerr.slice(-4) },
+    requests: { configured: false, last4: null, url: null },
+  });
   assert.ok(!g.text.includes(KEYS.jellyfin) && !g.text.includes(KEYS.jellyseerr));
   const bad = await request(d.base, 'PUT', '/api/settings', { body: { thresholds: { diskWarnPct: 20 } } });
   assert.equal(bad.status, 400);
