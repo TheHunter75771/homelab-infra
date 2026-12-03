@@ -40,6 +40,9 @@
       outside rehearsal, cloudflared_tunnel_token. Values are not printed.
     quiet: true
 
+- name: Preflight | music stack (§16)
+  ansible.builtin.import_tasks: preflight_music.yml
+
 - name: Preflight | what is mounted at the media mount point
   ansible.builtin.command:
     argv: [findmnt, --noheadings, --output, UUID, --mountpoint, "{{ media_mount }}"]

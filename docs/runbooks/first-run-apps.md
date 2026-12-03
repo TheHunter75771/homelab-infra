@@ -25,6 +25,8 @@ path-based apps on **8444**, Jellyseerr on **8443**. Keep the ports when bookmar
 | Radarr | `https://<ts>:8444/radarr` |
 | Prowlarr | `https://<ts>:8444/prowlarr` |
 | Jellyseerr | `https://<ts>:8443` |
+| Lidarr (music, section 10) | `https://<ts>:8444/lidarr` |
+| Navidrome (music, section 10) | `https://<ts>:8447` |
 | Dashboard (status, alerts) | `https://<ts>/` |
 
 Inside Docker the apps reach each other by container name: `jellyfin:8096`, `sonarr:8989`,
@@ -237,3 +239,104 @@ On each phone (on the tailnet): open the dashboard, go to **Alerts**, tap **Subs
 set a label, then send a test. On iPhone, first use **Share → Add to Home Screen**, open it from the
 home screen, and then subscribe (iOS only allows Web Push for home-screen apps). For rehearsal
 drills, subscribe one device with the label **`test`**.
+
+## 10. Music: Lidarr, Navidrome and Explo (CONTRACTS §16)
+
+Lidarr finds and downloads albums. Navidrome streams them to phones. Explo follows an Apple Music
+playlist and asks Lidarr for the albums that are missing. Do the steps in this order. Inside Docker,
+the music library is `/data/music` for Lidarr and `/music` (read-only) for Navidrome.
+
+### 10.1 Navidrome admin: `https://<ts>:8447`
+
+1. Open `https://<ts>:8447` right after the deploy. The first visitor becomes the admin.
+2. Create your admin user with a strong password. Save it in the password manager.
+3. Only after this step, add the household grant for 8447 (10.6). Until then only admin devices
+   can reach this port.
+
+### 10.2 Lidarr login: `https://<ts>:8444/lidarr`
+
+1. The **Authentication Required** box opens, as in Sonarr (section 3 step 1).
+2. Set **Forms (Login Page)**, **Enabled**, a username and a password. **Save**, then sign in.
+3. The API key in **Settings → General** comes from the vault (`vault_lidarr_api_key`). Don't press
+   *Reset*: the container's environment sets it on every start.
+
+### 10.3 SABnzbd: a `music` category
+
+1. Open **Config → Categories** in SABnzbd.
+2. Add a category named **`music`** with **Folder/Path** `music` (relative). The folder
+   `/data/downloads/complete/music` already exists.
+3. Leave **Sorting** off. Leave the old `audio` category as it is.
+
+### 10.4 Lidarr settings
+
+1. **Settings → Profiles → Quality Profiles → +**: name it **`Lossless + MP3-320`**.
+   - Tick **FLAC** (and FLAC 24bit), **MP3-320** and **MP3-VBR-V0**. Untick everything else.
+   - Also tick **Unknown** and drag it to the bottom. Many releases don't name their format, so
+     Lidarr calls them Unknown; without this, most unlabeled FLAC albums are refused.
+   - Drag FLAC to the top. Set **Upgrade Until** to FLAC (upgrades on, so an Unknown or MP3 copy is
+     replaced when FLAC turns up). Save.
+   - **Settings → Quality**: clear the **maximum size** (drag the slider to the end, "unlimited") for
+     **Unknown**, **MP3-320**, **MP3-VBR-V0**, **AAC-320** and **AAC-VBR**. The default caps (~350)
+     refuse albums with bonus files and every unlabeled FLAC. (2026-12-02: these two gaps blocked
+     ~89 of 300 playlist songs.) Track matching on import still keeps wrong releases out.
+2. **Settings → Profiles → Metadata Profiles → +**: name it **`All releases`**.
+   - **Primary types** and **Secondary types**: tick all. **Release statuses**: Official only.
+   - The owner wants every song, and many playlist songs exist only on singles or compilations.
+     This rule only controls what Lidarr can see. It downloads only monitored albums, and new
+     artists are added unmonitored (step 3), so a whole catalog is never fetched by surprise.
+3. **Settings → Media Management → Root Folders → Add Root Folder**:
+   - **Name** `Music` (exactly this: Explo finds the root folder by its name).
+   - **Path** `/data/music`.
+   - **Default quality profile** `Lossless + MP3-320`, **default metadata profile** `All releases`,
+     **monitor** None for new artists and new albums.
+4. **Settings → Download Clients → + → SABnzbd**: Host **`sabnzbd`**, Port **`8080`**, URL Base
+   **`/sabnzbd`**, SABnzbd's API key, username and password, Category **`music`** → **Test** → Save.
+5. **Settings → General**: copy the **API Key** for Prowlarr.
+6. **Settings → Media Management**: turn on **Rename Tracks** (keep the standard formats). Without it Lidarr
+   files every track loose in the artist folder instead of `<Artist>/<Album> (<Year>)/`.
+
+### 10.5 Prowlarr: add Lidarr
+
+1. **Settings → Apps → + → Lidarr**.
+2. Prowlarr Server **`http://prowlarr:9696/prowlarr`**, Lidarr Server **`http://lidarr:8686/lidarr`**,
+   Lidarr's API key. Sync Level **Full Sync**. Sync categories: Audio (3000, 3010, 3040) → Test → Save.
+3. **Indexers → Sync App Indexers**. Lidarr's **Settings → Indexers** now lists them.
+
+### 10.6 Accounts and the household grant
+
+1. In Navidrome, open **Settings → Users** and add two users:
+   - the partner's account (a normal user);
+   - **`explo-scan`**, an **admin**. Explo uses it only to start library scans.
+2. Give Claude both new passwords and your own Navidrome login for the vault
+   (`vault_music_navidrome_logins`, `vault_music_explo_scan_password`). Passwords must not contain
+   quotes or spaces (the play refuses them).
+3. In the Tailscale admin console, add the household grant for `tcp:8447` (CONTRACTS §16.5).
+
+### 10.7 Start Explo
+
+1. Claude adds the listeners to `music_explo_users` (`noah` on 7288, `partner` on 7289) and runs
+   `site.yml` again. The run starts one Explo container per listener.
+2. Open Explo's web UI through an SSH tunnel. Explo has no tailnet port:
+   `ssh -L 7288:127.0.0.1:7288 <admin_user>@<ts>`, then open `http://localhost:7288`
+   (use 7289 for the partner's Explo).
+3. Sign in as **`explo`** with the password in the vault (`vault_music_explo_ui_password`).
+4. Add the public Apple Music playlist link as a custom playlist. Set the refresh interval to
+   **1 day**. Give each playlist a distinct name.
+5. Set the schedule to **daily 04:30**. Save.
+6. Restart that Explo container, so cron reads the new schedule:
+   `sudo docker restart explo-noah` (or `explo-partner`).
+7. Optional: press **Run** in Explo's UI for a first run now.
+
+### 10.8 Smoke test
+
+1. In Lidarr, add one album you know, then search for it.
+2. SABnzbd downloads it into the `music` category. Lidarr moves it to `/media/music/<Artist>/<Album>`.
+3. Navidrome shows it within the hour (or at once: `sudo docker kill --signal=USR1 navidrome` starts
+   a scan).
+4. After the first Explo run, the playlist appears in that listener's Navidrome account.
+5. On a phone on the tailnet, a Subsonic app logs in to `https://<ts>:8447` with the Navidrome
+   username and password, then plays and downloads a song.
+
+> Explo 1.2.0 makes its playlists again on every run. A phone app that keeps a playlist offline may
+> lose that setting. Build "Car -" playlists by hand in Navidrome; copy songs into them from Explo's
+> playlists.

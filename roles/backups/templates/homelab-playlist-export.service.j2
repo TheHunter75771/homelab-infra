@@ -1,0 +1,35 @@
+# {{ ansible_managed }}
+# docs/CONTRACTS.md §16.7: a plain-text (M3U) copy of every Navidrome playlist, written into
+# {{ backups_playlist_export_app_dir }}/{{ backups_playlist_export_name }}/ before the nightly backup
+# picks it up. A no-op (exit 0) while the navidrome container is not running or has no admin.
+[Unit]
+Description=Export every Navidrome playlist to M3U files (before the nightly backup)
+Documentation=file:///usr/local/sbin/homelab-playlist-export
+After=docker.service
+# Both timers can fire together after a missed night (Persistent=true): export first.
+Before=homelab-backup.service
+OnFailure=homelab-playlist-export-alert.service
+
+[Service]
+Type=oneshot
+Environment="APP_DIR={{ backups_playlist_export_app_dir }}"
+Environment="CONTAINER={{ backups_playlist_export_container }}"
+Environment="CONTAINER_DATA={{ backups_playlist_export_container_data }}"
+Environment="EXPORT_NAME={{ backups_playlist_export_name }}"
+Environment="OWNER_UID={{ mediasvc_uid }}"
+Environment="OWNER_GID={{ media_gid }}"
+Environment="EXEC_TIMEOUT={{ backups_playlist_export_timeout }}"
+Environment="NOTIFY_BIN={{ backups_notify_bin }}"
+# The docker CLI's config dir; ProtectHome hides /root.
+Environment="DOCKER_CONFIG=%t/homelab-playlist-export"
+RuntimeDirectory=homelab-playlist-export
+RuntimeDirectoryMode=0700
+ExecStart=/usr/local/sbin/homelab-playlist-export
+SyslogIdentifier=homelab-playlist-export
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=30min
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=yes

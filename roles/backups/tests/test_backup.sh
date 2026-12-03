@@ -372,6 +372,80 @@ check "notifier dir without history: backup exits 0" run_backup
 check "notifier dir without history: no notify member" sh -c '! tar -tf "$1" | grep -qx notify.tar.gz' _ "$B/appdata/$(newest)"
 check "notifier dir without history: logged" grep -q 'history.jsonl does not exist; left out of notify.tar.gz' "$T/out.log"
 
+# --- 10. Music stack (CONTRACTS §16.7): Lidarr + Navidrome databases, playlist export, Explo config -----
+setup
+mkdir -p "$D/lidarr/MediaCover/1" "$D/lidarr/logs" "$D/lidarr/Backups/scheduled" \
+  "$D/navidrome/cache/images" "$D/navidrome/cache/transcoding" "$D/navidrome/playlists-export" \
+  "$D/explo-noah/config" "$D/explo-partner/config"
+echo '<Config/>' >"$D/lidarr/config.xml"
+echo img >"$D/lidarr/MediaCover/1/poster.jpg"
+echo c >"$D/navidrome/cache/images/a"
+echo c >"$D/navidrome/cache/transcoding/b.mp3"
+printf '#EXTM3U\n/music/a.flac\n' >"$D/navidrome/playlists-export/Road Trip.m3u"
+chmod 0600 "$D/navidrome/playlists-export/Road Trip.m3u"
+for u in noah partner; do
+  printf 'WEB_UI=true\n' >"$D/explo-$u/.env"
+  chmod 0600 "$D/explo-$u/.env"
+  echo '{}' >"$D/explo-$u/config/state.json"
+done
+python3 - "$D" <<'PY'
+import os, sqlite3, sys
+d = sys.argv[1]
+for rel in ("lidarr/lidarr.db", "lidarr/logs.db", "navidrome/navidrome.db"):
+    c = sqlite3.connect(os.path.join(d, rel))
+    c.execute("create table t(i integer)")
+    c.execute("insert into t values (1)")
+    c.commit()
+    c.close()
+PY
+check "music: backup exits 0" run_backup
+tar -tf "$B/appdata/$(newest)" >"$T/members"
+for m in sqlite/lidarr/lidarr.db sqlite/lidarr/logs.db sqlite/navidrome/navidrome.db; do
+  check "music: archive has $m" grep -qxF "$m" "$T/members"
+done
+mkdir -p "$T/x" && tar -xf "$B/appdata/$(newest)" -C "$T/x" files.tar.gz
+tar -tzvf "$T/x/files.tar.gz" >"$T/files.v"
+tar -tzf "$T/x/files.tar.gz" >"$T/files"
+for f in "./navidrome/playlists-export/Road Trip.m3u" ./lidarr/config.xml ./explo-noah/.env \
+  ./explo-noah/config/state.json ./explo-partner/.env ./explo-partner/config/state.json; do
+  check "music: files.tar.gz has $f" grep -qxF "$f" "$T/files"
+done
+check "music: navidrome/cache/ is not backed up" sh -c '! grep -q "^\./navidrome/cache" "$1"' _ "$T/files"
+check "music: Lidarr MediaCover/ is not backed up" sh -c '! grep -q "^\./lidarr/MediaCover" "$1"' _ "$T/files"
+check "music: Explo .env keeps 0600" grep -qE '^-rw------- .* \./explo-noah/\.env$' "$T/files.v"
+
+# --- 11. The backup never writes a live database's -wal or -shm (read-only open) -----------------
+# An app that dies without closing leaves -wal (rows not yet in the main file) and -shm on disk.
+# A read-write backup connection that closes last checkpoints and DELETES both; the app then
+# fails every query (2026-12-02, SQLite Error 10). The read-only backup must still copy the
+# WAL rows and leave all three files byte-for-byte unchanged.
+setup
+python3 - "$D/sonarr/sonarr.db" <<'PY' || true # exits 137 (SIGKILL) on purpose
+import os, signal, sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+c.execute("pragma journal_mode=wal")
+c.execute("pragma wal_autocheckpoint=0")
+c.executemany("insert into t values (?, ?)", [(i, "wal") for i in range(100)])
+c.commit()
+os.kill(os.getpid(), signal.SIGKILL)  # no close: -wal and -shm stay behind
+PY
+for f in sonarr.db sonarr.db-wal sonarr.db-shm; do
+  check "ro: $f exists before the backup" [ -s "$D/sonarr/$f" ]
+done
+# -shm is a shared index that every reader writes read-marks into, so its bytes may change;
+# it must stay the same file (same inode), never be deleted and recreated.
+sum_before=$(cd "$D/sonarr" && sha256sum sonarr.db sonarr.db-wal)
+shm_inode=$(stat -c %i "$D/sonarr/sonarr.db-shm")
+check "ro: backup exits 0 with a crashed app's -wal/-shm" run_backup
+sum_after=$(cd "$D/sonarr" && sha256sum sonarr.db sonarr.db-wal 2>/dev/null) || true
+check "ro: -wal and -shm still exist after the backup" sh -c '[ -s "$1-wal" ] && [ -s "$1-shm" ]' _ "$D/sonarr/sonarr.db"
+check "ro: db and -wal unchanged byte-for-byte" [ "$sum_before" = "$sum_after" ]
+check "ro: -shm is the same file (not deleted and recreated)" [ "$(stat -c %i "$D/sonarr/sonarr.db-shm" 2>/dev/null)" = "$shm_inode" ]
+mkdir -p "$T/x" && tar -xf "$B/appdata/$(newest)" -C "$T/x" sqlite/sonarr/sonarr.db
+check "ro: copy includes the crashed app's WAL rows (600)" [ "$(count_rows "$T/x/sqlite/sonarr/sonarr.db")" = 600 ]
+check "ro: uri escaping: %, ? and # stay in the file name" \
+  [ "$(bash -c "$(sed -n '/^ro_uri() {/,/^}/p' "$SCRIPT")"'; ro_uri "/a/5%?x#y.db"')" = 'file:/a/5%25%3fx%23y.db?mode=ro' ]
+
 echo
 echo "backup tests: $PASS passed, $FAILS failed"
 [ "$FAILS" -eq 0 ]

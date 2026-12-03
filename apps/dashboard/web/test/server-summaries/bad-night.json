@@ -17,7 +17,7 @@
   },
   "gate": {
     "status": "failed",
-    "line": "Media drive missing since 02:31 after a power-cycle. 8 apps held. Retrying every 5 min.",
+    "line": "Media drive missing since 02:31 after a power-cycle. 10 apps held. Retrying every 5 min.",
     "since": "2026-10-24T02:31:00.000Z",
     "powercycled": true,
     "attempts": 1,
@@ -183,6 +183,68 @@
       "tag": "1.0.0",
       "pinned": "example/jellyseerr:1.0.0@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "pinnedTag": "1.0.0",
+      "updateAvailable": false,
+      "localBuild": false,
+      "action": null,
+      "locks": {
+        "restart": "Held by the boot gate until the media drive is back.",
+        "stop": "Held by the boot gate until the media drive is back.",
+        "start": "Held by the boot gate until the media drive is back.",
+        "update": "Held by the boot gate until the media drive is back.",
+        "logs": "Held by the boot gate until the media drive is back."
+      }
+    },
+    {
+      "name": "lidarr",
+      "label": "Lidarr",
+      "purpose": "Finds and grabs music albums",
+      "open": {
+        "port": 8444,
+        "path": "/lidarr"
+      },
+      "stack": "media",
+      "mediaGated": true,
+      "status": "held",
+      "stoppedReason": "gate",
+      "state": null,
+      "health": null,
+      "startedAt": null,
+      "restartCount": null,
+      "image": null,
+      "tag": null,
+      "pinned": null,
+      "pinnedTag": null,
+      "updateAvailable": false,
+      "localBuild": false,
+      "action": null,
+      "locks": {
+        "restart": "Held by the boot gate until the media drive is back.",
+        "stop": "Held by the boot gate until the media drive is back.",
+        "start": "Held by the boot gate until the media drive is back.",
+        "update": "Held by the boot gate until the media drive is back.",
+        "logs": "Held by the boot gate until the media drive is back."
+      }
+    },
+    {
+      "name": "navidrome",
+      "label": "Navidrome",
+      "purpose": "Streams the music library to phones",
+      "open": {
+        "port": 8447,
+        "path": "/"
+      },
+      "stack": "media",
+      "mediaGated": true,
+      "status": "held",
+      "stoppedReason": "gate",
+      "state": null,
+      "health": null,
+      "startedAt": null,
+      "restartCount": null,
+      "image": null,
+      "tag": null,
+      "pinned": null,
+      "pinnedTag": null,
       "updateAvailable": false,
       "localBuild": false,
       "action": null,
@@ -850,6 +912,64 @@
         ]
       },
       {
+        "name": "lidarr",
+        "months": [
+          {
+            "month": "2026-05",
+            "pct": null
+          },
+          {
+            "month": "2026-06",
+            "pct": null
+          },
+          {
+            "month": "2026-07",
+            "pct": null
+          },
+          {
+            "month": "2026-08",
+            "pct": null
+          },
+          {
+            "month": "2026-09",
+            "pct": null
+          },
+          {
+            "month": "2026-10",
+            "pct": null
+          }
+        ]
+      },
+      {
+        "name": "navidrome",
+        "months": [
+          {
+            "month": "2026-05",
+            "pct": null
+          },
+          {
+            "month": "2026-06",
+            "pct": null
+          },
+          {
+            "month": "2026-07",
+            "pct": null
+          },
+          {
+            "month": "2026-08",
+            "pct": null
+          },
+          {
+            "month": "2026-09",
+            "pct": null
+          },
+          {
+            "month": "2026-10",
+            "pct": null
+          }
+        ]
+      },
+      {
         "name": "prowlarr",
         "months": [
           {
@@ -1172,10 +1292,28 @@
   "links": {
     "runbooks": []
   },
+  "hostActions": {
+    "reboot": {
+      "lock": null
+    },
+    "mediaUpdate": {
+      "lock": "Held by the boot gate until the media drive is back.",
+      "running": null
+    }
+  },
+  "requests": {
+    "enabled": false,
+    "state": "off",
+    "message": "Add the request site address and token in Settings.",
+    "since": null,
+    "pending": 0,
+    "answered": 0,
+    "lock": null
+  },
   "issues": [
     {
       "severity": "fail",
-      "text": "Media drive failed after a power-cycle. 8 apps held.",
+      "text": "Media drive failed after a power-cycle. 10 apps held.",
       "target": "drive"
     },
     {

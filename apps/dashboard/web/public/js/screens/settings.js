@@ -2,6 +2,7 @@ import { html, Icon, Btn, Reason } from '../ui.js';
 import { useState, useEffect } from '../../vendor/hooks.mjs';
 import { renewals, pick } from '../model.js';
 import { fmtDaysLeft, shortImage, dayKey } from '../format.js';
+import { watchUrlFor } from '../requests.js';
 
 const RUNBOOKS = [
   'Failed boot gate',
@@ -93,11 +94,11 @@ function RenewalEditor({ view, state, ctx, actions }) {
   </section>`;
 }
 
-function KeyField({ id, label, info, disabled, actions }) {
+function KeyField({ id, label, info, disabled, actions, field: fieldName }) {
   const [value, setValue] = useState('');
   const set = Boolean(pick(info, 'configured'));
   const last4 = pick(info, 'last4');
-  const field = `${id}ApiKey`;
+  const field = fieldName || `${id}ApiKey`;
   const save = async (e) => {
     e.preventDefault();
     if (!value.trim()) return;
@@ -121,6 +122,37 @@ function ApiKeys({ state, ctx, actions }) {
     <span class="caption">Sonarr, Radarr, Prowlarr and SABnzbd keys are read from their own config. Jellyfin and Jellyseerr need one here. Keys stay on the server and are never shown again.</span>
     <${KeyField} id="jellyfin" label="Jellyfin" info=${keys.jellyfin} disabled=${Boolean(ctx.paused)} actions=${actions} />
     <${KeyField} id="jellyseerr" label="Jellyseerr" info=${keys.jellyseerr} disabled=${Boolean(ctx.paused)} actions=${actions} />
+  </section>`;
+}
+
+// Account requests: the request site's https address and its admin token (write-only, like the API keys).
+function RequestSite({ state, ctx, actions }) {
+  const info = state.settings?.integrations?.requests;
+  const saved = pick(info, 'url') || '';
+  const [url, setUrl] = useState(saved);
+  useEffect(() => setUrl(saved), [saved]);
+  const off = Boolean(ctx.paused);
+  const urlOk = /^https:\/\/[^\s/?#]+\/?$/.test(url.trim());
+  const watch = watchUrlFor(urlOk ? url.trim() : saved);
+  const saveUrl = async (e) => {
+    e.preventDefault();
+    if (url.trim() === saved) return;
+    await actions.saveSettings({ integrations: { requestsUrl: url.trim() || null } }, url.trim() ? 'Request site saved' : 'Request site cleared');
+  };
+  return html`<section class="card" aria-label="Account requests">
+    <span class="label">Account requests</span>
+    <span class="caption">The site where friends ask for a streaming account. The dashboard checks it every minute and pushes a notification for each new request. Without both fields the feature is off.</span>
+    <form class="key-row" onSubmit=${saveUrl}>
+      <span class="field-row"><span class="text2">Site address</span><span class=${`pill tone-${saved ? 'ok' : 'idle'}`}>${saved ? 'set' : 'not set'}</span></span>
+      <span class="field-row">
+        <input class="input mono" type="url" inputmode="url" autocomplete="off" spellcheck=${false} placeholder="The site address, starting with https" value=${url} disabled=${off}
+          aria-label="Request site address" onInput=${(e) => setUrl(e.currentTarget.value)} />
+        <${Btn} type="submit" icon="check" label="Save" reason=${off ? 'Paused' : url.trim() === saved ? 'No change' : url.trim() && !urlOk ? 'Use https://' : null} />
+      </span>
+    </form>
+    ${watch && html`<span class="caption">Friends sign in at <span class="mono">${watch}</span>. If that host is wrong, the site address is wrong.</span>`}
+    <span class="caption">Changing the address clears the token: enter it again after saving.</span>
+    <${KeyField} id="requests" field="requestsToken" label="Admin token" info=${info} disabled=${off} actions=${actions} />
   </section>`;
 }
 
@@ -173,6 +205,7 @@ export function Settings({ view, state, ctx, actions }) {
     <${Thresholds} view=${view} state=${state} ctx=${ctx} actions=${actions} />
     <${RenewalEditor} view=${view} state=${state} ctx=${ctx} actions=${actions} />
     <${ApiKeys} state=${state} ctx=${ctx} actions=${actions} />
+    <${RequestSite} state=${state} ctx=${ctx} actions=${actions} />
     <${Pinned} view=${view} />
     <${Runbooks} view=${view} />
     <${About} view=${view} />

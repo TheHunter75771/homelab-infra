@@ -1,17 +1,20 @@
-// settings.json (0600, state dir): thresholds, subscription renewal dates, and the Jellyfin/Jellyseerr API keys.
-// Keys are never returned in full: the client sees {configured, last4}.
+// settings.json (0600, state dir): thresholds, subscription renewal dates, the Jellyfin/Jellyseerr API keys, and
+// the account-request site (its https address and admin token). Keys and the token are never returned in full:
+// the client sees {configured, last4}.
 import path from 'node:path';
+import { normalizeSiteUrl } from './requests/service.js';
 import { readJson, writeJsonAtomic } from './util/fsx.js';
 import { isIsoDate } from './util/time.js';
 
 export const DEFAULT_SETTINGS = Object.freeze({
   thresholds: { diskWarnPct: 90, backupMaxAgeH: 36 },
   subscriptions: [],
-  integrations: { jellyfinApiKey: '', jellyseerrApiKey: '' },
+  // requestsUrl has no built-in default: this repo is public, so the site's real address is entered in Settings.
+  integrations: { jellyfinApiKey: '', jellyseerrApiKey: '', requestsUrl: '', requestsToken: '' },
 });
 
 export const LIMITS = { diskWarnPct: [50, 99], backupMaxAgeH: [1, 720], subscriptions: 20, name: 64 };
-const KEY_FIELDS = { jellyfinApiKey: 'jellyfin', jellyseerrApiKey: 'jellyseerr' };
+const KEY_FIELDS = { jellyfinApiKey: 'jellyfin', jellyseerrApiKey: 'jellyseerr', requestsToken: 'requests' };
 const API_KEY_RE = /^[\x21-\x7e]{8,256}$/; // printable ASCII, no spaces
 
 export class SettingsError extends Error {
@@ -81,6 +84,19 @@ export function createSettings({ stateDir, log }) {
       const it = patch.integrations;
       if (!it || typeof it !== 'object' || Array.isArray(it)) throw new SettingsError('integrations must be an object');
       for (const [field, value] of Object.entries(it)) {
+        if (field === 'requestsUrl') {
+          let url;
+          try {
+            url = normalizeSiteUrl(value);
+          } catch (err) {
+            throw new SettingsError(err.message);
+          }
+          // A new address drops the token: it must be entered again, so it can never follow the address to
+          // another host (review 1). A token in the same patch is that re-entry.
+          if (!fromDisk && url !== base.integrations.requestsUrl && !Object.hasOwn(it, 'requestsToken')) next.integrations.requestsToken = '';
+          next.integrations.requestsUrl = url;
+          continue;
+        }
         if (!Object.hasOwn(KEY_FIELDS, field)) throw new SettingsError(`unknown integration field ${field}`);
         if (value === null || value === '') next.integrations[field] = '';
         else if (typeof value === 'string' && API_KEY_RE.test(value)) next.integrations[field] = value;
@@ -101,6 +117,7 @@ export function createSettings({ stateDir, log }) {
         const key = current.integrations[field];
         integrations[app] = key ? { configured: true, last4: key.slice(-4) } : { configured: false, last4: null };
       }
+      integrations.requests.url = current.integrations.requestsUrl || null;
       return { thresholds: { ...current.thresholds }, subscriptions: current.subscriptions.map((s) => ({ ...s })), integrations };
     },
     update(patch) {

@@ -49,6 +49,8 @@ Code layout (`public/js/`):
 | `POST /api/apps/:name/{restart,stop,start,update}` → `GET /api/actions/:id` (SSE) | `step` events, then `end` with `done`/`failed` and the server's text |
 | `POST /api/gate/rerun` → `GET /api/actions/:id` | steps `requested` → `running`, then the result |
 | `GET /api/push/devices`, `DELETE /api/push/devices/:id` | device list and removal |
+| `GET /api/requests`, `GET /api/requests/libraries`, `GET /api/requests/username?name=` | the Requests screen: list, library checkboxes, live "available / taken" |
+| `POST /api/requests/:id/approve`, `POST /api/requests/:id/deny` | approve (Family/Friend send only the name and preset; Custom every field; a retry sends `{}`), deny with a note |
 | `GET`, `PUT /api/settings` | `{thresholds}`, `{subscriptions}` and `{integrations: {jellyfinApiKey, jellyseerrApiKey}}` patches |
 | `GET /api/vapid-public-key`, `POST /api/subscribe`, `POST /api/test` | push-core's API, unchanged |
 

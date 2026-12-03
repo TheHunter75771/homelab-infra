@@ -2,7 +2,7 @@
 """Stand-in for the sqlite3 CLI, used by test_backup.sh only when sqlite3 isn't installed.
 
 Implements exactly the subset homelab-backup uses, on the real SQLite library:
-  sqlite3 [-init FILE] [-bail] [-cmd CMD]... DBFILE [CMD]...
+  sqlite3 [-init FILE] [-bail] [-cmd CMD]... DBFILE|file:URI [CMD]...
   CMD: ".timeout MS" | ".backup 'PATH'" | ".backup PATH" | any SQL (rows printed '|'-joined)
 `.backup` is the same sqlite3_backup online-backup API the CLI calls.
 """
@@ -45,7 +45,7 @@ def main(argv):
         i += 1
     db, cmds = args[0], args[1:]
     try:
-        conn = sqlite3.connect(db)
+        conn = sqlite3.connect(db, uri=db.startswith("file:"))
         for c in pre + cmds:
             run(conn, c)
         conn.close()

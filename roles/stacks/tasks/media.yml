@@ -2,6 +2,11 @@
 # Clean start: no app data is restored. Presets are written only when absent (force: false), before the
 # first start; each app then fills in its own defaults and owns the file from there on.
 
+# Image pins the dashboard moved forward on the host (CONTRACTS §11.7.4) are merged first: a conflict fails
+# here, before any task below touches the stack. The compose template renders stacks_host_pins.images.
+- name: Media | host image pins
+  ansible.builtin.import_tasks: host_pins.yml
+
 - name: Media | Jellyfin network preset (URL base /watch; LAN incl. the tailnet; the tunnel network is a known proxy, never LAN)
   ansible.builtin.template:
     src: presets/jellyfin-network.xml.j2
@@ -24,6 +29,22 @@
     mode: "0640"
     force: false
   loop: [sonarr, radarr, prowlarr]
+
+# Lidarr (§16): the same preset plus the vault's API key, so config.xml holds the key Lidarr really uses (its
+# compose environment also sets LIDARR__AUTH__APIKEY and the URL base, which win while they are set).
+- name: Media | Lidarr preset (URL base, login required, API key from the vault)
+  ansible.builtin.template:
+    src: presets/arr-config.xml.j2
+    dest: "{{ homelab_data_dir }}/lidarr/config.xml"
+    owner: "{{ mediasvc_uid }}"
+    group: "{{ media_gid }}"
+    mode: "0640"
+    force: false
+  vars:
+    item: lidarr
+    stacks_arr_api_key: "{{ lidarr_api_key }}"
+  no_log: true
+  diff: false
 
 # 0640 with group media: the dashboard (in group media) reads the API key from it, read-only.
 - name: Media | SABnzbd preset (URL base, host whitelist, folders)
@@ -90,6 +111,17 @@
     mode: "0640"
   when: stacks_sab_ini.stat.exists
 
+# Before the compose file: its `validate` (docker compose config) reads this .env for the ${...} references.
+- name: Media | secrets for the media stack (.env, root only)
+  ansible.builtin.template:
+    src: media.env.j2
+    dest: "{{ homelab_stacks_dir }}/media/.env"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  diff: false
+
 - name: Media | compose definition
   ansible.builtin.template:
     src: media-compose.yaml.j2
@@ -107,3 +139,6 @@
     remove_orphans: true
     wait: true
     wait_timeout: "{{ stacks_compose_wait_timeout }}"
+
+- name: Media | host image pins - clean up the record
+  ansible.builtin.import_tasks: host_pins_cleanup.yml

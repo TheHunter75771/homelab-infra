@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Nightly Navidrome playlist export (before the 03:30 backup)
+
+[Timer]
+OnCalendar={{ backups_playlist_export_on_calendar }}
+# Catch up after the box was off at the scheduled time.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

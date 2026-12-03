@@ -25,7 +25,8 @@ const opens = Object.entries(DEFAULT_APPS)
 test('ADR 0015: the path apps open on 8444, Jellyseerr on 8443, nothing app-side on 443', () => {
   assert.deepEqual(
     Object.fromEntries(opens.map((o) => [o.name, `${o.port}${o.path}`])),
-    { jellyfin: '8444/watch', jellyseerr: '8443/', sonarr: '8444/sonarr', radarr: '8444/radarr', prowlarr: '8444/prowlarr', sabnzbd: '8444/sabnzbd' },
+    { jellyfin: '8444/watch', jellyseerr: '8443/', sonarr: '8444/sonarr', radarr: '8444/radarr', prowlarr: '8444/prowlarr', sabnzbd: '8444/sabnzbd',
+      lidarr: '8444/lidarr', navidrome: '8447/' },
   );
   assert.ok(opens.every((o) => Number.isInteger(o.port) && o.port !== 443), '443 is the dashboard only');
 });

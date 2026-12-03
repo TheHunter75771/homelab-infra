@@ -10,11 +10,14 @@ import { createDocker, createHelperClient } from './helper/client.js';
 import { createApp } from './http/app.js';
 import { createStatic } from './http/static.js';
 import { createLogger } from './log.js';
+import { createMediaUpdates } from './media-updates.js';
 import { createPushService } from './push/service.js';
 import { createStore, parseAllowedHosts, StoreCorruptError } from './push/store.js';
 import { createVapidSource } from './push/vapid.js';
 import { createSecrets } from './redact.js';
+import { createRegistry } from './registry.js';
 import { createReminders } from './reminders.js';
+import { createRequests } from './requests/service.js';
 import { createSampler } from './sampler.js';
 import { createSettings } from './settings.js';
 import { createSummaryService } from './summary.js';
@@ -39,6 +42,7 @@ export function createDashboard(cfg, deps = {}) {
   const registerKeys = (s) => {
     secrets.add(s.integrations.jellyfinApiKey);
     secrets.add(s.integrations.jellyseerrApiKey);
+    secrets.add(s.integrations.requestsToken);
   };
   registerKeys(settings.get());
   settings.onChange(registerKeys);
@@ -62,6 +66,21 @@ export function createDashboard(cfg, deps = {}) {
   });
 
   let summary = null;
+  // Account requests: polls the request site, answers requests through Jellyfin (contract C3).
+  const requests = createRequests({
+    cfg,
+    settings,
+    push: pushService,
+    log,
+    clock,
+    fetchImpl: deps.fetch ?? globalThis.fetch,
+    onChange: () => summary?.touch(),
+    ...(deps.requestsOptions ?? {}),
+  });
+  settings.onChange(() => requests.settingsChanged());
+  // Registry lookups run here, unprivileged (the helper has no network). deps.registryFetch: a fake in tests.
+  const registry = createRegistry({ fetch: deps.registryFetch ?? globalThis.fetch, clock, log, ...(deps.registryOptions ?? {}) });
+  const mediaUpdates = createMediaUpdates({ cfg, registry, declared: () => summary.declared(), clock, log });
   const actions = createActions({
     cfg,
     docker,
@@ -72,7 +91,9 @@ export function createDashboard(cfg, deps = {}) {
       refreshCore: () => summary.refreshCore(),
       refreshSoon: () => summary.refreshSoon(),
       touch: () => summary.touch(),
+      declared: () => summary.declared(),
     },
+    mediaUpdates,
     ...(deps.actionOptions ?? {}),
   });
   summary = createSummaryService({
@@ -85,6 +106,7 @@ export function createDashboard(cfg, deps = {}) {
     uptimeStore,
     media,
     reminders,
+    requests,
     run,
     statfs: deps.statfs,
     log,
@@ -102,8 +124,10 @@ export function createDashboard(cfg, deps = {}) {
     summary,
     actions,
     docker,
+    mediaUpdates,
     settings,
     reminders,
+    requests,
     access: deps.access ?? createAccess({ cfg, fetchImpl: deps.fetch ?? globalThis.fetch, clock }),
     staticFiles,
     secrets,
@@ -144,6 +168,9 @@ export function createDashboard(cfg, deps = {}) {
     secrets,
     staticFiles,
     docker,
+    mediaUpdates,
+    registry,
+    requests,
     httpStats: () => handler.stats(),
 
     // Startup checks + collectors + timers. `background: false` (tests) skips the timers.
@@ -172,6 +199,7 @@ export function createDashboard(cfg, deps = {}) {
       }
       await summary.start();
       sampler.start();
+      requests.start();
       const remind = () => reminders.check().catch(() => {});
       intervals.push(setTimeout(remind, 30_000), setInterval(remind, cfg.intervals.reminders * 1000));
       for (const t of intervals) t.unref();
@@ -181,6 +209,7 @@ export function createDashboard(cfg, deps = {}) {
     stop() {
       summary.stop();
       sampler.stop();
+      requests.stop();
       for (const t of intervals) clearTimeout(t);
     },
   };
