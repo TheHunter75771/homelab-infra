@@ -182,7 +182,7 @@ test('app status matrix', () => {
 test('buildApps: unknown containers from ps are listed; the catalog fills in while Docker is held', () => {
   const cfg = { apps: DEFAULT_APPS, pinnedImages: { sonarr: 'x/sonarr:2' } };
   const held = buildApps({ cfg, psList: null, dockerState: 'inactive', gateStatus: 'failed', stopped: new Set(), actions: new Map() });
-  assert.equal(held.length, 8);
+  assert.equal(held.length, 10, 'every catalog app (incl. Lidarr and Navidrome, CONTRACTS §16)');
   assert.equal(held.find((a) => a.name === 'sonarr').pinnedTag, '2');
   assert.equal(held.find((a) => a.name === 'sonarr').locks.logs, HELD_REASON);
   const declared = [

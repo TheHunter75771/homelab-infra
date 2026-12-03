@@ -136,7 +136,7 @@ jobs:
         run: |
           sudo apt-get update -q
           # nftables (nft) and uidmap (newuidmap, for unshare --map-auto): the offline role tests' guard checks.
-          sudo apt-get install -y -q sqlite3 rsync shellcheck nftables uidmap
+          sudo apt-get install -y -q sqlite3 rsync shellcheck nftables uidmap jq  # jq: the playlist-export test
           pip install pyyaml jinja2==3.1.6  # jinja2: the dashboard helper's drift test renders the real template
           PIN=$(python3 -c 'import yaml;v=yaml.safe_load(open("inventory/group_vars/all/versions.yml"));print(v["python_packages"]["pywebpush"])')
           pip install "pywebpush==$PIN"
@@ -146,6 +146,8 @@ jobs:
         run: shellcheck roles/*/files/*.sh roles/*/tests/*.sh terraform/cloudflare/*.sh terraform/cloudflare/tests/*.sh
       - name: backups
         run: bash roles/backups/tests/test_backup.sh
+      - name: backups (playlist export, CONTRACTS §16.7)
+        run: bash roles/backups/tests/test_playlist_export.sh
       - name: backup pull
         run: bash roles/backup_pull/tests/test_pull.sh
       - name: heartbeat

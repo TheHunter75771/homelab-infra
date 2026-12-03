@@ -11,6 +11,9 @@
     },
     "8445": {
       "HTTPS": true
+    },
+    "8447": {
+      "HTTPS": true
     }
   },
   "Web": {
@@ -30,6 +33,9 @@
     },
     "node.example.ts.net:8444": {
       "Handlers": {
+        "/lidarr": {
+          "Proxy": "http://127.0.0.1:8686/lidarr"
+        },
         "/prowlarr": {
           "Proxy": "http://127.0.0.1:9696/prowlarr"
         },
@@ -51,6 +57,13 @@
       "Handlers": {
         "/": {
           "Proxy": "http://127.0.0.1:5232"
+        }
+      }
+    },
+    "node.example.ts.net:8447": {
+      "Handlers": {
+        "/": {
+          "Proxy": "http://127.0.0.1:4533"
         }
       }
     }

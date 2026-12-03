@@ -104,8 +104,9 @@ This is the single spec for the MVP build. Builders own exactly the paths listed
   - **Amended 2026-10-24 (ADR 0015): the dashboard has its own origin.**
   - HTTPS 443: `/` → `http://127.0.0.1:8085` (the dashboard) **only**.
   - HTTPS 8443: `/` → `http://127.0.0.1:5055` (jellyseerr).
-  - HTTPS 8444: `/watch` → `http://127.0.0.1:8096/watch`, `/sonarr` → `…:8989/sonarr`, `/radarr` → `…:7878/radarr`, `/prowlarr` → `…:9696/prowlarr`, `/sabnzbd` → `…:8080/sabnzbd`.
+  - HTTPS 8444: `/watch` → `http://127.0.0.1:8096/watch`, `/sonarr` → `…:8989/sonarr`, `/radarr` → `…:7878/radarr`, `/prowlarr` → `…:9696/prowlarr`, `/sabnzbd` → `…:8080/sabnzbd`, `/lidarr` → `…:8686/lidarr` (§16).
   - HTTPS 8445: `/` → `http://127.0.0.1:5232` (Household Calendar, host service, §13). Its own origin; household devices reach only 8443 and 8445.
+  - HTTPS 8447: `/` → `http://127.0.0.1:4533` (Navidrome, music, §16). Its own origin; household devices reach it once the owner adds their grant (§16.5).
   - **Never funnel.**
 - Public Jellyfin (**amended 2026-10-24, ADR 0016**): the Cloudflare tunnel's public hostname `{{ public_watch_host }}` (now the `watch.` subdomain), **whole hostname** → `http://jellyfin:8096`. Jellyfin keeps its `/watch` base URL and redirects `/` to it. The apex is a static homepage on Cloudflare Pages, not on the tunnel. That's configured in Cloudflare, not by Ansible (**amended 2026-10-25:** the route, the zone's DNS records and its HTTPS settings are OpenTofu code in `terraform/cloudflare/`, module T, applied only through a plan that passes `plan-guard.sh`; `docs/runbooks/cloudflare.md`, module C, keeps the first-setup steps).
 
@@ -131,6 +132,7 @@ This is the single spec for the MVP build. Builders own exactly the paths listed
     - Known gap: a hard freeze that never panics (and isn't a hard lockup) still needs the power button. Recorded in P7.
 
 ## 8. Backups and ops (module E: roles `backups`, playbooks `gaming-pc.yml`, `edge.yml`)
+- **Amended 2026-12-02 (§16.7):** `homelab-playlist-export.timer` 03:15 runs `navidrome pls export` in the navidrome container into `{{ homelab_data_dir }}/navidrome/playlists-export/` (M3U, 1001:1002). It is a no-op until the container runs and has an admin. On failure it pushes `--tag playlist-export`.
 - `backups` (host): `homelab-backup.timer` 03:30 nightly (`Persistent=true`). It writes `{{ homelab_backups_dir }}/appdata/appdata-YYYYmmddTHHMMSSZ.tar` (members `sqlite/<path>`, `files.tar.gz`, `push.tar.gz`, `bootgate.tar.gz`, then `MANIFEST.sha256` last; the pull verifies the manifest, because `tar -tf` passes on a truncated archive), containing an integrity-checked `sqlite3 .backup` copy of every `*.db` under `{{ homelab_data_dir }}` plus a tar.gz of the rest (excluding caches, metadata, transcodes, logs), plus `{{ homelab_push_dir }}` and `/var/lib/bootgate`. Keep 14. Group `backuppull` read. On failure → `homelab-notify --tag backup`. Writes `{{ homelab_backups_dir }}/LAST_OK` (ISO timestamp) on success.
 - `playbooks/gaming-pc.yml` (hosts `workstations`, no become): installs a **user** systemd timer `homelab-pull.timer` (daily 06:00, `Persistent=true`). It runs `rsync -a --delete-after -e "ssh -i {{ pull_ssh_key }} -o BatchMode=yes" {{ backup_pull_user }}@{{ pull_source_host }}: {{ pull_dest }}/` (rrsync on the box limits the path), then verifies the newest archive with `tar -tf` and writes `{{ pull_dest }}/.last_pull`. `~/backups` is already covered by the existing restic job.
 - `playbooks/edge.yml` (hosts `edge`): heartbeat watcher `homelab-heartbeat.timer` every 2 min on the VPS. It's `tailscale ping -c 1 --timeout 5s --until-direct=false {{ heartbeat_target }}` (amended: the box is reached via DERP relay from the VPS, and without the flag ping exits 1 even on a pong) plus TCP 22. After 3 consecutive failures → Web Push "mediaserver offline" (once), and again "back online" on recovery. Uses its own copy of `vapid.json` + `subscriptions.json`, synced from the box by the playbook (`fetch` from mediaserver → copy to the VPS) into `/opt/homelab-heartbeat/`, with the same Python `pywebpush` approach (its own venv). **Contract 8:** an up/down log at `/var/lib/homelab-heartbeat/log.jsonl` `{"ts","state":"up|down","rtt_ms"}`: one line per check, `state` = that check's observation, `rtt_ms` null when down, trimmed to about 30 days.
@@ -3131,3 +3133,166 @@ Noah 2026-11-06: a read-only page for the pantry station's wall screen (15.6" 10
 | C stacks | the 8446 handler (after `serve-safe`) |
 | A host | the 8446 / `tag:kiosk` lines in `tailscale/policy.example.hujson` |
 | Lead | §14, §10 row, `playbooks/calendar.yml`, `site.yml`, `inventory/**`, vault, `ci.yml`, ADR 0018 |
+
+## 16. Music stack on the media server (build started 2026-12-02)
+Approved by Noah 2026-12-02 ("build it"). Branch `music`, cut from `account-requests` (the newest branch deployed to the media server). Lidarr finds and downloads albums through the existing SABnzbd and Prowlarr. Navidrome streams the library to phones (Subsonic API). Explo turns a listener's public Apple Music playlist into a Navidrome playlist and asks Lidarr for the missing albums. §15 is used on another branch, so this is §16.
+
+### 16.0 Scope
+| In scope | Not in scope (own spec) |
+|---|---|
+| Lidarr, Navidrome, Explo (one container per listener), the `music` SABnzbd category, folders, the tailnet port, the household grant, backups of the app data | The car-export job and the car drive, photos, phone apps |
+
+Facts checked live on 2026-12-01:
+- Containers today: jellyfin, sonarr, radarr, prowlarr, sabnzbd, jellyseerr, cloudflared, wol-relay. About 1.4 GB in use; their limits add up to 6.4 GB. Host memory 7.5 GB.
+- `/` (NVMe) has about 200 GB free; `/media` (USB, ext4) has about 2.8 TB free.
+- SABnzbd has categories `*`, `audio` (no folder), `software`, `movies`, `tv`. No `music` category yet.
+- Prowlarr has one Usenet indexer with the Audio category.
+- `tailscale serve` ports on the media server: 443 (dashboard), 8443 (Jellyseerr), 8444 (admin UIs), 8445 (calendar). 8446 is reserved for the wall-screen view (§14). **Music takes 8447.** 8448 and 8449 are reserved for later specs.
+
+### 16.1 Base branch and serve deploy (Lead, Integrator)
+- Many branches hold live work that is not on one tip. Running `site.yml` from a branch that lacks a live serve entry removes that port (the role resets the serve config on drift).
+- The live `tailscale_serve` role is the uncommitted safe-apply version (`serve-safe`). The new handlers are applied from there with the **full** handler list passed as extra vars, so only 8447 and `/lidarr` are added (subset path, no reset).
+- The Integrator's first run is `--check --diff`. It must show no change to existing serve ports, units or containers.
+
+### 16.2 Folders (role `stacks`, module C)
+| Path | Owner / mode | Use |
+|---|---|---|
+| `/media/music/` | 1001:1002 2775 | The library. Lidarr's root folder. Navidrome reads it **read-only**. |
+| `/media/downloads/complete/music/` | 1001:1002 2775 | SABnzbd's finished music downloads. Same file system as the library, so Lidarr moves files by rename, not copy. |
+| `{{ homelab_data_dir }}/lidarr/` | 1001:1002 0750 | Lidarr config + database |
+| `{{ homelab_data_dir }}/navidrome/` | 1001:1002 0750 | Navidrome database + cache (backups exclude `cache/`) |
+| `{{ homelab_data_dir }}/navidrome/playlists-export/` | 1001:1002 0750 | Nightly M3U export of every playlist (16.7). Created by `stacks` (`stacks_app_dirs`). |
+| `{{ homelab_data_dir }}/explo-<name>/` and `…/config/` | 1001:1002 0750 | One set per listener in `music_explo_users` |
+| `{{ homelab_data_dir }}/explo-<name>/.env` | 1001:1002 0600 | Explo's settings file. Created **empty** and never overwritten: Explo's web UI writes the playlist schedules into it. |
+
+- The `/media` folders are created after the preflight has verified the media drive, like the TV and movie folders.
+- Explo's image runs `chown -R` on `/opt/explo` (its `.env` and config) to `PUID:PGID` on every start, so the role declares 1001:1002 for them. Otherwise every run would change them back.
+
+### 16.3 Containers (added to the `media` stack)
+All join the media project's own network and reach SABnzbd, Prowlarr, Lidarr and Navidrome by service name. All have `restart: unless-stopped`, `no-new-privileges`, label `homelab.watch=true`, `mem_limit` from `stacks_mem_limits`, a healthcheck, and an image from `images.*` in `versions.yml` (tag + digest), rendered through the host-pins merge (§11.7.4, `stacks_media_apps` gains `lidarr`, `navidrome`, `explo`).
+
+| Service | Image (pinned 2026-12-02) | Published | Mounts | `mem_limit` | Healthcheck |
+|---|---|---|---|---|---|
+| `lidarr` | `lscr.io/linuxserver/lidarr:3.1.6.5079-ls50` | `127.0.0.1:8686` | `/config` ← data/lidarr; `/data` ← `/media` (rw, `rslave`) | 1g | `curl -fsS -o /dev/null http://localhost:8686/lidarr/ping` (curl is in the image) |
+| `navidrome` | `navidrome/navidrome:0.65.0` (same image as `deluan/navidrome`) | `127.0.0.1:4533` | `/data` ← data/navidrome; `/music` ← `/media/music` (**read-only**, `rslave`) | 512m | `wget -q -O /dev/null http://localhost:4533/ping` (BusyBox wget) |
+| `explo-<name>` | `ghcr.io/lumepart/explo:v1.2.0` (GHCR only) | `127.0.0.1:<port>` → 7288 | `/opt/explo/.env` ← data/explo-<name>/.env; `/opt/explo/config` ← data/explo-<name>/config | 256m each | `wget -q -O /dev/null http://127.0.0.1:7288/api/ui/setup-status && pgrep -x crond` (no login needed; BusyBox) |
+
+**Who runs as whom:**
+- Navidrome's image has no `USER` line, so compose sets `user: "{{ mediasvc_uid }}:{{ media_gid }}"`.
+- Lidarr is a linuxserver image: `PUID`/`PGID`/`UMASK`/`TZ` like Sonarr.
+- Explo does not support `user:` (its start script needs root for cron). It takes `PUID`/`PGID` and drops to them for the web app and every run. Its PID 1 (the shell and `crond`) stays root.
+
+New memory limits: 1.5 GB plus 256 MB per listener. Expected real use: about 400–700 MB.
+
+**Lidarr presets:**
+- Environment: `LIDARR__SERVER__URLBASE=/lidarr` and `LIDARR__AUTH__APIKEY` (from the vault). Lidarr binds every environment variable to its options, and these win over `config.xml`.
+- `config.xml` preset written only if absent, the same file as Sonarr's (`UrlBase /lidarr`, `AuthenticationRequired=Enabled`, no method) **plus `ApiKey` = the vault's key** (Lead, 2026-12-02), so the file holds the key Lidarr really uses. Its own task, `no_log` and `diff: false`. The owner completes the login box right after deploy.
+- On a box whose `config.xml` already exists, the preset is not written and the file may hold another key. That key is unused while the environment variable is set.
+
+**Navidrome environment:**
+| Variable | Value | Why |
+|---|---|---|
+| `ND_MUSICFOLDER` | `/music` | |
+| `ND_DATAFOLDER` | `/data` | |
+| `ND_SCANNER_SCHEDULE` | `@every 1h` | Backup to the file watcher. The old name `ND_SCANSCHEDULE` is ignored by 0.65. A scan can also be started with `docker kill --signal=USR1 navidrome`. |
+| `ND_AUTOIMPORTPLAYLISTS` | `true` | Picks up `.m3u` files in the library |
+| `ND_ENABLESHARING` | `false` | No public share links (the 0.65 default is `true`) |
+| `ND_ENABLEEXTERNALSERVICES` | `false` | No Last.fm, Deezer or other outside calls. In 0.65 this also turns off the insights collector. |
+| `ND_LOGLEVEL` | `info` | |
+| `ND_BASEURL` | empty | Navidrome has its own origin (16.5) |
+
+**Explo** (one container per listener):
+- **Listeners:** `music_explo_users`, a list of `{name, port}`, **empty by default**. `name` is a placeholder handle (lowercase letters, digits, dashes), never a real name. The intended list is `[{name: noah, port: 7288}, {name: partner, port: 7289}]`. Preflight checks the names and ports: unique, ports 1024–65535 and not used by another app on the host (`stacks_media_published_ports`, `stacks_host_reserved_ports`: dashboard 8085, Radicale 5232, wall view 5233, wol-relay 9999), and no name whose `.env` keys equal a shared key (`stacks_media_env_shared_keys`, so not `ui` or `scan`).
+- **Environment** (names checked in Explo's v1.2.0 source): `WEB_UI=true`, `TZ`, `PUID`, `PGID`, `EXPLO_SYSTEM=subsonic`, `SYSTEM_URL=http://navidrome:4533`, `SYSTEM_USERNAME`/`SYSTEM_PASSWORD` (the listener's Navidrome login), `ADMIN_SYSTEM_USERNAME=explo-scan`/`ADMIN_SYSTEM_PASSWORD`, `DOWNLOAD_SERVICES=lidarr` (YouTube and Soulseek stay off), `LIDARR_URL=http://lidarr:8686/lidarr`, `LIDARR_API_KEY`, `LIDARR_ROOT_FOLDER=Music` (the root folder's **name** in Lidarr), `LIDARR_MIGRATE_DOWNLOADS=false`, `UI_USERNAME=explo`/`UI_PASSWORD`. Timing: `LIDARR_MONITOR_INTERVAL=3`, `LIDARR_STALL_DURATION=240`, `LIDARR_MONITOR_MAX_DURATION=480` (minutes). Explo cancels a grab in SABnzbd once it shows no progress for the stall time, and SABnzbd works one album at a time, so the default 20 cancelled queued albums.
+- Compose environment values win over Explo's own `.env`, so these cannot be changed in its UI. Schedules are not set in compose, so the UI owns them.
+- **Albums stay in Lidarr's library** (`LIDARR_MIGRATE_DOWNLOADS=false`, no `/data` mount): one library for everything.
+- **Library scan needs an admin.** Navidrome allows `startScan` only for admins. Explo uses a separate Navidrome admin account `explo-scan` for scans only.
+- **Playlist links and schedules are set in Explo's web UI or API, not in compose.** The schedule is read by `crond` only when the container starts, so restart that Explo container after saving one (first-run-apps.md, music section). Schedule: daily 04:30 (after the 03:30 backup), refresh interval 1 day.
+- **Explo 1.2.0 recreates its playlists on every run** (new playlist id). Phone apps that keep a playlist offline by id may lose it. "Car -" playlists are built by hand, not by Explo.
+- At every start, Explo's image runs `pip install --upgrade yt-dlp` (also daily), even with YouTube off. It needs outbound internet for that; a failure does not stop the container.
+- The dashboard's `set-pin` (§11.7.1) refuses Explo while two or more listeners share its pin (the pin is on more than one compose line). Explo then moves only through `versions.yml`.
+
+**Secrets** (never in `compose.yaml`; it holds only `${VAR:?…}` references):
+- `{{ homelab_stacks_dir }}/media/.env` (root 0600, template `media.env.j2`, `no_log`, `diff: false`), written before the compose file because its validation reads it.
+- Keys: `LIDARR_API_KEY` always. With listeners: `EXPLO_UI_PASSWORD`, `EXPLO_SCAN_PASSWORD`, and `EXPLO_<NAME>_USERNAME`/`_PASSWORD` per listener (`<NAME>` upper-cased, `-` → `_`).
+- Vault (`inventory/group_vars/media_servers/vault.yml`), mapped in `group_vars/media_servers/main.yml`:
+  - `vault_lidarr_api_key` (32 hex, generated 2026-12-02) → `lidarr_api_key`.
+  - `vault_music_explo_ui_password` (generated 2026-12-02) → `music_explo_ui_password`.
+  - `vault_music_navidrome_logins` = `{<name>: {username, password}}` → `music_navidrome_logins`, and `vault_music_explo_scan_password` → `music_explo_scan_password`. These two are added after the accounts exist (16.11 step 3).
+- Values are single-quoted in `.env`. Preflight refuses quotes and whitespace in them (it never prints values).
+- The listener's Navidrome password is the one Explo uses. If the listener changes it, Explo stops for them until the vault is updated (Navidrome has no app passwords).
+
+### 16.4 SABnzbd, Prowlarr and Lidarr settings (a runbook, not a preset)
+- Decision (module C): **no preset.** The live SABnzbd already has a `sabnzbd.ini`, and the role writes that preset only if it is absent, so a category preset would never reach the live box. SABnzbd rewrites its ini while running, and the category block is nested (`[[music]]`), which `ini_file` cannot edit safely. The Lidarr settings live in Lidarr's database. So all of this is a one-time manual step in `docs/runbooks/first-run-apps.md` (music section).
+- SABnzbd: new category **`music`**, folder `music` (→ `/data/downloads/complete/music`). Sorting off. The `audio` category stays as it is.
+- Lidarr download client: SABnzbd, host `sabnzbd`, port 8080, URL base `/sabnzbd`, category `music`, SABnzbd's API key.
+- Prowlarr: Lidarr as an app (Audio categories 3000, 3010, 3040).
+- Lidarr root folder: path `/data/music`, **name `Music`** (Explo matches the name).
+- Lidarr quality profile **"Lossless + MP3-320"**: FLAC first, then MP3-320 and MP3-VBR-V0; nothing lower. Metadata profile `All releases` (changed 2026-12-02 at the owner's request: every song, not only albums): every primary and secondary type, Official status only. The root folder adds new artists and albums unmonitored, so Lidarr fetches only what Explo or the owner asks for.
+
+### 16.5 Network access (role `tailscale_serve`, tailnet policy)
+| Origin | Path | Backend | Who |
+|---|---|---|---|
+| HTTPS **8447** (new) | `/` | `http://127.0.0.1:4533` (Navidrome) | admins + `group:household` |
+| HTTPS 8444 (existing, admins only) | `/lidarr` (new) | `http://127.0.0.1:8686/lidarr` | admins |
+
+- Explo has no tailnet port. Its UI is reached over an SSH tunnel to its loopback port.
+- **Never funnel.**
+- Tailnet policy (module A, `tailscale/policy.example.hujson`; the owner applies it in the admin console): `{"src": ["group:household"], "dst": ["tag:server"], "ip": ["tcp:8447"]}`, with tests: household accepts `tag:server:8447` and is still denied 22, 443, 8444 and 9999.
+- **First-admin race:** Navidrome makes the first visitor its admin. The household grant is added only **after** the owner has created the admin account. Until then only admins reach 8447.
+
+### 16.6 Accounts
+| Account | Where | Made by |
+|---|---|---|
+| The owner (admin) | Navidrome | the owner, first visit to 8447 |
+| `explo-scan` (admin, only for Explo's scans) | Navidrome | the owner, in Navidrome's user admin; password into the vault |
+| The partner (normal user) | Navidrome | the owner, in Navidrome's user admin; password into the vault for Explo |
+| Lidarr login | Lidarr | the owner, first visit (forced login box) |
+
+Phone apps log in with the Navidrome username and password (Subsonic API).
+
+### 16.7 Backups (role `backups`, module E)
+- Lidarr's and Navidrome's databases are picked up by the nightly appdata backup (`sqlite3 .backup`). Exclude `navidrome/cache/`.
+- Playlists are the valuable data. `homelab-playlist-export.timer` 03:15 runs `navidrome pls export` in the navidrome container (`docker exec --user 1001:1002`) into `{{ homelab_data_dir }}/navidrome/playlists-export/` (M3U, 1001:1002), so each 03:30 backup has a plain-text copy of every playlist. It is a no-op until the container runs and has an admin. On failure it pushes `--tag playlist-export`. Test: `roles/backups/tests/test_playlist_export.sh` (CI, needs `jq`).
+- The music files are **not** backed up. Lidarr can download them again.
+
+### 16.8 Monitoring
+- `homelab.watch=true` puts the new containers on the dashboard and the container-down push.
+- The dashboard's app catalog (`apps/dashboard/server/src/catalog.js` `DEFAULT_APPS`) lists Navidrome (opens 8447 `/`) and Lidarr (8444 `/lidarr`). Explo containers have no catalog entry or tailnet link.
+
+### 16.9 Tests and review gates
+| Check | Who | Pass |
+|---|---|---|
+| `ansible-lint` (production), `yamllint`, `--syntax-check` | Builder | clean |
+| `roles/stacks/tests/test_music_compose.py`: new services, limits, loopback-only publishes, Navidrome's read-only music mount, 0 Explo services by default and one per listener on distinct ports, no secret values in compose, every `${…}` defined in `.env` | Builder | passes |
+| `roles/tailscale_serve/tests/test_serve_config.yml` with 8447 and `/lidarr` | Builder | passes |
+| `--check --diff` on the host: no change to existing ports, units or containers (16.1) | Integrator | yes |
+| Deploy, then a second run `changed=0` | Integrator | yes |
+| One real album: Lidarr search → SABnzbd `music` → `/media/music/Artist/Album` → visible in Navidrome | Integrator | under 30 min |
+| Explo: one public Apple Music playlist link → missing albums requested → the playlist appears in the listener's Navidrome account | Integrator | playlist exists, ≥ 80 % of tracks matched |
+| Phone: a Subsonic app on both phones streams and downloads a playlist over the tailnet | Owner + partner | works |
+| Household access: the partner's device reaches 8447 and cannot reach 22, 443, 8444 | Integrator | yes |
+| Adversarial review of every file | Reviewer | APPROVED |
+
+### 16.10 Module ownership
+| Module | Owns in §16 |
+|---|---|
+| C stacks | `roles/stacks/` (compose template, `media.env.j2`, defaults, layout/media/preflight tasks, tests), the `tailscale_serve` defaults and test fixture for 8447 and `/lidarr`, the music section of `docs/runbooks/first-run-apps.md` |
+| E backups | the `cache/` exclusion and the playlist-export timer |
+| A policy | the 8447 lines and tests in `tailscale/policy.example.hujson` |
+| Lead | `versions.yml` entries, vault entries and their mappings in `group_vars/media_servers/main.yml`, this section |
+| Integration | 16.1 check, deploy, 16.9 live checks |
+
+### 16.11 The owner's manual steps (in order)
+1. After deploy: open `https://<ts>:8447` and create the Navidrome admin. Open `https://<ts>:8444/lidarr` and set the Lidarr login.
+2. Do the one-time SABnzbd, Prowlarr and Lidarr settings (first-run-apps.md, music section).
+3. Create the partner's Navidrome account and the `explo-scan` admin account. Then add the household grant for 8447 in the Tailscale admin console.
+4. Give Claude the three Navidrome passwords for the vault, and the listener handles for `music_explo_users`. Claude re-runs the play, which starts the Explo containers.
+5. Give Claude the Apple Music playlist links to follow, and say which "Car -" playlists to start with.
+6. Install a Subsonic app on both phones.
+
+### 16.12 Open points
+- Not tested anywhere: whether Explo's Apple Music page reading and its title/artist matching work on real playlists. The first Explo run in 16.9 is the test.
+- Lidarr's metadata service is marked "recovering" upstream; searches may be slow.
+- MusicBrainz tagging quality decides Explo's match rate; duplicates are possible. Review after the first week.
+- Explo's next release should update playlists in place (merged upstream after v1.2.0). Re-pin when it ships.

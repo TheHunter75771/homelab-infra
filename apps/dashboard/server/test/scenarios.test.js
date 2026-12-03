@@ -77,14 +77,14 @@ test('bad night: gate failed after a power-cycle, Docker held, every app held, d
   const r = await getJson(d.base, '/api/summary');
   const s = r.json;
   assert.equal(s.gate.status, 'failed');
-  assert.equal(s.gate.line, 'Media drive missing since 02:31 after a power-cycle. 8 apps held. Retrying every 5 min.');
+  assert.equal(s.gate.line, 'Media drive missing since 02:31 after a power-cycle. 10 apps held. Retrying every 5 min.');
   assert.deepEqual(s.hostActions, { reboot: { lock: null }, mediaUpdate: { lock: 'Held by the boot gate until the media drive is back.', running: null } }, 'a reboot stays possible');
   assert.equal(s.gate.since, '2026-10-24T02:31:00.000Z');
   assert.equal(s.gate.powercycled, true);
   assert.equal(s.gate.nextRetryAt, new Date(Math.floor((Date.parse('2026-10-24T14:08:00Z') + 222_000) / 1000) * 1000).toISOString());
   assert.equal(s.gate.canRerun, true);
   assert.equal(s.docker.state, 'inactive');
-  assert.deepEqual(new Set(s.apps.map((a) => a.status)), new Set(['held']), 'all 8 containers held (CORRECTIONS §2)');
+  assert.deepEqual(new Set(s.apps.map((a) => a.status)), new Set(['held']), 'all 10 containers held (CORRECTIONS §2)');
   assert.ok(s.apps.every((a) => a.stoppedReason === 'gate'));
   for (const a of s.apps) {
     for (const k of ['restart', 'stop', 'start', 'update', 'logs']) assert.equal(a.locks[k], 'Held by the boot gate until the media drive is back.');
@@ -104,7 +104,7 @@ test('bad night: gate failed after a power-cycle, Docker held, every app held, d
     ['Media drive lost', 'resolved'],
   ]);
   assert.equal(s.issues[0].severity, 'fail');
-  assert.equal(s.issues[0].text, 'Media drive failed after a power-cycle. 8 apps held.');
+  assert.equal(s.issues[0].text, 'Media drive failed after a power-cycle. 10 apps held.');
   assert.equal(s.issues[0].target, 'drive');
   assert.deepEqual(s.uptime.box.downs.map((x) => [x.start, x.reason]), [
     ['2026-10-24T02:38:20.000Z', 'Power-cycle by the boot gate'],
@@ -314,6 +314,8 @@ test('media-lost with Docker down: media apps held by the gate, the others unkno
     cloudflared: ['unknown', 'docker-down'],
     jellyfin: ['held', 'gate'],
     jellyseerr: ['held', 'gate'],
+    lidarr: ['held', 'gate'],
+    navidrome: ['held', 'gate'],
     prowlarr: ['held', 'gate'],
     radarr: ['held', 'gate'],
     sabnzbd: ['held', 'gate'],
@@ -322,7 +324,7 @@ test('media-lost with Docker down: media apps held by the gate, the others unkno
   });
   assert.deepEqual(
     s.issues.filter((i) => i.severity === 'fail').map((i) => i.text),
-    ['Media drive lost at 14:02. 6 apps held.', "Docker isn't running."],
+    ['Media drive lost at 14:02. 8 apps held.', "Docker isn't running."],
     'the Docker outage is not hidden behind the drive',
   );
   assert.equal(s.apps.find((a) => a.name === 'cloudflared').locks.restart, "Docker isn't running.");

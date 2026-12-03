@@ -12,6 +12,8 @@ export const DEFAULT_APPS = Object.freeze({
   radarr: { label: 'Radarr', purpose: 'Finds and grabs movies', open: { port: 8444, path: '/radarr' }, stack: 'media', mediaGated: true },
   prowlarr: { label: 'Prowlarr', purpose: 'Manages the indexers for Sonarr and Radarr', open: { port: 8444, path: '/prowlarr' }, stack: 'media', mediaGated: true },
   sabnzbd: { label: 'SABnzbd', purpose: 'Downloads from Usenet', open: { port: 8444, path: '/sabnzbd' }, stack: 'media', mediaGated: true },
+  lidarr: { label: 'Lidarr', purpose: 'Finds and grabs music albums', open: { port: 8444, path: '/lidarr' }, stack: 'media', mediaGated: true },
+  navidrome: { label: 'Navidrome', purpose: 'Streams the music library to phones', open: { port: 8447, path: '/' }, stack: 'media', mediaGated: true },
   cloudflared: { label: 'cloudflared', purpose: 'Public tunnel for /watch', open: null, stack: 'edge', mediaGated: false },
   'wol-relay': { label: 'wol-relay', purpose: 'Wakes the gaming PC from the tailnet', open: null, stack: 'utils', mediaGated: false },
 });

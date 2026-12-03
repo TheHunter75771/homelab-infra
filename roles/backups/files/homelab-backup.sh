@@ -3,7 +3,7 @@
 # Installed by the Ansible role `backups` (docs/CONTRACTS.md §8), run by homelab-backup.timer.
 #
 # Writes $BACKUP_ROOT/appdata/appdata-<UTC stamp>.tar (root:$BACKUP_GROUP 0640) holding:
-#   sqlite/<path>     a `sqlite3 .backup` copy of every SQLite database under $DATA_DIR
+#   sqlite/<path>     a `sqlite3 .backup` copy (source opened read-only) of every SQLite database under $DATA_DIR
 #                     (*.db, *.sqlite, *.sqlite3 that carry the SQLite header), each one
 #                     passing PRAGMA integrity_check. Owner and mode follow the original.
 #   files.tar.gz      everything else under $DATA_DIR (directories included, owners kept),
@@ -169,13 +169,26 @@ run_tar() {
   log "note: $what: $(grep -c 'No such file\|changed as we read\|removed before' "$WORK/tar.err") file(s) changed or vanished while archiving (normal for live apps)"
 }
 
+# ro_uri PATH: a read-only SQLite URI for PATH. "%", "?" and "#" are escaped so they stay part
+# of the file name.
+ro_uri() {
+  local p=$1
+  p=${p//%/%25}
+  p=${p//\?/%3f}
+  p=${p//#/%23}
+  printf 'file:%s?mode=ro' "$p"
+}
+
 # Consistent online copy of one SQLite database, integrity-checked, into $OUT/sqlite/<rel>.
+# The source is opened read-only (mode=ro). A read-write connection that closes last runs a
+# checkpoint and deletes the app's -wal and -shm files; a read-only one never writes the
+# source, its -wal or its -shm. (2026-12-02: a live app lost its -shm and failed every query.)
 backup_db() {
   local src=$1 rel=$2 tmp="$WORK/db.tmp" dst="$OUT/sqlite/$2" res label="${2##*/}"
   [[ $rel != */* ]] || label="$label (${rel%%/*})" # file name + app, no path
   rm -f -- "$tmp" "$tmp-wal" "$tmp-shm" "$tmp-journal"
   # -init /dev/null: a root ~/.sqliterc (e.g. ".headers on") must not change the output we parse.
-  if ! "$SQLITE3" -init /dev/null -bail -cmd ".timeout 30000" "$src" ".backup '$tmp'" </dev/null >"$WORK/sqlite.err" 2>&1; then
+  if ! "$SQLITE3" -init /dev/null -bail -cmd ".timeout 30000" "$(ro_uri "$src")" ".backup '$tmp'" </dev/null >"$WORK/sqlite.err" 2>&1; then
     fail "sqlite backup of $label failed" "$rel: $(head -c 200 "$WORK/sqlite.err")"
   fi
   res=$("$SQLITE3" -init /dev/null -bail "$tmp" "PRAGMA integrity_check;" </dev/null 2>&1) || true

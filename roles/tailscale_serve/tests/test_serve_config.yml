@@ -26,7 +26,7 @@
         name: "{{ tailscale_serve_role }}"
         tasks_from: desired
 
-    - name: The render has four HTTPS ports and the ADR 0015 layout
+    - name: The render has five HTTPS ports and the ADR 0015 layout
       vars:
         web: "{{ tailscale_serve_desired.Web }}"
       ansible.builtin.assert:
@@ -34,16 +34,20 @@
           - tailscale_serve_desired.keys() | sort == ['TCP', 'Web']
           - >-
             tailscale_serve_desired.TCP
-            == {'443': {'HTTPS': true}, '8443': {'HTTPS': true}, '8444': {'HTTPS': true}, '8445': {'HTTPS': true}}
-          - web.keys() | sort == [node ~ ':443', node ~ ':8443', node ~ ':8444', node ~ ':8445']
+            == {'443': {'HTTPS': true}, '8443': {'HTTPS': true}, '8444': {'HTTPS': true}, '8445': {'HTTPS': true},
+                '8447': {'HTTPS': true}}
+          - web.keys() | sort == [node ~ ':443', node ~ ':8443', node ~ ':8444', node ~ ':8445', node ~ ':8447']
           - >-
             web[node ~ ':443'] == {'Handlers': {'/': {'Proxy': 'http://127.0.0.1:8085'}}}
           - >-
             web[node ~ ':8443'] == {'Handlers': {'/': {'Proxy': 'http://127.0.0.1:5055'}}}
-          - web[node ~ ':8444'].Handlers.keys() | sort == ['/prowlarr', '/radarr', '/sabnzbd', '/sonarr', '/watch']
+          - web[node ~ ':8444'].Handlers.keys() | sort == ['/lidarr', '/prowlarr', '/radarr', '/sabnzbd', '/sonarr', '/watch']
           # Household Calendar (CONTRACTS §13.2): its own origin, `/` only, to Radicale on loopback.
           - >-
             web[node ~ ':8445'] == {'Handlers': {'/': {'Proxy': 'http://127.0.0.1:5232'}}}
+          # Navidrome (CONTRACTS §16): its own origin, `/` only, to loopback.
+          - >-
+            web[node ~ ':8447'] == {'Handlers': {'/': {'Proxy': 'http://127.0.0.1:4533'}}}
           # Serve strips the mount, so no path-based backend may be a bare host:port.
           - >-
             web[node ~ ':8444'].Handlers | dict2items
@@ -67,11 +71,14 @@
           json: >-
             {"Web": {"{{ node }}:8444": {"Handlers": {"/watch": {"Proxy": "http://127.0.0.1:8096/watch"},
             "/sabnzbd": {"Proxy": "http://127.0.0.1:8080/sabnzbd"}, "/sonarr": {"Proxy": "http://127.0.0.1:8989/sonarr"},
-            "/radarr": {"Proxy": "http://127.0.0.1:7878/radarr"}, "/prowlarr": {"Proxy": "http://127.0.0.1:9696/prowlarr"}}},
+            "/radarr": {"Proxy": "http://127.0.0.1:7878/radarr"}, "/prowlarr": {"Proxy": "http://127.0.0.1:9696/prowlarr"},
+            "/lidarr": {"Proxy": "http://127.0.0.1:8686/lidarr"}}},
+            "{{ node }}:8447": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:4533"}}},
             "{{ node }}:8445": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:5232"}}},
             "{{ node }}:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8085"}}},
             "{{ node }}:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:5055"}}}},
-            "TCP": {"8444": {"HTTPS": true}, "8445": {"HTTPS": true}, "443": {"HTTPS": true}, "8443": {"HTTPS": true}}}
+            "TCP": {"8447": {"HTTPS": true}, "8444": {"HTTPS": true}, "8445": {"HTTPS": true}, "443": {"HTTPS": true},
+            "8443": {"HTTPS": true}}}
           want: false
         - { name: "empty serve config", json: "{}", want: true }
         - { name: "pre-ADR-0015 layout (apps on 443)", json: "{{ fixture_before }}", want: true }
@@ -80,6 +87,15 @@
           json: >-
             {{ {'TCP': (fixture_adr0015 | from_json).TCP | dict2items | rejectattr('key', 'equalto', '8445') | items2dict,
                 'Web': (fixture_adr0015 | from_json).Web | dict2items | rejectattr('key', 'equalto', node ~ ':8445') | items2dict}
+               | to_json }}
+          want: true
+        # The live state before CONTRACTS §16: no Navidrome origin, no /lidarr. The music deploy must re-apply.
+        - name: "pre-music layout (no 8447, no /lidarr)"
+          json: >-
+            {{ {'TCP': (fixture_adr0015 | from_json).TCP | dict2items | rejectattr('key', 'equalto', '8447') | items2dict,
+                'Web': (fixture_adr0015 | from_json).Web | dict2items | rejectattr('key', 'equalto', node ~ ':8447') | items2dict
+                       | combine({node ~ ':8444': {'Handlers': (fixture_adr0015 | from_json).Web[node ~ ':8444'].Handlers
+                           | dict2items | rejectattr('key', 'equalto', '/lidarr') | items2dict}})}
                | to_json }}
           want: true
         - name: "funnel switched on"

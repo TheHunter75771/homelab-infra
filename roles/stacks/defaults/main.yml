@@ -41,6 +41,9 @@ stacks_media_dirs:
   - downloads/complete
   - downloads/complete/tv
   - downloads/complete/movies
+  # §16 music: Lidarr's root folder (Navidrome reads it read-only) and SABnzbd's `music` category folder.
+  - music
+  - downloads/complete/music
 
 # App config dirs under homelab_data_dir. linuxserver images chown /config to PUID:PGID on every
 # start, so their dirs are declared with that same owner/group or every run would flip them back.
@@ -51,6 +54,11 @@ stacks_app_dirs:
   - { name: prowlarr, owner: "{{ mediasvc_uid }}", group: "{{ media_gid }}" }
   - { name: sabnzbd, owner: "{{ mediasvc_uid }}", group: "{{ media_gid }}" }
   - { name: jellyseerr, owner: 0, group: 0 }   # the image runs as root
+  - { name: lidarr, owner: "{{ mediasvc_uid }}", group: "{{ media_gid }}" }
+  # Navidrome runs as mediasvc:media (compose `user:`), so it owns its database and cache.
+  - { name: navidrome, owner: "{{ mediasvc_uid }}", group: "{{ media_gid }}" }
+  # The nightly playlist export lands here (§16.7, written by role backups' timer through `docker exec`).
+  - { name: navidrome/playlists-export, owner: "{{ mediasvc_uid }}", group: "{{ media_gid }}" }
 stacks_app_dir_mode: "0750"
 
 # Retired push stack (push-core, absorbed by Dashboard v2, docs/CONTRACTS.md §11.5): what tasks/retire_push.yml
@@ -76,6 +84,9 @@ stacks_mem_limits:
   jellyseerr: 512m
   cloudflared: 256m
   wol_relay: 128m
+  lidarr: 1g
+  navidrome: 512m
+  explo: 256m          # per listener
 
 # docker compose up --wait: fail the run if a container is not healthy within this many seconds.
 stacks_compose_wait_timeout: 300
@@ -92,6 +103,36 @@ stacks_media_apps:
   prowlarr: Prowlarr
   sabnzbd: SABnzbd
   jellyseerr: Jellyseerr
+  lidarr: Lidarr
+  navidrome: Navidrome
+  # One image for every Explo container (explo-<listener>). A host pin for media/explo-<listener> matches this
+  # key by repository. With two or more listeners the dashboard's set-pin refuses Explo (its pin is on more
+  # than one compose line), so Explo moves only through versions.yml then.
+  explo: Explo
 # -e stacks_drop_host_pins=true: versions.yml wins over every host pin; the entries are removed after the
 # media stack is up and the repo pins are deployed (the way out of a conflict when the repo should win).
 stacks_drop_host_pins: false
+
+# Music stack (docs/CONTRACTS.md §16). Explo runs one container per listener, named explo-<name>, published on
+# 127.0.0.1:<port> only (its web UI; no tailnet port). Empty by default: a listener needs a Navidrome login
+# in the vault first (music_navidrome_logins[<name>], §16.11), so add listeners only after that, e.g.
+#   music_explo_users:
+#     - { name: noah, port: 7288 }
+#     - { name: partner, port: 7289 }
+# `name` is a placeholder handle (lowercase letters, digits, dashes), never a real name: it is in container
+# names and paths. The real Navidrome username lives in the vault with the password.
+music_explo_users: []
+# Host ports the media stack publishes besides Explo's (preflight keeps Explo ports off them).
+stacks_media_published_ports: [8096, 8989, 7878, 9696, 8080, 5055, 8686, 4533]
+# Host ports other roles listen on: the dashboard 8085, Radicale 5232, the wall-screen view 5233 (§14), wol-relay
+# 9999. Preflight keeps Explo ports off these too.
+stacks_host_reserved_ports: [8085, 5232, 5233, 9999]
+# Keys media.env.j2 always or commonly writes, besides the per-listener EXPLO_<NAME>_USERNAME/_PASSWORD. A listener
+# whose keys would equal one of these (e.g. `ui` -> EXPLO_UI_PASSWORD) is refused by preflight.
+stacks_media_env_shared_keys: [LIDARR_API_KEY, EXPLO_UI_PASSWORD, EXPLO_SCAN_PASSWORD]
+# Navidrome admin account that Explo uses only to start library scans (Subsonic startScan is admin-only).
+stacks_explo_scan_user: explo-scan
+# Login for Explo's own web UI (UI_USERNAME); the password is music_explo_ui_password from the vault.
+stacks_explo_ui_user: explo
+# Explo finds Lidarr's root folder by its Name, not its path (first-run-apps.md, music section).
+stacks_lidarr_root_folder_name: Music

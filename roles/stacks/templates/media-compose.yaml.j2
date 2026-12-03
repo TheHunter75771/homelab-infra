@@ -50,8 +50,10 @@ services:
     networks:
       - default
       - {{ stacks_public_network }}
+    # /Users/Public reads the database; /health does not. 2026-12-02: the DB failed (SQLite Error 10)
+    # for 28 h while /health stayed 200. Unhealthy now makes the alert floor push.
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8096/watch/health"]
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8096/watch/Users/Public"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -147,6 +149,113 @@ services:
       timeout: 5s
       retries: 3
       start_period: 60s
+
+  # --- Music (docs/CONTRACTS.md §16). Secrets come from this project's .env (root 0600) through compose
+  # variable interpolation, so this file holds none. `:?` makes compose refuse to start if one is missing.
+  lidarr:
+    <<: *common
+    image: "{{ stacks_host_pins.images.lidarr }}"
+    container_name: lidarr
+    mem_limit: {{ stacks_mem_limits.lidarr }}
+    environment:
+      <<: *lsio_env
+      LIDARR__SERVER__URLBASE: /lidarr
+      LIDARR__AUTH__APIKEY: "${LIDARR_API_KEY:?LIDARR_API_KEY missing from .env}"
+    ports:
+      - "127.0.0.1:8686:8686"
+    volumes:
+      - "{{ homelab_data_dir }}/lidarr:/config"
+      - *media_rw
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8686/lidarr/ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+  # The image has no USER line (it would run as root), so it runs as mediasvc:media. The library is read-only.
+  navidrome:
+    <<: *common
+    image: "{{ stacks_host_pins.images.navidrome }}"
+    container_name: navidrome
+    mem_limit: {{ stacks_mem_limits.navidrome }}
+    user: "{{ mediasvc_uid }}:{{ media_gid }}"
+    environment:
+      TZ: "{{ timezone }}"
+      ND_MUSICFOLDER: /music
+      ND_DATAFOLDER: /data
+      ND_SCANNER_SCHEDULE: "@every 1h"
+      ND_AUTOIMPORTPLAYLISTS: "true"
+      ND_ENABLESHARING: "false"
+      ND_ENABLEEXTERNALSERVICES: "false"
+      ND_LOGLEVEL: info
+      ND_BASEURL: ""
+    ports:
+      - "127.0.0.1:4533:4533"
+    volumes:
+      - "{{ homelab_data_dir }}/navidrome:/data"
+      - type: bind
+        source: "{{ media_mount }}/music"
+        target: /music
+        read_only: true
+        bind:
+          propagation: rslave
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:4533/ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+{% for listener in music_explo_users %}
+{% set ev = 'EXPLO_' ~ (listener.name | upper | replace('-', '_')) %}
+{% set ev_user = '${' ~ ev ~ '_USERNAME:?' ~ ev ~ '_USERNAME missing from .env}' %}
+{% set ev_password = '${' ~ ev ~ '_PASSWORD:?' ~ ev ~ '_PASSWORD missing from .env}' %}
+
+  # Explo for listener "{{ listener.name }}". It starts as root (cron) and drops to PUID/PGID for its own work; it
+  # does not support `user:`. Its .env (the UI writes schedules there) and config dir are chowned to PUID:PGID
+  # by the image on every start. Web UI on loopback only.
+  explo-{{ listener.name }}:
+    <<: *common
+    image: "{{ stacks_host_pins.images.explo }}"
+    container_name: explo-{{ listener.name }}
+    mem_limit: {{ stacks_mem_limits.explo }}
+    environment:
+      PUID: "{{ mediasvc_uid }}"
+      PGID: "{{ media_gid }}"
+      TZ: "{{ timezone }}"
+      WEB_UI: "true"
+      UI_USERNAME: {{ stacks_explo_ui_user }}
+      UI_PASSWORD: "${EXPLO_UI_PASSWORD:?EXPLO_UI_PASSWORD missing from .env}"
+      EXPLO_SYSTEM: subsonic
+      SYSTEM_URL: http://navidrome:4533
+      SYSTEM_USERNAME: "{{ ev_user }}"
+      SYSTEM_PASSWORD: "{{ ev_password }}"
+      ADMIN_SYSTEM_USERNAME: {{ stacks_explo_scan_user }}
+      ADMIN_SYSTEM_PASSWORD: "${EXPLO_SCAN_PASSWORD:?EXPLO_SCAN_PASSWORD missing from .env}"
+      DOWNLOAD_SERVICES: lidarr
+      LIDARR_URL: http://lidarr:8686/lidarr
+      LIDARR_API_KEY: "${LIDARR_API_KEY:?LIDARR_API_KEY missing from .env}"
+      LIDARR_ROOT_FOLDER: {{ stacks_lidarr_root_folder_name }}
+      LIDARR_MIGRATE_DOWNLOADS: "false"
+      # Timing (minutes). SABnzbd downloads one album at a time, so a grab can wait in line with no
+      # progress. Explo calls that "stalled" after LIDARR_STALL_DURATION and CANCELS it in SABnzbd
+      # (2026-12-02 first run: 38 of 82 grabs cancelled at the default 20). A track that never shows
+      # in Lidarr's queue is dropped after 2 checks, so the interval is that grace period / 2.
+      LIDARR_MONITOR_INTERVAL: "3"
+      LIDARR_STALL_DURATION: "240"
+      LIDARR_MONITOR_MAX_DURATION: "480"
+    ports:
+      - "127.0.0.1:{{ listener.port }}:7288"
+    volumes:
+      - "{{ homelab_data_dir }}/explo-{{ listener.name }}/.env:/opt/explo/.env"
+      - "{{ homelab_data_dir }}/explo-{{ listener.name }}/config:/opt/explo/config"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:7288/api/ui/setup-status && pgrep -x crond >/dev/null"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+{% endfor %}
 
 networks:
   {{ stacks_public_network }}:

@@ -1,0 +1,14 @@
+---
+# Offline test play for tasks/preflight_music.yml (docs/CONTRACTS.md §16), driven by test_music_preflight.py.
+# Loads the role's defaults and the real secret mappings from group_vars/media_servers/main.yml; each case
+# passes vault_* values (fake) and music_explo_users as extra vars. Nothing here touches the host.
+- name: Test the music stack preflight checks
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - ../defaults/main.yml
+    - ../../../inventory/group_vars/media_servers/main.yml
+  tasks:
+    - name: Run the role's music preflight
+      ansible.builtin.import_tasks: ../tasks/preflight_music.yml
