@@ -182,6 +182,68 @@
       }
     },
     {
+      "name": "lidarr",
+      "label": "Lidarr",
+      "purpose": "Finds and grabs music albums",
+      "open": {
+        "port": 8444,
+        "path": "/lidarr"
+      },
+      "stack": "media",
+      "mediaGated": true,
+      "status": "unknown",
+      "stoppedReason": "docker-down",
+      "state": null,
+      "health": null,
+      "startedAt": null,
+      "restartCount": null,
+      "image": null,
+      "tag": null,
+      "pinned": null,
+      "pinnedTag": null,
+      "updateAvailable": false,
+      "localBuild": false,
+      "action": null,
+      "locks": {
+        "restart": "Docker isn't running.",
+        "stop": "Docker isn't running.",
+        "start": "Docker isn't running.",
+        "update": "Docker isn't running.",
+        "logs": "Docker isn't running."
+      }
+    },
+    {
+      "name": "navidrome",
+      "label": "Navidrome",
+      "purpose": "Streams the music library to phones",
+      "open": {
+        "port": 8447,
+        "path": "/"
+      },
+      "stack": "media",
+      "mediaGated": true,
+      "status": "unknown",
+      "stoppedReason": "docker-down",
+      "state": null,
+      "health": null,
+      "startedAt": null,
+      "restartCount": null,
+      "image": null,
+      "tag": null,
+      "pinned": null,
+      "pinnedTag": null,
+      "updateAvailable": false,
+      "localBuild": false,
+      "action": null,
+      "locks": {
+        "restart": "Docker isn't running.",
+        "stop": "Docker isn't running.",
+        "start": "Docker isn't running.",
+        "update": "Docker isn't running.",
+        "logs": "Docker isn't running."
+      }
+    },
+    {
       "name": "prowlarr",
       "label": "Prowlarr",
       "purpose": "Manages the indexers for Sonarr and Radarr",
@@ -834,6 +896,64 @@
         ]
       },
       {
+        "name": "lidarr",
+        "months": [
+          {
+            "month": "2026-05",
+            "pct": null
+          },
+          {
+            "month": "2026-06",
+            "pct": null
+          },
+          {
+            "month": "2026-07",
+            "pct": null
+          },
+          {
+            "month": "2026-08",
+            "pct": null
+          },
+          {
+            "month": "2026-09",
+            "pct": null
+          },
+          {
+            "month": "2026-10",
+            "pct": null
+          }
+        ]
+      },
+      {
+        "name": "navidrome",
+        "months": [
+          {
+            "month": "2026-05",
+            "pct": null
+          },
+          {
+            "month": "2026-06",
+            "pct": null
+          },
+          {
+            "month": "2026-07",
+            "pct": null
+          },
+          {
+            "month": "2026-08",
+            "pct": null
+          },
+          {
+            "month": "2026-09",
+            "pct": null
+          },
+          {
+            "month": "2026-10",
+            "pct": null
+          }
+        ]
+      },
+      {
         "name": "prowlarr",
         "months": [
           {
@@ -1145,6 +1265,24 @@
   },
   "links": {
     "runbooks": []
+  },
+  "hostActions": {
+    "reboot": {
+      "lock": null
+    },
+    "mediaUpdate": {
+      "lock": "Docker isn't running.",
+      "running": null
+    }
+  },
+  "requests": {
+    "enabled": false,
+    "state": "off",
+    "message": "Add the request site address and token in Settings.",
+    "since": null,
+    "pending": 0,
+    "answered": 0,
+    "lock": null
   },
   "issues": [
     {

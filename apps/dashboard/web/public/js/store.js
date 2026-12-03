@@ -19,6 +19,9 @@ export const initialState = {
   settingsError: null,
   devices: null, // from GET /api/push/devices (falls back to summary.push.devices)
   meId: null, // this device's push subscription id, if it has one
+  requests: null, // GET /api/requests (account requests): names and contacts live here, never in the summary
+  requestsError: null,
+  requestsLoadedAt: null,
   seq: 0,
 };
 
@@ -75,6 +78,17 @@ export function reduce(state, action) {
       return Array.isArray(action.devices) ? { ...state, devices: action.devices } : state;
     case 'me':
       return { ...state, meId: action.id || null };
+    case 'requests':
+      if (!action.data || typeof action.data !== 'object' || !Array.isArray(action.data.requests)) return state;
+      return { ...state, requests: action.data, requestsError: null, requestsLoadedAt: action.at ?? null };
+    case 'requests/error':
+      return { ...state, requestsError: action.error || 'Something went wrong' };
+    case 'requests/row': {
+      // One request after approve/deny, merged into the list without waiting for a reload.
+      if (!state.requests || !action.row?.id) return state;
+      const list = state.requests.requests.map((r) => (r.id === action.row.id ? { ...r, ...action.row } : r));
+      return { ...state, requests: { ...state.requests, requests: list } };
+    }
     default:
       return state;
   }

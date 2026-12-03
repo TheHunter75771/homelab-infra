@@ -3,12 +3,13 @@ import { ActionError, actionView, APP_ACTIONS } from '../actions.js';
 import { AccessDenied } from '../access.js';
 import { APP_NAME_RE } from '../catalog.js';
 import { DockerInactiveError } from '../helper/client.js';
-import { heldByGate } from '../collectors/apps.js';
+import { heldByGate, TAILNET_ONLY } from '../collectors/apps.js';
 import { readGateStatus } from '../collectors/gate.js';
 import { buildPayload, sendToAll, TEST_MESSAGE } from '../push/sender.js';
 import { StoreCorruptError, StoreFullError, ValidationError, toDevice } from '../push/store.js';
 import { VapidError } from '../push/vapid.js';
 import { parseLogItem } from '../redact.js';
+import { RequestError } from '../requests/service.js';
 import { SettingsError } from '../settings.js';
 import { forAccess } from '../summary.js';
 import { checkReadGuards, checkWriteGuards, HttpError, openSse, parseTarget, readJsonBody, sendJson, SSE_MAX_BUFFER } from './common.js';
@@ -31,6 +32,14 @@ const ROUTES = [
   ['POST', '/api/apps/:name/:action', 'appAction'],
   ['GET', '/api/actions/:id', 'actionStream', { sse: true }],
   ['POST', '/api/gate/rerun', 'gateRerun'],
+  ['GET', '/api/media/updates', 'mediaUpdates'],
+  ['POST', '/api/media/update', 'mediaUpdate'],
+  ['POST', '/api/host/reboot', 'hostReboot'],
+  ['GET', '/api/requests', 'requestsList'],
+  ['GET', '/api/requests/libraries', 'requestsLibraries'],
+  ['GET', '/api/requests/username', 'requestsUsername'],
+  ['POST', '/api/requests/:id/approve', 'requestApprove'],
+  ['POST', '/api/requests/:id/deny', 'requestDeny'],
   ['GET', '/api/push/devices', 'devices'],
   ['DELETE', '/api/push/devices/:id', 'deleteDevice'],
   ['GET', '/api/settings', 'getSettings'],
@@ -76,8 +85,10 @@ export function createApp({
   summary,
   actions,
   docker,
+  mediaUpdates,
   settings,
   reminders,
+  requests,
   access,
   staticFiles,
   secrets,
@@ -408,6 +419,56 @@ export function createApp({
       sendJson(res, 202, { ok: true, action: actionView(a) });
     },
 
+    // CONTRACTS §11.7.2: registry lookups only (no helper call); cached 10 min, ?refresh=1 skips the cache.
+    async mediaUpdates(req, res, { query, access: acc }) {
+      if (acc !== 'tailnet') throw new HttpError(403, TAILNET_ONLY);
+      if (!mediaUpdates) throw new HttpError(503, 'Update checks are not available.');
+      if (!summary.declared?.()) throw new HttpError(503, "The app list isn't known yet. Try again in a moment.");
+      const refresh = ['1', 'true'].includes(query.get('refresh') ?? '');
+      sendJson(res, 200, await mediaUpdates.check({ refresh }), { 'Cache-Control': 'no-store' });
+    },
+
+    async mediaUpdate(req, res, { body, access: acc }) {
+      const a = await actions.startMediaUpdate(body.apps, { access: acc });
+      sendJson(res, 202, { ok: true, action: actionView(a) });
+    },
+
+    async hostReboot(req, res, { access: acc }) {
+      const a = await actions.startReboot({ access: acc });
+      sendJson(res, 202, { ok: true, action: actionView(a) });
+    },
+
+    // ---- account requests (contract C3) -------------------------------------------------------------------
+    // Errors carry {error, code, job}: the web shows the message and, for a stopped approval, where it stopped.
+    requestsList(req, res) {
+      if (!requests) throw new HttpError(503, 'Account requests are not available.');
+      sendJson(res, 200, requests.list());
+    },
+
+    async requestsLibraries(req, res) {
+      if (!requests) throw new HttpError(503, 'Account requests are not available.');
+      await answerRequests(res, () => requests.libraries());
+    },
+
+    async requestsUsername(req, res, { query }) {
+      if (!requests) throw new HttpError(503, 'Account requests are not available.');
+      const name = query.get('name') ?? '';
+      if (name.length > 64) throw new HttpError(400, 'name is too long');
+      sendJson(res, 200, await requests.checkUsername(name));
+    },
+
+    async requestApprove(req, res, { params, body, access: acc }) {
+      if (acc !== 'tailnet') throw new HttpError(403, TAILNET_ONLY);
+      if (!requests) throw new HttpError(503, 'Account requests are not available.');
+      await answerRequests(res, () => requests.approve(params.id, body));
+    },
+
+    async requestDeny(req, res, { params, body, access: acc }) {
+      if (acc !== 'tailnet') throw new HttpError(403, TAILNET_ONLY);
+      if (!requests) throw new HttpError(503, 'Account requests are not available.');
+      await answerRequests(res, () => requests.deny(params.id, body));
+    },
+
     actionStream(req, res, { params }) {
       const a = actions.get(params.id);
       if (!a) throw new HttpError(404, 'no such action');
@@ -419,7 +480,11 @@ export function createApp({
         return sse.end();
       }
       const off = actions.subscribe(a.id, (ev) => {
-        if (ev.type === 'step') sse.send('step', { step: ev.step, at: ev.at });
+        if (ev.type === 'step') {
+          const { type, ...s } = ev;
+          void type;
+          sse.send('step', s);
+        }
         else {
           sse.send('end', { state: ev.state, error: ev.error, detail: ev.detail });
           sse.end();
@@ -451,7 +516,12 @@ export function createApp({
       sendJson(res, 200, settings.view());
     },
 
-    putSettings(req, res, { body }) {
+    putSettings(req, res, { body, access: acc }) {
+      // The request site's address and token decide where the bearer token goes: tailnet only (review 1).
+      const it = body?.integrations;
+      if (acc !== 'tailnet' && it && typeof it === 'object' && (Object.hasOwn(it, 'requestsUrl') || Object.hasOwn(it, 'requestsToken'))) {
+        throw new HttpError(403, TAILNET_ONLY);
+      }
       let view;
       try {
         view = settings.update(body);
@@ -466,6 +536,17 @@ export function createApp({
       sendJson(res, 200, view);
     },
   };
+
+  async function answerRequests(res, fn) {
+    let result;
+    try {
+      result = await fn();
+    } catch (err) {
+      if (err instanceof RequestError) return sendJson(res, err.status, { error: err.message, code: err.code, job: err.job ?? null });
+      throw err;
+    }
+    sendJson(res, 200, result);
+  }
 
   async function route(req, res, pathname, query) {
     const m = matchRoute(req.method, pathname);

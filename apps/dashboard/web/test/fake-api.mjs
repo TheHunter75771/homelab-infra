@@ -6,7 +6,22 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { SCENARIOS, LOG_LINES } from './fixtures.mjs';
+import { SCENARIOS, LOG_LINES, mediaCheck as baseCheck, requestList, REQUEST_LIBRARIES } from './fixtures.mjs';
+
+// The fixture check plus one `ahead` app (a placeholder name, not one of the fixture containers).
+const mediaCheck = (t) => {
+  const c = baseCheck(t);
+  c.apps.push({
+    name: 'bazarr',
+    label: 'Bazarr',
+    current: { version: '1.5.2-ls90', pin: `example/bazarr:1.5.2-ls90@sha256:${'d'.repeat(64)}` },
+    latest: { version: '1.5.1-ls88', pin: `example/bazarr:1.5.1-ls88@sha256:${'e'.repeat(64)}` },
+    status: 'ahead',
+    major: false,
+    message: "Pinned 1.5.2-ls90 is newer than the registry's latest (1.5.1-ls88).",
+  });
+  return c;
+};
 
 export const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../public');
 
@@ -39,12 +54,18 @@ export function createFakeApi({ scenario = 'normal', now = () => Date.now(), tic
   let apiError = 0; // the same, for /api/* only (the page itself already loaded or came from the cache)
   const streams = new Set();
   const actions = new Map();
+  let lastCheck = null; // {at, data}: the media-update check a POST /api/media/update must match
+  let mediaFail = null; // app name whose media update fails (and rolls back), for tests
   let settings = {
     thresholds: { diskWarnPct: 90, backupMaxAgeH: 36 },
     subscriptions: (summary.subscriptions || []).map(({ key, name: n, date }) => ({ key, name: n, date })),
-    integrations: { jellyfin: { configured: true, last4: 'c0de' }, jellyseerr: { configured: false, last4: null } },
+    integrations: { jellyfin: { configured: true, last4: 'c0de' }, jellyseerr: { configured: false, last4: null }, requests: { configured: true, last4: '9f3a', url: 'https://site.example' } },
   };
   const requests = [];
+  // Account requests: the list, what was posted (approve/deny bodies), and a failure to return once.
+  let accountRequests = requestList(now());
+  const requestPosts = [];
+  let approveFail = null; // {status, body} returned once by the next approve
 
   const hashOf = () => crypto.createHash('sha1').update(JSON.stringify({ ...summary, generatedAt: null })).digest('hex').slice(0, 16);
 
@@ -122,7 +143,7 @@ export function createFakeApi({ scenario = 'normal', now = () => Date.now(), tic
     let i = 0;
     const next = () => {
       if (i < steps.length) {
-        const st = { step: steps[i], at: iso(now()) };
+        const st = typeof steps[i] === 'string' ? { step: steps[i], at: iso(now()) } : { ...steps[i], at: iso(now()) };
         a.steps.push(st);
         if (appName && appOf(appName)) mutate(() => (appOf(appName).action = { id, kind, step: st.step }));
         for (const s of streams) if (s.kind === `action:${id}`) sseSend(s.res, 'step', st);
@@ -264,6 +285,58 @@ export function createFakeApi({ scenario = 'normal', now = () => Date.now(), tic
       }));
       return json(res, 202, { ok: true, action: view(a) });
     }
+    if (m === 'GET' && p === '/api/media/updates') {
+      if (summary.access !== 'tailnet') return json(res, 403, { error: 'Only available on the tailnet' });
+      if (!lastCheck || url.searchParams.get('refresh') === '1' || now() - lastCheck.at > 600e3) lastCheck = { at: now(), data: mediaCheck(now()) };
+      return json(res, 200, lastCheck.data);
+    }
+    if (m === 'POST' && p === '/api/media/update') {
+      if (summary.access !== 'tailnet') return json(res, 403, { error: 'Only available on the tailnet' });
+      const names = body.apps;
+      if (!Array.isArray(names) || names.length < 1 || names.length > 10 || !names.every((n) => typeof n === 'string')) return json(res, 400, { error: 'apps must list 1 to 10 app names' });
+      const ha = summary.hostActions || {};
+      if (ha.mediaUpdate?.lock) return json(res, 409, { error: ha.mediaUpdate.lock });
+      if (!lastCheck || now() - lastCheck.at > 600e3) return json(res, 409, { error: 'Check for updates again' });
+      const byName = Object.fromEntries(lastCheck.data.apps.map((x) => [x.name, x]));
+      if (!names.every((n) => byName[n]?.status === 'update')) return json(res, 409, { error: 'Check for updates again' });
+      const steps = [];
+      const done = [];
+      let failedAt = null;
+      names.forEach((n, i) => {
+        if (failedAt) return;
+        const x = byName[n];
+        steps.push({ step: 'app', app: n, index: i + 1, total: names.length, from: x.current.version, to: x.latest.version });
+        for (const st of ['pulling', 'pinning', 'recreating', 'waiting-health']) steps.push({ step: st, app: n });
+        if (n === mediaFail) {
+          steps.push({ step: 'rolling-back', app: n }, { step: 'app-failed', app: n, rolledBack: true });
+          failedAt = x;
+        } else {
+          steps.push({ step: 'app-done', app: n });
+          done.push(`${x.label} ${x.latest.version}`);
+        }
+      });
+      const setLocks = (running, id) =>
+        mutate((s) => {
+          s.hostActions = { reboot: { lock: running ? 'Busy' : null }, mediaUpdate: { lock: running ? 'Busy' : null, running: running ? id : null } };
+        });
+      const a = startAction('media-update', null, steps, () => {
+        lastCheck = null;
+        setLocks(false);
+        if (failedAt) {
+          return { ok: false, error: `${failedAt.label} failed its health check and was rolled back to ${failedAt.current.version}.${done.length ? ` Already updated: ${done.join(', ')}.` : ''}` };
+        }
+        return { ok: true, detail: `Updated ${done.length} app${done.length === 1 ? '' : 's'}: ${done.join(', ')}` };
+      });
+      setLocks(true, a.id);
+      return json(res, 202, { ok: true, action: view(a) });
+    }
+    if (m === 'POST' && p === '/api/host/reboot') {
+      if (summary.access !== 'tailnet') return json(res, 403, { error: 'Only available on the tailnet' });
+      const lock = summary.hostActions?.reboot?.lock;
+      if (lock) return json(res, 409, { error: lock });
+      const a = startAction('reboot', null, ['requested', 'scheduled'], () => ({ ok: true, detail: 'Restarting in 10 s. The dashboard is back in a few minutes.' }));
+      return json(res, 202, { ok: true, action: view(a) });
+    }
     if (m === 'GET' && p === '/api/push/devices') return json(res, 200, { devices: summary.push?.devices || [] });
     mm = /^\/api\/push\/devices\/([A-Za-z0-9_.-]+)$/.exec(p);
     if (m === 'DELETE' && mm) {
@@ -280,6 +353,36 @@ export function createFakeApi({ scenario = 'normal', now = () => Date.now(), tic
     }
     if (m === 'POST' && p === '/api/subscribe') return json(res, 201, { ok: true, created: true, device: { id: 'aaaabbbbccccdddd', label: body.label || 'device' }, devices: summary.push?.devices || [] });
     if (m === 'POST' && p === '/api/unsubscribe') return json(res, 200, { ok: true, removed: false, devices: summary.push?.devices || [] });
+    if (m === 'GET' && p === '/api/requests') return json(res, 200, accountRequests);
+    if (m === 'GET' && p === '/api/requests/libraries') return json(res, 200, { libraries: REQUEST_LIBRARIES });
+    if (m === 'GET' && p === '/api/requests/username') {
+      const name = String(url.searchParams.get('name') || '').trim().toLowerCase();
+      const valid = /^[a-z0-9._-]{2,32}$/.test(name);
+      const taken = ['admin', 'marcus'].includes(name);
+      return json(res, 200, { username: name, valid, available: valid ? !taken : null, message: !valid ? 'invalid' : taken ? 'Taken in Jellyfin' : 'Available in Jellyfin' });
+    }
+    const rq = p.match(/^\/api\/requests\/([A-Za-z0-9_-]+)\/(approve|deny)$/);
+    if (m === 'POST' && rq) {
+      if (summary.access === 'remote') return json(res, 403, { error: 'Only available on the tailnet' });
+      const row = accountRequests.requests.find((r) => r.id === rq[1]);
+      if (!row) return json(res, 404, { error: 'No such request.', code: 'not-found', job: null });
+      requestPosts.push({ id: rq[1], verb: rq[2], body });
+      if (!row.canAnswer) return json(res, 409, { error: 'This request was already answered.', code: 'answered', job: row.job });
+      if (rq[2] === 'approve' && approveFail) {
+        const f = approveFail;
+        approveFail = null;
+        row.job = f.body.job;
+        return json(res, f.status, f.body);
+      }
+      const answeredAt = iso(now());
+      Object.assign(row, rq[2] === 'approve'
+        ? { state: 'approved', answeredAt, canAnswer: false, job: { status: 'done', outcome: 'approved', username: body.username, userCreated: true, steps: [], error: null, jellyseerr: { ok: true, error: null }, access: 'Movies and Shows · up to 1080p · up to 2 screens', preset: body.preset } }
+        : { state: 'denied', answeredAt, canAnswer: false });
+      mutate((s) => {
+        s.requests = { ...s.requests, pending: accountRequests.requests.filter((r) => r.state === 'pending').length, answered: accountRequests.requests.filter((r) => r.state !== 'pending').length };
+      });
+      return json(res, 200, { ok: true, request: row, warning: null });
+    }
     if (m === 'GET' && p === '/api/settings') return json(res, 200, settings);
     if (m === 'PUT' && p === '/api/settings') {
       const unknown = Object.keys(body).filter((k) => !['thresholds', 'subscriptions', 'integrations'].includes(k));
@@ -289,9 +392,13 @@ export function createFakeApi({ scenario = 'normal', now = () => Date.now(), tic
       if (body.subscriptions) next.subscriptions = body.subscriptions.map((s) => ({ key: s.key || s.name.toLowerCase().replace(/[^a-z0-9]+/g, '-'), name: s.name, date: s.date }));
       if (body.integrations) {
         for (const [field, v] of Object.entries(body.integrations)) {
-          const appName = field.replace(/ApiKey$/, '');
+          if (field === 'requestsUrl') {
+            next.integrations.requests = { ...next.integrations.requests, url: v || null };
+            continue;
+          }
+          const appName = field === 'requestsToken' ? 'requests' : field.replace(/ApiKey$/, '');
           if (!(appName in next.integrations)) return json(res, 400, { error: `unknown integration field ${field}` });
-          next.integrations[appName] = v ? { configured: true, last4: String(v).slice(-4) } : { configured: false, last4: null };
+          next.integrations[appName] = { ...(appName === 'requests' ? { url: next.integrations.requests?.url ?? null } : {}), ...(v ? { configured: true, last4: String(v).slice(-4) } : { configured: false, last4: null }) };
         }
       }
       settings = next;
@@ -368,6 +475,36 @@ export function createFakeApi({ scenario = 'normal', now = () => Date.now(), tic
       return new Promise((resolve) => server.close(() => resolve()));
     },
     setScenario,
+    // Account requests: what the page posted; the next approve fails with this {status, body} once; a fresh list.
+    requestPosts,
+    failNextApprove(f) {
+      approveFail = f;
+    },
+    resetRequests() {
+      accountRequests = requestList(now());
+      requestPosts.length = 0;
+      approveFail = null;
+    },
+    setMediaFail(n) {
+      mediaFail = n || null;
+    },
+    // Start a media update as another device would (for the "follow a running update on load" test).
+    startMediaUpdateElsewhere(names = ['sonarr']) {
+      lastCheck = { at: now(), data: mediaCheck(now()) };
+      // long enough (about 40 steps) for a page opened afterwards to catch it running
+      const steps = names.flatMap((n, i) => [
+        { step: 'app', app: n, index: i + 1, total: names.length, from: '1.0.0', to: '1.0.1' },
+        ...Array.from({ length: 40 }, () => ({ step: 'pulling', app: n })),
+        { step: 'recreating', app: n },
+        { step: 'app-done', app: n },
+      ]);
+      const a = startAction('media-update', null, steps, () => {
+        mutate((s) => (s.hostActions = { reboot: { lock: null }, mediaUpdate: { lock: null, running: null } }));
+        return { ok: true, detail: `Updated ${names.length} app${names.length === 1 ? '' : 's'}` };
+      });
+      mutate((s) => (s.hostActions = { reboot: { lock: 'Busy' }, mediaUpdate: { lock: 'Busy', running: a.id } }));
+      return a.id;
+    },
     setDown(v) {
       down = Boolean(v);
       if (down) for (const s of streams) s.res.destroy();

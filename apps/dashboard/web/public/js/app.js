@@ -1,4 +1,4 @@
-import { html, Icon, Btn, Dot, useNow, useMedia, DESKTOP_QUERY, hrefFor } from './ui.js';
+import { html, Icon, Btn, Dot, CountBadge, useNow, useMedia, DESKTOP_QUERY, hrefFor } from './ui.js';
 import { useState, useEffect, useMemo, useRef } from '../vendor/hooks.mjs';
 import { buildView } from './model.js';
 import { actionsPausedReason, serverStale } from './store.js';
@@ -14,6 +14,8 @@ import { Alerts } from './screens/alerts.js';
 import { Uptime } from './screens/uptime.js';
 import { Settings } from './screens/settings.js';
 import { More } from './screens/more.js';
+import { Requests } from './screens/requests.js';
+import { pendingLabel } from './requests.js';
 import { Offline } from './screens/offline.js';
 
 export const TOAST_MS = 3800;
@@ -63,7 +65,8 @@ function AccessBadge({ access }) {
 function Header({ state, view, route, desktop, titleRef }) {
   const parent = parentOf(route, !desktop);
   const app = route.name === 'app' && view ? view.apps.find((a) => a.name === route.id) : null;
-  const title = titleOf(route, app?.label);
+  const req = route.name === 'requests' && route.id && !desktop ? state.requests?.requests?.find((r) => r.id === route.id) : null;
+  const title = req ? req.name : titleOf(route, app?.label);
   return html`<header class="header">
     ${parent && html`<a class="back" href=${hrefFor(parent)} aria-label="Back"><${Icon} name="caret-left" /></a>`}
     <div class="header-text">
@@ -80,6 +83,7 @@ const NAV = [
   { name: 'drive', label: 'Drive & Gate', icon: 'hard-drive', dot: 'drive' },
   { name: 'media', label: 'Media', icon: 'film-strip', dot: 'media' },
   { name: 'alerts', label: 'Alerts', icon: 'bell', dot: 'alerts' },
+  { name: 'requests', label: 'Requests', icon: 'user-plus', count: 'requests' },
   { name: 'uptime', label: 'Uptime', icon: 'pulse' },
   { name: 'settings', label: 'Settings', icon: 'gear-six' },
 ];
@@ -88,7 +92,7 @@ const TABS = [
   { name: 'apps', label: 'Apps', icon: 'squares-four', match: ['apps', 'app'], dot: 'apps' },
   { name: 'media', label: 'Media', icon: 'film-strip', dot: 'media' },
   { name: 'alerts', label: 'Alerts', icon: 'bell', dot: 'alerts' },
-  { name: 'more', label: 'More', icon: 'dots-three-outline', match: ['more', 'drive', 'uptime', 'settings'], dot: 'more' },
+  { name: 'more', label: 'More', icon: 'dots-three-outline', match: ['more', 'drive', 'requests', 'uptime', 'settings'], dot: 'more', count: 'requests' },
 ];
 const isActive = (item, route) => (item.match || [item.name]).includes(route.name);
 
@@ -101,8 +105,9 @@ function Sidebar({ view, route }) {
     <nav aria-label="Main">
       ${NAV.map((n) => {
         const tone = view && n.dot ? view.dots[n.dot] : null;
+        const count = view && n.count === 'requests' ? view.requests.pending : 0;
         return html`<a class="nav-item" href=${hrefFor({ name: n.name })} aria-current=${isActive(n, route) ? 'page' : undefined}>
-          <${Icon} name=${n.icon} /><span class="nav-label">${n.label}</span>${tone && html`<${Dot} tone=${tone} label=${dotLabel(tone)} />`}
+          <${Icon} name=${n.icon} /><span class="nav-label">${n.label}</span>${tone && html`<${Dot} tone=${tone} label=${dotLabel(tone)} />`}<${CountBadge} n=${count} label=${pendingLabel(count)} />
         </a>`;
       })}
     </nav>
@@ -114,8 +119,9 @@ function TabBar({ view, route }) {
   return html`<nav class="tabbar" aria-label="Main">
     ${TABS.map((n) => {
       const tone = view && n.dot ? view.dots[n.dot] : null;
+      const count = view && n.count === 'requests' ? view.requests.pending : 0;
       return html`<a class="tab" href=${hrefFor({ name: n.name })} aria-current=${isActive(n, route) ? 'page' : undefined}>
-        <${Icon} name=${n.icon} />${n.label}${tone && html`<${Dot} cls="tab-dot" tone=${tone} label=${dotLabel(tone)} />`}
+        <${Icon} name=${n.icon} />${n.label}${tone && html`<${Dot} cls="tab-dot" tone=${tone} label=${dotLabel(tone)} />`}${!tone && count > 0 && html`<span class="tab-count"><${CountBadge} n=${count} label=${`Account requests: ${pendingLabel(count)}`} /></span>`}
       </a>`;
     })}
   </nav>`;
@@ -131,6 +137,33 @@ function Toast({ toast, actions }) {
   return html`<div class="toast-wrap" role="status" aria-live="polite">
     ${toast && html`<div class=${`toast tone-${toast.tone}`} key=${toast.id}><${Icon} name=${icon} /><span>${toast.text}</span></div>`}
   </div>`;
+}
+
+// The dialog's list (media-update): real checkbox rows in review, one status row per app in progress.
+function DialogRows({ rows, label, busy, progress, actions }) {
+  return html`<ul class="dlg-rows" aria-label=${label} aria-live=${progress ? 'polite' : undefined}>
+    ${rows.map((r) => {
+      const text = html`<span class="dlg-row-text">
+        <b>${r.label}</b>
+        ${r.versions && html`<span class="mono">${r.versions}</span>`}
+        ${r.note && html`<span class=${`dlg-row-note tc tone-${r.noteTone || 'warn'}`}><${Icon} name="warning" />${r.note}</span>`}
+      </span>`;
+      if (r.checkbox) {
+        return html`<li class="dlg-row" key=${r.key}>
+          <label class="dlg-check">
+            <input type="checkbox" checked=${r.checked} disabled=${busy} onChange=${(e) => actions.toggleMediaApp(r.key, e.currentTarget.checked)} />
+            ${text}
+          </label>
+        </li>`;
+      }
+      return html`<li class="dlg-row" key=${r.key}>
+        <span class="dlg-static">
+          ${text}
+          ${r.status && html`<span class=${`dlg-row-status tc tone-${r.tone || 'idle'}`}><${Icon} name=${r.icon || 'info'} spin=${r.spin} />${r.status}</span>`}
+        </span>
+      </li>`;
+    })}
+  </ul>`;
 }
 
 function Dialog({ dialog, view, actions }) {
@@ -184,17 +217,27 @@ function Dialog({ dialog, view, actions }) {
     if (!open) return;
     const box = ref.current;
     if (box && !box.contains(document.activeElement)) (focusables()[0] || box).focus?.();
-  }, [open, dialog?.phase, dialog?.busy]);
+  }, [open, dialog?.phase, dialog?.busy, dialog?.loading]);
   if (!dialog) return null;
   const app = view?.apps.find((a) => a.name === dialog.app);
-  const c = dialogContent(dialog, { app, gate: view?.gate });
+  const c = dialogContent(dialog, { app, gate: view?.gate, view });
   if (!c) return null;
   const progress = dialog.phase === 'progress';
+  const lines = c.lines || [];
+  const confirmOff = dialog.busy || Boolean(c.confirmReason);
   return html`<div class="backdrop" onClick=${(e) => e.target === e.currentTarget && actions.cancelDialog()}>
-    <div class=${`dialog tone-${c.tone}`} role="dialog" aria-modal="true" aria-labelledby="dlg-title" aria-describedby="dlg-body" ref=${ref} tabindex="-1">
+    <div class=${`dialog tone-${c.tone}${c.rows ? ' wide' : ''}`} role="dialog" aria-modal="true" aria-labelledby="dlg-title" aria-describedby=${lines.length ? 'dlg-body dlg-lines' : 'dlg-body'} aria-busy=${dialog.loading ? 'true' : undefined} ref=${ref} tabindex="-1">
       <div class="dialog-head"><${Icon} name=${c.icon} /><h2 id="dlg-title">${c.title}</h2></div>
       <p class="dialog-body" id="dlg-body">${c.body}</p>
+      ${lines.length > 0 &&
+      html`<ul class="dialog-lines" id="dlg-lines">
+        ${lines.map((l) => html`<li class=${`tone-${l.tone || 'info'}`}><${Icon} name=${l.icon || 'info'} cls="tc" />${l.text}</li>`)}
+      </ul>`}
+      ${c.meta && html`<span class="dialog-meta">${c.meta}</span>`}
+      ${dialog.loading && html`<div class="dialog-loading" role="status"><${Icon} name="circle-notch" spin />Checking…</div>`}
+      ${c.rows && c.rows.length > 0 && html`<${DialogRows} rows=${c.rows} label=${c.rowsLabel} busy=${dialog.busy} progress=${progress} actions=${actions} />`}
       ${progress &&
+      !c.rows &&
       html`<div class="steps" role="list" aria-live="polite">
         ${(c.steps || []).map((label, i) => {
           const done = i < dialog.step;
@@ -208,7 +251,16 @@ function Dialog({ dialog, view, actions }) {
       ${!progress &&
       html`<div class="dialog-actions">
         <${Btn} label="Cancel" onClick=${() => actions.cancelDialog()} reason=${dialog.busy ? 'Working' : null} />
-        <button type="button" class=${`btn toned tone-${c.tone}`} data-autofocus=${c.tone === 'fail' ? undefined : 'true'} disabled=${dialog.busy} onClick=${() => actions.confirm()}>
+        ${c.secondary &&
+        html`<${Btn} icon=${c.secondary.icon} label=${c.secondary.label} reason=${dialog.busy ? 'Working' : c.secondary.reason} onClick=${() => actions.secondary(c.secondary.key)} />`}
+        <button
+          type="button"
+          class=${`btn toned tone-${c.tone}`}
+          data-autofocus=${c.tone === 'fail' || c.rows ? undefined : 'true'}
+          disabled=${confirmOff}
+          title=${confirmOff ? (dialog.busy ? 'Working' : c.confirmReason) : undefined}
+          onClick=${() => actions.confirm()}
+        >
           ${dialog.busy && html`<${Icon} name="circle-notch" spin />`}${c.confirm}
         </button>
       </div>`}
@@ -280,6 +332,8 @@ function Screen({ route, view, state, ctx, actions }) {
       return html`<${Settings} ...${props} />`;
     case 'more':
       return html`<${More} ...${props} />`;
+    case 'requests':
+      return html`<${Requests} ...${props} />`;
     default:
       return html`<${Overview} ...${props} />`;
   }

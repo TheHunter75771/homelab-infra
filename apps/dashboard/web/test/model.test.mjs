@@ -13,15 +13,15 @@ beforeEach(() => setTimeZone('UTC'));
 after(() => setTimeZone(null));
 const strip = (s) => ({ ...s, apps: s.apps.map(({ status, locks, action, ...rest }) => rest) });
 
-test('every fixture builds a view without throwing, with all 8 watched containers', () => {
+test('every fixture builds a view without throwing, with all 8 watched containers (+ music in newer dumps)', () => {
+  const BASE = ['jellyfin', 'jellyseerr', 'sonarr', 'radarr', 'prowlarr', 'sabnzbd', 'cloudflared', 'wol-relay'];
+  // Server dumps made after the music stack (CONTRACTS §16) also list Lidarr and Navidrome, after the base 8.
+  const MUSIC = ['lidarr', 'navidrome'];
   for (const [name, make] of Object.entries(SCENARIOS)) {
     const v = view(make(NOW));
-    assert.equal(v.apps.length, 8, name);
-    assert.deepEqual(
-      v.apps.map((a) => a.name),
-      ['jellyfin', 'jellyseerr', 'sonarr', 'radarr', 'prowlarr', 'sabnzbd', 'cloudflared', 'wol-relay'],
-      `${name}: design order`,
-    );
+    const names = v.apps.map((a) => a.name);
+    const want = names.length === BASE.length + MUSIC.length ? [...BASE, ...MUSIC] : BASE;
+    assert.deepEqual(names, want, `${name}: design order`);
     assert.ok(!v.apps.some((a) => ['dashboard', 'caddy', 'push-core'].includes(a.name)), 'CORRECTIONS 1');
   }
   assert.doesNotThrow(() => m.buildView(null, { now: NOW }));

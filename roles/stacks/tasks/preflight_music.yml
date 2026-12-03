@@ -1,0 +1,64 @@
+---
+# Music stack (§16). Lidarr's API key is preset from the vault (32 hex, the format Lidarr itself generates).
+# Explo listeners: a placeholder handle (container name, data dir, .env key) and a loopback port of their own.
+- name: Preflight | music stack settings are well formed
+  ansible.builtin.assert:
+    that:
+      - lidarr_api_key | default('') is match('^[0-9a-f]{32}$')
+      - music_explo_users is sequence
+      - music_explo_users is not string
+      - music_explo_users | rejectattr('name', 'defined') | list | length == 0
+      - music_explo_users | rejectattr('port', 'defined') | list | length == 0
+      - music_explo_users | map(attribute='name') | reject('match', '^[a-z][a-z0-9-]{0,30}$') | list | length == 0
+      - music_explo_users | map(attribute='port') | reject('integer') | list | length == 0
+      - music_explo_users | map(attribute='port') | select('lt', 1024) | list | length == 0
+      - music_explo_users | map(attribute='port') | select('gt', 65535) | list | length == 0
+      - music_explo_users | map(attribute='name') | unique | list | length == music_explo_users | length
+      - music_explo_users | map(attribute='port') | unique | list | length == music_explo_users | length
+      - music_explo_users | map(attribute='port') | intersect(stacks_media_published_ports + stacks_host_reserved_ports)
+        | list | length == 0
+      # The listener's .env keys (EXPLO_<NAME>_USERNAME/_PASSWORD, as in media.env.j2) must not be a shared key.
+      - music_explo_users | map(attribute='name') | map('upper') | map('replace', '-', '_')
+        | map('regex_replace', '^(.*)$', 'EXPLO_\\1_USERNAME') | intersect(stacks_media_env_shared_keys) | list | length == 0
+      - music_explo_users | map(attribute='name') | map('upper') | map('replace', '-', '_')
+        | map('regex_replace', '^(.*)$', 'EXPLO_\\1_PASSWORD') | intersect(stacks_media_env_shared_keys) | list | length == 0
+    fail_msg: >-
+      lidarr_api_key (vault_lidarr_api_key) must be 32 lowercase hex characters, and music_explo_users must be a list
+      of {name, port}: name a lowercase handle (letters, digits, dashes), port an integer 1024-65535, both unique,
+      no port another app on this host uses ({{ (stacks_media_published_ports + stacks_host_reserved_ports) | join(', ') }}),
+      and no name whose .env keys clash with a shared key ({{ stacks_media_env_shared_keys | join(', ') }}, so not
+      `ui` or `scan`). Values are not printed.
+    quiet: true
+
+- name: Preflight | Explo secrets are in the vault and well formed
+  ansible.builtin.assert:
+    that:
+      - music_explo_ui_password | default('') | length >= 16
+      - music_explo_ui_password is not search("[\\s']")
+      - music_explo_scan_password | default('') | length > 0
+      - music_explo_scan_password is not search("[\\s']")
+    fail_msg: >-
+      Listeners are set in music_explo_users, so the vault needs vault_music_explo_ui_password (16+ chars) and
+      vault_music_explo_scan_password (the {{ stacks_explo_scan_user }} Navidrome admin), with no quotes or
+      whitespace. Values are not printed.
+    quiet: true
+  when: music_explo_users | length > 0
+
+- name: Preflight | each Explo listener has a Navidrome login in the vault
+  ansible.builtin.assert:
+    that:
+      - music_navidrome_logins is mapping
+      - music_navidrome_logins[item.name] is defined
+      - music_navidrome_logins[item.name] is mapping
+      - music_navidrome_logins[item.name].username | default('') | length > 0
+      - music_navidrome_logins[item.name].username is not search("[\\s']")
+      - music_navidrome_logins[item.name].password | default('') | length > 0
+      - music_navidrome_logins[item.name].password is not search("[\\s']")
+    fail_msg: >-
+      vault_music_navidrome_logins.{{ item.name }} needs a username and a password (no quotes or whitespace:
+      the media .env single-quotes them). Add the listener to music_explo_users only after its Navidrome account
+      exists (CONTRACTS §16.11). Values are not printed.
+    quiet: true
+  loop: "{{ music_explo_users }}"
+  loop_control:
+    label: "{{ item.name }}"

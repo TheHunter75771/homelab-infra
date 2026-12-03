@@ -3,4 +3,7 @@
   <AuthenticationRequired>Enabled</AuthenticationRequired>
   <LaunchBrowser>False</LaunchBrowser>
   <AnalyticsEnabled>False</AnalyticsEnabled>
+{% if stacks_arr_api_key is defined %}
+  <ApiKey>{{ stacks_arr_api_key }}</ApiKey>
+{% endif %}
 </Config>

@@ -104,7 +104,9 @@ This is the single spec for the MVP build. Builders own exactly the paths listed
   - **Amended 2026-10-24 (ADR 0015): the dashboard has its own origin.**
   - HTTPS 443: `/` → `http://127.0.0.1:8085` (the dashboard) **only**.
   - HTTPS 8443: `/` → `http://127.0.0.1:5055` (jellyseerr).
-  - HTTPS 8444: `/watch` → `http://127.0.0.1:8096/watch`, `/sonarr` → `…:8989/sonarr`, `/radarr` → `…:7878/radarr`, `/prowlarr` → `…:9696/prowlarr`, `/sabnzbd` → `…:8080/sabnzbd`.
+  - HTTPS 8444: `/watch` → `http://127.0.0.1:8096/watch`, `/sonarr` → `…:8989/sonarr`, `/radarr` → `…:7878/radarr`, `/prowlarr` → `…:9696/prowlarr`, `/sabnzbd` → `…:8080/sabnzbd`, `/lidarr` → `…:8686/lidarr` (§16).
+  - HTTPS 8445: `/` → `http://127.0.0.1:5232` (Household Calendar, host service, §13). Its own origin; household devices reach only 8443 and 8445.
+  - HTTPS 8447: `/` → `http://127.0.0.1:4533` (Navidrome, music, §16). Its own origin; household devices reach it once the owner adds their grant (§16.5).
   - **Never funnel.**
 - Public Jellyfin (**amended 2026-10-24, ADR 0016**): the Cloudflare tunnel's public hostname `{{ public_watch_host }}` (now the `watch.` subdomain), **whole hostname** → `http://jellyfin:8096`. Jellyfin keeps its `/watch` base URL and redirects `/` to it. The apex is a static homepage on Cloudflare Pages, not on the tunnel. That's configured in Cloudflare, not by Ansible (**amended 2026-10-25:** the route, the zone's DNS records and its HTTPS settings are OpenTofu code in `terraform/cloudflare/`, module T, applied only through a plan that passes `plan-guard.sh`; `docs/runbooks/cloudflare.md`, module C, keeps the first-setup steps).
 
@@ -130,6 +132,7 @@ This is the single spec for the MVP build. Builders own exactly the paths listed
     - Known gap: a hard freeze that never panics (and isn't a hard lockup) still needs the power button. Recorded in P7.
 
 ## 8. Backups and ops (module E: roles `backups`, playbooks `gaming-pc.yml`, `edge.yml`)
+- **Amended 2026-12-02 (§16.7):** `homelab-playlist-export.timer` 03:15 runs `navidrome pls export` in the navidrome container into `{{ homelab_data_dir }}/navidrome/playlists-export/` (M3U, 1001:1002). It is a no-op until the container runs and has an admin. On failure it pushes `--tag playlist-export`.
 - `backups` (host): `homelab-backup.timer` 03:30 nightly (`Persistent=true`). It writes `{{ homelab_backups_dir }}/appdata/appdata-YYYYmmddTHHMMSSZ.tar` (members `sqlite/<path>`, `files.tar.gz`, `push.tar.gz`, `bootgate.tar.gz`, then `MANIFEST.sha256` last; the pull verifies the manifest, because `tar -tf` passes on a truncated archive), containing an integrity-checked `sqlite3 .backup` copy of every `*.db` under `{{ homelab_data_dir }}` plus a tar.gz of the rest (excluding caches, metadata, transcodes, logs), plus `{{ homelab_push_dir }}` and `/var/lib/bootgate`. Keep 14. Group `backuppull` read. On failure → `homelab-notify --tag backup`. Writes `{{ homelab_backups_dir }}/LAST_OK` (ISO timestamp) on success.
 - `playbooks/gaming-pc.yml` (hosts `workstations`, no become): installs a **user** systemd timer `homelab-pull.timer` (daily 06:00, `Persistent=true`). It runs `rsync -a --delete-after -e "ssh -i {{ pull_ssh_key }} -o BatchMode=yes" {{ backup_pull_user }}@{{ pull_source_host }}: {{ pull_dest }}/` (rrsync on the box limits the path), then verifies the newest archive with `tar -tf` and writes `{{ pull_dest }}/.last_pull`. `~/backups` is already covered by the existing restic job.
 - `playbooks/edge.yml` (hosts `edge`): heartbeat watcher `homelab-heartbeat.timer` every 2 min on the VPS. It's `tailscale ping -c 1 --timeout 5s --until-direct=false {{ heartbeat_target }}` (amended: the box is reached via DERP relay from the VPS, and without the flag ping exits 1 even on a pong) plus TCP 22. After 3 consecutive failures → Web Push "mediaserver offline" (once), and again "back online" on recovery. Uses its own copy of `vapid.json` + `subscriptions.json`, synced from the box by the playbook (`fetch` from mediaserver → copy to the VPS) into `/opt/homelab-heartbeat/`, with the same Python `pywebpush` approach (its own venv). **Contract 8:** an up/down log at `/var/lib/homelab-heartbeat/log.jsonl` `{"ts","state":"up|down","rtt_ms"}`: one line per check, `state` = that check's observation, `rtt_ms` null when down, trimmed to about 30 days.
@@ -138,7 +141,7 @@ This is the single spec for the MVP build. Builders own exactly the paths listed
 ## 9. Lead-owned files
 `ansible.cfg`, `requirements.yml`, `inventory/**`, `playbooks/bootstrap.yml`, `playbooks/site.yml`, `docs/CONTRACTS.md`, `README.md`, `CLAUDE.md`, `.github/workflows/ci.yml`, `.gitignore`, lint configs.
 
-`playbooks/site.yml` order (hosts `media_servers`, become): base → users → ssh_hardening → tailscale → dns → watchdog → storage → firewall → docker → bootgate → notifier → stacks → dashboard → tailscale_serve → backups (firewall moved before docker, review L1; dashboard added 2026-10-24, §11.5).
+`playbooks/site.yml` order (hosts `media_servers`, become): base → users → ssh_hardening → tailscale → dns → watchdog → storage → firewall → docker → bootgate → notifier → stacks → dashboard → calendar → calendar_view → tailscale_serve → backups (firewall moved before docker, review L1; dashboard added 2026-10-24, §11.5; calendar added 2026-11-06, §13; deploy it with `playbooks/calendar.yml` only, §13.4).
 
 ## 9b. Ownership of shared paths (amended)
 - `{{ homelab_push_dir }}`: owner and mode set **only** by `dashboard` (user `dashboard` 10101, §11.1; was `stacks`/`pushcore` before 2026-10-24). The notifier, backups and heartbeat read it and never chown or chmod it.
@@ -185,6 +188,8 @@ This is the single spec for the MVP build. Builders own exactly the paths listed
 | H dashboard host | `roles/dashboard/` |
 | T cloudflare-as-code | `terraform/cloudflare/` (OpenTofu; P8 #2, encrypted local state, never applied without a reviewed plan) |
 | E ops | `roles/backups/`, `playbooks/gaming-pc.yml`, `playbooks/edge.yml`, `roles/heartbeat/`, `roles/backup_pull/` |
+| Q calendar | `roles/calendar/`, `playbooks/calendar.yml`, `docs/runbooks/calendar.md` (§13) |
+| R calendar view | `apps/calendar-view/`, `roles/calendar_view/` (§14) |
 
 ## 11. Dashboard v2 (build started 2026-10-24)
 Design: `docs/design/handoff/README.md` (high fidelity), corrected by `docs/design/handoff/CORRECTIONS.md`. Decisions: **host service outside Docker** (ADR 0013), **tailnet-only in v2.0** (ADR 0014). The dashboard **absorbs push-core**: the same port, the push store and every push-core endpoint the notifier and phones use.
@@ -280,6 +285,302 @@ Design: `docs/design/handoff/README.md` (high fidelity), corrected by `docs/desi
 | H host | `roles/dashboard/` (incl. `files/homelab-dockerctl/` helper + tests) |
 | B, C, E | the changes in §11.5 within their existing roles |
 | Lead | contract, versions, site.yml, ADRs, CI wiring, retiring `apps/push-core/` once D has migrated it |
+
+### 11.7 Host restart and media-app updates (Lead, 2026-11-28)
+Two new dashboard actions, both **tailnet-only** (403 for `remote`) and both behind a confirm dialog:
+**Restart host** (reboot the media server) and **Update media apps** (move the media-stack apps to the newest
+stable release of their image). The owner chose "real updates" (2026-11-28): the dashboard may move a pin forward,
+the host remembers it, and Ansible never silently rolls it back.
+
+**Amends §11.2 "Never":** the helper still never runs exec, build or arbitrary paths. It gains exactly two
+operations, `reboot` and `set-pin`. `set-pin` may rewrite one `image:` line of one deployed compose file and
+the helper's own pin record. The helper **still has no network** (`PrivateNetwork=yes` stays): registry
+lookups run in the dashboard server (unprivileged), and the helper only pulls by digest, so Docker verifies
+the content whatever the server asked for.
+
+#### 11.7.1 Helper (module H)
+- **`reboot`** (unary, no fields):
+  - Refused with `too-soon` when `/proc/uptime` is below `reboot_min_uptime` (config, default 600 s).
+  - Refused with `busy` when any lock file under `<cache_dir>/locks/` is held (try `flock LOCK_EX|LOCK_NB`
+    on each, release at once), i.e. while any start/stop/restart/update/set-pin runs.
+  - Schedules the reboot so the reply gets out first:
+    `systemd-run --collect --unit=homelab-dashboard-reboot --description="Reboot requested from the dashboard"
+    --on-active=<reboot_delay>s --timer-property=AccuracySec=1s /usr/bin/systemctl reboot` (argv, timeout;
+    `reboot_delay` config, default 10). An **active** `homelab-dashboard-reboot.timer` → `busy` ("a reboot is
+    already scheduled"). A leftover inactive or failed unit is cleared first with `systemctl reset-failed`, so a
+    failed reboot never blocks the next one (review M1). Other non-zero exits → `failed`.
+  - Reply data: `{"scheduled_in": <reboot_delay>}`. Logged at warning level ("reboot scheduled").
+  - `systemd-run` path is config `systemd_run` (default `/usr/bin/systemd-run`).
+- **`set-pin {name, pin}`** (stream):
+  - `name`: a watched container declared in a deployed compose file whose stack is in `pin_stacks`
+    (config, default `["media"]`), not a local build, with a pinned image. Else `not-allowed`/`local-image`.
+  - `pin` must match `^<repo>:<tag>@sha256:<64 hex>$` where `<repo>` is **exactly** the repository of the
+    current pin (the part before its `:tag` / `@digest`) and `<tag>` is `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}`.
+    Max length 512. Equal to the current pin → `already-pinned`. Else `bad-request`.
+  - The compose file must contain the current pin as an `image:` value (quoted or not) on **exactly one**
+    line. Else `failed` ("compose file doesn't match its pin"), nothing changed.
+  - Gate: `check_gate(stack)` as for `update`. Locks: `media-pins` (global) and `container-<name>`, both
+    held for the whole run. A client that goes away never stops it.
+  - Header: `{"ok":true,"op":"set-pin","stream":true,"name","from":<old pin>,"to":<new pin>}`.
+  - Steps (`{"type":"step","step",...,"at"}`): `pulling` (`docker pull <pin>`, pull_timeout) →
+    `pinning` (record the pin in `pins.json` **first**, then rewrite the compose line: a crash in between
+    leaves the record ahead, which Ansible renders as "repo behind", never as a rollback; review L2) → `recreating` (same compose `up` argv as `update`)
+    → `waiting-health` (same `_wait_health`) → `done`. `output` events as for `update`.
+  - Failure before `pinning`: step `failed` (`failed_step`, `code`, `message`), nothing changed.
+  - Failure at or after `pinning`: step `rolling-back`, restore the exact previous compose bytes and pin record,
+    run the same `up`, wait for health; then step `failed` with `rolled_back: true|false` and a message
+    ("rolled back to <old tag>" or "rollback also failed: …"). Never leaves a half-written file.
+  - Compose rewrite: read bytes, replace that one line keeping its indentation, write `compose.yaml.tmp-<pid>`
+    in the same directory (O_EXCL|O_NOFOLLOW), copy the original mode, owner root, fsync, `rename`, fsync the
+    directory. The file must still pass `_trusted` afterwards.
+  - **Pin record** `/var/lib/homelab-dockerctl/pins.json` (dir 0755 root via `StateDirectory=`, file 0644,
+    atomic write): `{"version":1,"pins":{"<stack>/<service>":{"image":<new pin>,"previous":<old pin>,"at":ISO}}}`.
+    `previous` keeps the pin that was there before the **first** dashboard update for that service (the
+    repo's pin), so a second update doesn't lose it. A rollback restores the record to its exact prior state.
+  - Unit (`homelab-dockerctl@.service`): add `ReadWritePaths={{ homelab_stacks_dir }}` and
+    `StateDirectory=homelab-dockerctl` + `StateDirectoryMode=0755`. Everything else stays.
+
+#### 11.7.2 Dashboard server (module D)
+- **Registry client** `src/registry.js` (Node `fetch`, no new npm deps):
+  - Parses a pin into registry host, repository, tag, digest. No dot/colon/`localhost` in the first path part
+    → Docker Hub (`registry-1.docker.io`, `library/` prefix for single names). `lscr.io` is queried as-is (it
+    answers the v2 API with a ghcr.io token challenge).
+  - Anonymous Bearer auth from the `WWW-Authenticate` challenge (realm must be `https://`). Tokens cached per
+    scope until `expires_in`. HTTPS only, 15 s timeout per request, body caps (manifest 1 MiB, config 2 MiB).
+  - `latest(pin, channel='latest')`: GET `manifests/<channel>` (Accept: OCI index, Docker list, OCI manifest,
+    Docker v2). Digest = `Docker-Content-Digest`, checked against sha256 of the body. For an index, take the
+    `linux/amd64` entry's manifest, then its config blob → label `org.opencontainers.image.version`. Then
+    HEAD `manifests/<version>` must return the same digest. Result `{version, digest, pin: "<repo as pinned>:<version>@<digest>"}`.
+    Any mismatch or missing label → an error with a short reason.
+- **Which apps:** the helper's `ps.declared` entries with `stack === "media"`, not `local_build`, with a pin.
+- **`GET /api/media/updates`** (tailnet-only; `?refresh=1` skips the cache; results cached 10 min):
+  `{checkedAt, apps:[{name, label, current:{version, pin}, latest:{version, pin}|null, status, major, message}]}`.
+  - `status`: `update` (newer digest), `current` (same digest as the pin), `deprecated` (latest version
+    contains `deprecated`: never offered, message says the image is no longer maintained), `error`
+    (lookup failed; `message` says why, no URLs or tokens).
+  - `ahead` (review L1): the pinned version is newer than the registry's `latest` (compared by the leading
+    dotted numbers, then the linuxserver `-lsN` build). Never offered: a downgrade can break app databases.
+  - `major`: the first numeric part of the version differs (`10.11.9…` → `12.4…`).
+  - At most 3 lookups in parallel.
+- **`POST /api/media/update`** body `{apps:[name,…]}` (1–10 names, each must be `status: update` in a check
+  at most 10 min old, else 409 "Check for updates again"): one action, kind `media-update`, app `null`. It runs
+  the apps one at a time with the helper's `set-pin` and the checked pin, and **stops at the first failure**.
+  - Action steps (on the existing `GET /api/actions/:id` stream): `{step:"app", app, index, total, from, to}`,
+    then the helper's steps for that app (`pulling | pinning | recreating | waiting-health | rolling-back`)
+    each with `app`, then `{step:"app-done", app}` or `{step:"app-failed", app, rolledBack}`.
+  - End: `done` with detail "Updated N apps: Sonarr 4.0.20.3014-ls7, …", or `failed` with the reason and
+    what already finished. The check cache is dropped when it ends.
+  - Counts as an update for §11.2 Concurrency: a per-app update and a media update exclude each other (409).
+- **`POST /api/host/reboot`** (tailnet-only): 409 while any action runs (app, gate re-run, media update) or
+  while the helper says `busy`/`too-soon` (its message is the reason). Else action kind `reboot`, steps
+  `requested` → `scheduled` → end `done` with detail "Restarting in 10 s. The dashboard is back in a few
+  minutes." Logged at warning level.
+- **Summary addition** `hostActions`:
+  `{reboot:{lock: string|null}, mediaUpdate:{lock: string|null, running: <action id>|null}}`. Locks use the
+  existing wording: `Only available on the tailnet` for remote; `Busy` while an action runs;
+  `The box just started. Try again in N min.` when uptime < 600 s; the media lock also carries the gate's
+  held reason and "Docker isn't running."
+
+#### 11.7.3 Web (module G)
+- **Overview → Host tile:** a "Restart host" button (icon `arrows-clockwise`, tone fail, disabled with the
+  `hostActions.reboot.lock` reason line). Confirm dialog kind `reboot`: title "Restart the media server?",
+  body: everything on the box (Jellyfin, requests, downloads, this dashboard) is down for about 2–5 minutes,
+  the boot gate checks the media drive before apps start; plus "N people are watching right now." when
+  Jellyfin has sessions, plus "Installs the pending updates: <pkgs>" when `rebootRequired`. Confirm label
+  "Restart host". After success: a toast with the server's detail; the offline screen covers the downtime.
+- **Apps screen:** a card above the grid, "Media app updates", button "Check for updates" (disabled with
+  `hostActions.mediaUpdate.lock`). It opens dialog kind `media-update`:
+  - phase `review`: one row per app: label, `current → latest` version, a checkbox for `status: update`.
+    Ticked by default except `major` (unticked, with "Major version: read the release notes first").
+    `current` rows say "Up to date", `deprecated`/`error` rows show their message, no checkbox. Confirm
+    "Update N apps" (disabled at 0). "Check again" re-runs with `refresh=1`.
+  - phase `progress`: per-app row with its current step (Pulling, Saving the new version, Recreating,
+    Waiting for health check, Rolling back) and a done/failed mark.
+  - End: toast `ok` with the detail, or `fail` with the reason. A media update running when the page loads
+    (`running`) is followed again.
+- Reduced motion, focus handling and 44 px targets as in §11.4. Tests: unit tests for the dialog content and
+  the step mapping; smoke fixtures gain `hostActions` and the new dialog renders without errors.
+
+#### 11.7.4 Ansible (module C, role `stacks`) and Lead
+- **Host pins win over silence, never over the repo by surprise.** Before rendering `media/compose.yaml`,
+  the role reads `/var/lib/homelab-dockerctl/pins.json` (if present). For each `media/<service>` entry it
+  finds the `images` key whose value has the same repository:
+  - repo pin == host pin → the entry is **synced**; it is removed from `pins.json` after the stack is up.
+  - repo pin == the entry's `previous` → the repo hasn't caught up: **render the host pin** (no rollback)
+    and print a warning naming the app and `ansible-playbook playbooks/sync-pins.yml`.
+  - anything else (the repo moved on its own) → **fail** before touching the stack, naming the app, both
+    pins, and the two ways out: `playbooks/sync-pins.yml` (adopt the host pin) or
+    `-e stacks_drop_host_pins=true` (the repo wins; the entry is removed and the repo pin deployed).
+- **`playbooks/sync-pins.yml`** (Lead): reads `pins.json` from the media server and replaces each matching
+  pin in `inventory/group_vars/all/versions.yml` on the controller (exact old value → new value, one line
+  each). Prints what changed. It never commits.
+- Tests: a check-mode-safe test of the merge rules (synced / repo behind / conflict / drop) with fixture
+  files; `yamllint` and `ansible-lint` stay clean.
+
+#### 11.7.5 Ownership
+| Module | Owns in 11.7 |
+|---|---|
+| H host | `roles/dashboard/files/homelab-dockerctl/` (ops + tests), `roles/dashboard/templates/homelab-dockerctl@.service.j2`, `dockerctl.json.j2`, `roles/dashboard/defaults/main.yml` |
+| D server | `apps/dashboard/server/` |
+| G web | `apps/dashboard/web/` |
+| C stacks | `roles/stacks/` (pins merge + tests) and `playbooks/sync-pins.yml` |
+| Lead | this section, CI wiring, the deploy |
+
+### 11.8 Account requests (Lead contract v1 C1/C3, 2026-11-30)
+
+Friends ask for a streaming account on the request site. The dashboard pulls the requests (no open port at home),
+pushes a notification for each new one, and the owner approves or denies it on the **Requests** screen. Approving
+creates the Jellyfin user locally and sends its password to the friend's private pickup link, sealed so only that
+link can open it.
+
+#### 11.8.1 Settings (module D)
+- `settings.json` gains `integrations.requestsUrl` (an `https://` origin, no credentials, path, query or fragment)
+  and `integrations.requestsToken` (the site's admin token, 8–256 printable characters). Both are stored like the
+  Jellyfin key: the file stays 0600, the token is never returned (GET shows `integrations.requests:
+  {configured, last4, url}`), and it is registered with the redactor, so it never reaches a log line.
+- **No built-in address.** This repo is public, so the site's real host name is entered in Settings. The feature is
+  off (`state: off`, no calls) until both fields are set.
+- **Tailnet only:** a PUT whose `integrations` touches `requestsUrl` or `requestsToken` is 403 for `remote`, so
+  nobody outside the tailnet can point the bearer token at another host. **A new address clears the stored token**
+  (it must be entered again; a token in the same PUT is that re-entry).
+- The sign-in address sent inside the ticket is derived: `https://watch.<site host>/watch`, with a leading `www.`
+  dropped from the host first. Settings shows it under the address field, so a wrong host is visible.
+
+#### 11.8.2 Poller
+- Every 60 s: `GET <requestsUrl>/api/admin/requests` with `Authorization: Bearer <token>`. Timeout 10 s, body cap
+  1 MiB, no redirects. Failures back off (120 s, 240 s, … capped at 15 min) and reset on success or on a settings
+  change. A failure never stops the process. The last good list is kept.
+- States: `off | pending | ok | error | unauthorized` (401/403: "The request site refused the token. Check it in
+  Settings.").
+- Every field from the site is untrusted. Rows with an unknown `state` or an id outside `^[A-Za-z0-9_-]{16,64}$`
+  are dropped. Text loses control, zero-width and bidi-override characters and is capped: name 60 (empty →
+  "Someone"), contact 100, username must pass the username rule (else `null`). `pubKey` must be a raw 65-byte
+  uncompressed P-256 point (else `null`, and approving says why). `pickedUp` is the pickup time or null. The web
+  renders every field as text only.
+- **Store** `<state_dir>/requests/` (0700; every file 0600, atomic writes): `state.json` (the last list, the ids
+  already pushed, the last good poll), `jobs/<id>.json` (step log), `jobs/<id>.password` (see 11.8.3).
+- **Push:** a pending id seen for the first time is marked "pushed" in `state.json` **before** the push is sent,
+  then one push: title "New account request", body "<name> wants a streaming account.", tag
+  `account-request-<id>`, url `/#requests`. **At most 3 such pushes per poll;** more new ids in one poll get one
+  summary push ("1 new account request" / "N new account requests", tag `account-requests`). At most 200 rows
+  are kept per poll: every pending row first, then the newest answered rows. The pushed-ids list keeps at most 1000
+  entries; over that the oldest go first, but never an id the site still lists. So a restart never pushes it again (at most once). It is not a drill, so
+  rehearsal mode doesn't change it. The service worker treats `#requests` as `#/requests` when it reuses a window.
+- When the site lists a request as approved while a local job still waits for its POST answer (the answer was
+  lost), the job is marked done and its password file deleted. A password file of any answered request is deleted.
+
+#### 11.8.3 Approve (idempotent job)
+Steps, recorded per request id: `username-checked → user-created(userId) → policy-set →
+jellyseerr-imported | jellyseerr-failed (only when "can request titles") → sealed → posted`. One job runs at a time
+(409 `busy`). A retry resumes after the last finished step, also after a restart.
+1. **username-checked:** `^[a-z0-9._-]{2,32}$` after trim + lowercase; free in `GET /Users` (case-insensitive).
+   The options are resolved here (11.8.4). A 20-character password from the alphabet
+   `ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789` (`crypto.randomInt`, shown in groups of 4 with `-`) is
+   written to `jobs/<id>.password` (0600) **before** the user exists.
+2. **user-created:** the ids of every Jellyfin user right before the POST are saved in the job
+   (`existingUserIds`) with `creating: true`, then `POST /Users/New {Name, Password}`. Only a definite refusal
+   (400, 401, 403, 404, 409, 422) clears `creating`: nothing was made, and the name is checked again next time.
+   Everything else is unclear and keeps `creating`: any 5xx (Jellyfin makes the user and can then fail setting
+   its password; a proxy answers 502/504), 408, no answer, or a 2xx without a usable id. **An unclear create is
+   settled in the same run:** the job lists `/Users` again (3 tries over about 5 s).
+   - A same-name user whose id is **not** in `existingUserIds`, that never signed in and is not an administrator,
+     is ours: it is adopted at once (its password set to the stored one with `POST /Users/{id}/Password`, its id in
+     the step log as `user-created {userId, adopted: true, when: "same-run"}`), and the job goes on.
+   - Jellyfin answers and there is no such user: nothing was made; `creating` is cleared and the error returned
+     (any other user with that name: 409 `username-taken`).
+   - Jellyfin can't be reached at all: `creating` stays, `uncertainAt` records the time, and the error is 502
+     `jellyfin-uncertain`: "Jellyfin was unreachable during creation; check Users for "<name>" before retrying."
+     The job view carries `uncertain: {at, message}` and the Requests screen shows it. A later retry adopts only
+     under the same rule (not in the snapshot, never signed in, not an admin), refuses any other same-name user
+     (409), and creates the user when there is none. Never a second user. **Never a second user.** Once a user exists (or
+   `creating` is set) the username and options are fixed: a retry with another name gets 409 `username-locked`, and
+   a retry body may be `{}`.
+3. **policy-set:** `GET /Users/{id}`, then `POST /Users/{id}/Policy` with that user's **current** policy and only
+   these fields changed: `IsAdministrator=false`, `EnableRemoteControlOfOtherUsers=false`,
+   `EnableContentDeletion=false`, `EnableContentDeletionFromFolders=[]`, `EnableAllFolders`, `EnabledFolders`,
+   `RemoteClientBitrateLimit` (0 = no cap), `MaxActiveSessions`, `EnableContentDownloading`.
+4. **Jellyseerr** (only with "can request titles"): `POST /api/v1/user/import-from-jellyfin
+   {jellyfinUserIds:[id]}` with the Jellyseerr key from Settings. A failure (or no key) is recorded as
+   `jellyseerr-failed` with the reason, shown in the UI, and the job **continues**: the Jellyfin user is never
+   rolled back.
+5. **sealed:** per C1 (11.8.5) with `{username, password, server}`. The access line is built here, e.g.
+   "Movies and Shows · up to 1080p · up to 2 screens · can request titles" (the last part only when the Jellyseerr
+   login was made). It always passes the Worker's rules: control, zero-width, bidi and line-separator characters
+   and `<` `>` are removed (library names included), spaces collapsed, 1–200 characters. If the password file is missing, a new password is set on the
+   user first.
+6. **posted:** `POST <requestsUrl>/api/admin/requests/<id>/approve {sealed, access}`. A 409 whose body (or, without
+   one, the site's list) says `approved`/`picked_up` counts as success (an earlier POST went through); any other
+   state is 409 `answered`, and the message says the Jellyfin user was made. On success the password file is
+   deleted, the ciphertext dropped from the job, and the local row marked approved.
+
+Errors come back as `{error, code, job}`: the message names the service and where the job stopped, and ends with
+"Retry picks up from there." when a retry will help. Codes: `username-invalid`, `invalid`, `username-taken`,
+`username-locked`, `answered`, `busy`, `off`, `jellyfin-key`, `bad-key`, `jellyfin-unreachable`, `jellyfin-error`, `jellyfin-uncertain`,
+`jellyfin-unauthorized`, `worker-unreachable`, `worker-error`, `worker-unauthorized`.
+
+#### 11.8.4 Presets
+| | Libraries | Max quality | Screens | Downloads | Can request |
+|---|---|---|---|---|---|
+| Family | all (`EnableAllFolders`) | no cap | 4 | on | on |
+| Friend | named Movies and Shows (case-insensitive; also Movie/Film(s), TV Shows/TV/Series) | 1080p = 20 000 000 | 2 | off | on |
+| Custom | `libraries[]` (Jellyfin ids from `/Library/VirtualFolders`) or `allLibraries: true` | `maxBitrate` null or 500 000–1 000 000 000 (UI: no cap, 1080p, 720p = 8 000 000) | 1–10 | as sent | as sent |
+
+Family and Friend are fixed by the server (client fields are ignored). Friend with no matching library is a 400.
+`allLibraries` is an addition to C3's body: it is the form's "All libraries, and new ones automatically".
+
+#### 11.8.5 Sealing (C1, unchanged)
+Node `crypto.webcrypto`: ephemeral P-256 key pair; ECDH with the friend's raw public key, 256 bits; HKDF-SHA-256
+(salt 32 zero bytes, info UTF-8 `homebknet-ticket-v1`) → AES-256-GCM key; 12-byte random IV; additional data = the
+UTF-8 request id. `sealed = {v:1, epk, iv, ct}`, all base64url without padding (`epk` the raw 65-byte ephemeral
+key, `ct` ciphertext plus the 16-byte tag). A test opens it with WebCrypto the way the pickup page does (JWK private
+key, same HKDF/AES-GCM/AAD), and checks that another id or key can't.
+
+#### 11.8.6 Deny
+`{note?}`: text, control characters removed, at most 200 characters (400 beyond). `POST .../deny` with `{note}` or
+`{}`. A 409 whose body says `denied` counts as success (a lost answer); any other state is 409 `answered`. If an
+earlier approval already made the Jellyfin user, the deny still goes through and returns a `warning` naming that
+user; its password file is deleted.
+
+#### 11.8.7 HTTP API (module D)
+| Method | Path | |
+|---|---|---|
+| GET | `/api/requests` | the list, pending first (newest first), then answered (latest answer first); each row with `canAnswer` and its `job` view (`status: started\|running\|failed\|done`, `steps`, `error`, `jellyseerr`, `access`, `username`, `userCreated`); never `pubKey`, the password or the ciphertext |
+| GET | `/api/requests/libraries` | `{libraries:[{id,name,type}]}` (cached 60 s) |
+| GET | `/api/requests/username?name=` | `{username, valid, available: bool\|null, message}` (users cached 5 s) |
+| POST | `/api/requests/:id/approve` | 11.8.3; **tailnet-only** (403 remote) |
+| POST | `/api/requests/:id/deny` | 11.8.6; **tailnet-only** (403 remote) |
+
+The two GET helpers are additions to C3, needed for the library checkboxes and the live username check. Every
+existing guard applies (X-Homelab on writes, Sec-Fetch-Site on all `/api/*`, the 8 KB body cap, JSON only).
+**Summary addition:** `requests: {enabled, state, message, since, pending, answered, lock}`: counts and the
+poller's state only. Names and contacts stay out of the summary, which the service worker keeps for the offline
+screen. `lock` is "Only available on the tailnet" for remote.
+
+#### 11.8.8 Web (module G)
+- **Requests** screen at `#/requests` (a push opens `/#requests`), `#/requests/<id>` for one request. Desktop: the
+  sidebar entry "Requests" with a pending-count badge, list and detail side by side. Phone: under **More** (with the
+  badge, also on the More tab), list then detail with a back button; the header shows the requester's name.
+- List: pending first with "wants “<username>”" or "no username given" and a "Waiting" chip; then "Answered" with
+  "Approved · picked up", "Approved · not picked up yet" or "Denied". Every status is a word plus an icon.
+- Detail: name, sent time, contact; username field with a debounced live check ("Available in Jellyfin" / "Taken in
+  Jellyfin" / the rule); Access level Family / Friend / Custom (radio group) filling the fields, and editing a field
+  switches to Custom; library checkboxes plus "All libraries, and new ones automatically"; max quality (No cap,
+  1080p, 720p); screens at once (1–10); Downloads and Can request titles switches. "Approve and create account",
+  "Deny with a note" (note field with a 200-character count). Progress while approving; a stopped approval shows
+  the server's message, the finished steps and "Retry approval" (the name is then locked).
+- Settings: an "Account requests" card with the site address and the admin token (write-only, "set · ends abcd").
+- 44 px targets on touch, visible keyboard focus, reduced motion respected; all request text rendered as text.
+- Tests: unit tests for the presets, form reducer, approve body, blockers, labels, routes and store; DOM tests of
+  the screen on phone and desktop against the fake API (approve, Custom body, stop and retry, deny with a note,
+  HTML-looking names and contacts stay text, remote locks); the smoke test renders `#/requests` in every scenario.
+
+#### 11.8.9 Ownership
+| Module | Owns in 11.8 |
+|---|---|
+| D server | `src/requests/` (`seal.js`, `policy.js`, `clients.js`, `store.js`, `service.js`), the settings fields, the routes, the summary part, `test/requests.test.js`, `test/helpers/requests.js` |
+| G web | `js/requests.js`, `js/screens/requests.js`, the nav/More entries and badge, the Settings card, the service worker's `#requests` mapping, `test/requests.test.mjs` |
+| H host | nothing new: the store lives under the existing `state_dir`, and the server only makes outbound HTTPS calls |
+| Lead | this section; the request site (another repo) |
 
 ## 12. ai-box: the AI host (build started 2026-10-26)
 Plan: the 2nd HP desktop (EliteDesk 800 G2 DM: i5-6500 4C/4T, 8 GB, 500 GB HDD, **no GPU slot**) runs the
@@ -2603,3 +2904,395 @@ and account names, real tailnet names and addresses. Nothing has been pushed (or
   - **Lead decision:** zero saved runs exist (the payday-runs folder is empty), so the legacy reader is dropped entirely. The README and tests describe the deposit pattern generically; originals go to private notes. Lows W8-3/4/5 fixed now.
   - **Rule (Lead):** never put Noah's real financial data (dates, amounts, transactions) in this repo, even as 'observed' test data.
 - **Reviewer W round 9 (2026-10-29): payday-tool APPROVED.** Brand-free in every encoding; no real financial data; 137 tests; 34/34 rebuilt mutants. 'Privacy follow-up done' sent to the QoL session.
+
+## 13. Household Calendar on the media server (build started 2026-11-06)
+Noah 2026-11-06: one self-hosted calendar for him and a second household member (whose iPhone joins the tailnet), on the **media server**, built by Claude under the team rules. This is rebuild item P8 #10, pulled forward. v1 is a CalDAV server and nothing else: event alarms (VALARM) are stored on the events and fired by each phone's own calendar app, so v1 needs no push code. The FastAPI debrief service and the PWA come later, each as its own item. Decision record: ADR 0017.
+
+### 13.1 Runtime (module Q, role `calendar`)
+- **Packages** (Ubuntu archive, `apt`, `install_recommends: false`): `python3-radicale`, `python3-bcrypt`, `python3-passlib`, `git`. **Not** the `radicale` package: it ships its own unit, user and config, which this role replaces. Unpinned like every apt package (unattended-upgrades patches them); the role asserts the installed series instead: `importlib.metadata.version("radicale")` must start with `calendar_radicale_series`, default the major.minor of `python_packages.radicale` in `versions.yml` (Lead pins `3.6.0`; CI's smoke test installs that exact version).
+- **User:** system group + user `calendar` (no fixed uid), `shell: /usr/sbin/nologin`, `home: /nonexistent`, no supplementary groups, `password_lock: true`.
+- **Paths:**
+  - `/etc/homelab-calendar/` root:calendar 0750, holding `config` (0640, templated) and `users` (htpasswd, bcrypt, root:calendar 0640).
+  - `{{ homelab_data_dir }}/calendar/` calendar:calendar 0750 (system disk; the nightly backup picks it up with no change to role `backups`, §8). Collections live in `…/calendar/collections/`.
+- **Users file:** `community.general.htpasswd` with `crypt_scheme: bcrypt` from `calendar_passwords` (vault, `{user: password}`), `no_log: true`. A user who is no longer in `calendar_accounts` is removed from the file. The role never deletes collection data.
+- **Config** (INI, every option below set explicitly):
+  - `[server]` `hosts = 127.0.0.1:{{ calendar_port }}` (default 5232), `max_connections = 8`, `max_content_length = 10000000`, `timeout = 30`.
+  - `[auth]` `type = htpasswd`, `htpasswd_filename = /etc/homelab-calendar/users`, `htpasswd_encryption = bcrypt`, `delay = 1`, `realm = Calendar`.
+  - `[rights]` `type = owner_only`. Each login sees only `/<user>/`.
+  - Whole-calendar deletes and collection overwrites are refused (`permit_delete_collection = False`, `permit_overwrite_collection = False`, in whichever section Radicale 3.6 reads them; the smoke test proves it). Deleting a calendar is a runbook step, not a phone action.
+  - `[storage]` `type = multifilesystem`, `filesystem_folder = {{ homelab_data_dir }}/calendar/collections`, `hook = git add -A && (git diff --cached --quiet || git commit -q -m "Changes by "%(user)s)`. `%(user)s` stays outside the double quotes because Radicale shell-quotes it (amended round 1).
+  - `[web]` `type = none`. `[logging]` `level = info`, `mask_passwords = True`.
+- **Undo history:** `collections/` is a git repo owned by `calendar`. Init once (`git init -b main`) with repo-local `user.name`/`user.email` (placeholder identity, no real address) and a `.gitignore` of `.Radicale.cache`, `.Radicale.lock` and `.Radicale.tmp-*`. Every change commits through the hook. Idempotent: no commit or `changed` on re-runs.
+- **Unit `homelab-calendar.service`:**
+  - `ExecStart=/usr/bin/python3 -m radicale --config /etc/homelab-calendar/config`, `User=`/`Group=calendar`, `Type=exec`, `Restart=always`, `RestartSec=5s`.
+  - `[Unit]` `StartLimitIntervalSec=600`, `StartLimitBurst=5`, and in `[Service]` **`RestartMode=direct`**. Both are load-bearing:
+    - With the default `RestartMode=normal`, every crash passes through `failed`, so `OnFailure=` fires on each one. The VM showed 5 "down" calls per incident, and a crash that heals on its first restart still sent a false "down".
+    - With `direct`, auto-restarts skip `failed`, and `OnFailure=` fires once, when the start limit gives up.
+  - `After=network.target`. **No ordering on `docker.service` or `bootgate.service`**: the calendar must run while the boot gate holds Docker (ADR 0004, same reason as ADR 0013).
+  - Hardening: the dashboard's full directive set (§11.1, `roles/dashboard/templates/homelab-dashboard.service.j2`) with `ReadWritePaths={{ homelab_data_dir }}/calendar`. Also `IPAddressDeny=any`, `IPAddressAllow=localhost`, `MemoryDenyWriteExecute=yes`, `UMask=0027`, `MemoryMax=192M`, `TasksMax=64`. Target: `systemd-analyze security homelab-calendar` exposure ≤ 2.0. Put the measured score in the unit's header comment.
+  - `OnFailure=homelab-calendar-alert.service`. That's a oneshot running `{{ notifier_bin | default('/usr/local/bin/homelab-notify') }} --tag calendar --title "Calendar is down" --body "homelab-calendar.service failed. See: journalctl -u homelab-calendar"` with `SuccessExitStatus=2`, following the `homelab-backup-alert.service` pattern (§8). It also writes a marker under `StateDirectory=homelab-calendar-alert`.
+  - `ExecStartPost=+/usr/local/sbin/homelab-calendar-recovered`: if the marker exists, push `--tag calendar --title "Calendar back online"` and remove the marker. That closes the alert on the dashboard: `isRecovery` in `apps/dashboard/server/src/collectors/alerts.js` needs the title to END in a recovery word, so "back online", never "back up" (amended 2026-11-06). With no marker it does nothing and exits 0. A failed push never fails the unit.
+- **Amended (Lead, 2026-11-06, Builder Q's finding):**
+  - **The recovery push runs in its own unit.** `ExecStartPost=+` stays in the calendar's cgroup, so `IPAddressDeny=any` would drop the push to the internet. The calendar unit now only runs `ExecStartPost=+/usr/bin/systemctl start --no-block homelab-calendar-recovered.service`. That oneshot runs `/usr/local/sbin/homelab-calendar-recovered` (wait for the server, push "Calendar back online" if the marker exists, remove the marker). It has `After=network-online.target`, the marker state dir and no IP filter, and it never fails its caller. The IP filter on the calendar unit stays.
+  - **Reserved names:** preflight also refuses any login or calendar id that equals a name in role backups' `backups_exclude_dirs`. Those folders are skipped by the nightly backup wherever they appear, and a test keeps the two lists equal.
+- **Amended (Lead, 2026-11-06, Reviewer round 1):**
+  - "Back up" requires an unauthenticated `PROPFIND /` → 401, then a short settle with `homelab-calendar.service` still active on the same InvocationID. One TCP accept isn't enough.
+  - The recovered unit gets the dashboard group (`SupplementaryGroups=`) and an empty capability bounding set, not `CAP_DAC_READ_SEARCH`.
+  - MKCALENDAR sends a VEVENT-only `supported-calendar-component-set`, so the calendars don't also show up as iOS Reminders lists.
+  - `calendar_listen_host` must be IPv4 loopback.
+  - The hook's `%(user)s` stays outside double quotes, because Radicale shell-quotes it itself.
+  - Check mode skips the htpasswd tasks when passlib isn't installed yet.
+- **Health check after start:** an unauthenticated `PROPFIND /` returns 401 and an authenticated one returns 207, with retries (`until`, like the dashboard's `/healthz` check). Skipped in check mode.
+- **Accounts and calendars** (`calendar_accounts`, host_vars, never committed):
+  - `[{user, calendars: [{id, name}]}]`, e.g. Noah (`personal`, `routines`), the household member (`personal`), and the shared login `household` (`shared`, `school`).
+  - Each calendar is ensured over the server's own API, authenticated as that user: `PROPFIND` Depth 0, and on 404 `MKCALENDAR` with the display name. `changed` only on create; `no_log` on every task that carries a password.
+- **Preflight asserts** (quiet, plain-English `fail_msg`):
+  - `calendar_accounts` is non-empty;
+  - users match `^[a-z][a-z0-9_-]{1,31}$` and are unique, and calendar ids match `^[a-z0-9-]{1,40}$` and are unique per user;
+  - every user has a non-empty `calendar_passwords` entry of at least 16 characters;
+  - `calendar_port` is an integer;
+  - `homelab_data_dir` is defined.
+- **Playbook `playbooks/calendar.yml`** (module Q): `hosts: media_servers`, `become: true`, roles `calendar` then `tailscale_serve`. It's the targeted deploy for this item, and its header says it touches nothing else.
+- **Tests** (`roles/calendar/tests/`, stdlib `unittest`, run by CI):
+  - **(a)** Render every template with the role defaults plus placeholder vars (RFC 5737 addresses, `example` names) and check the config parses and holds every option above.
+  - **(b)** If `radicale` is importable, run a real server from the rendered config on a free loopback port with temp paths and prove:
+    - 401 without auth and 207 with it;
+    - `MKCALENDAR` 201;
+    - user A reading or writing user B's calendar is refused;
+    - deleting a whole calendar is refused;
+    - `PUT` then `GET` round-trips these fixtures with every property intact: a weekly recurring event with an `EXDATE` exception, an all-day event, an event crossing the 2026-11-01 America/New_York DST change, and an event with a `VALARM`;
+    - each change adds exactly one git commit, and a re-run of an unchanged PUT adds none.
+  - **(c)** `homelab-calendar-recovered` (marker present → one push and the marker is gone; no marker → no push, exit 0) with a stub notifier on `PATH`. Use `shellcheck` clean if it's bash.
+- **Runbook `docs/runbooks/calendar.md`** (module Q):
+  - add an iPhone (Settings → Calendar → Accounts → Add Account → Other → CalDAV account; server `https://<node>:8445/`; and the second, `household` account);
+  - add Thunderbird;
+  - add or remove a user (host_vars + vault + `playbooks/calendar.yml`);
+  - reset a password;
+  - restore one event from the git history;
+  - restore everything from the nightly backup;
+  - what the "Calendar is down" push means and the first three checks.
+  Placeholders only.
+
+### 13.2 Exposure (module C, role `tailscale_serve`)
+- Add a handler `{ port: 8445, mount: /, backend: "http://127.0.0.1:5232" }` (Household Calendar) and its line in the header comment: its own origin (ADR 0015), and no UFW rule (ADR 0015: serve listeners belong to tailscaled).
+- Update `tests/test_serve_config.yml` and its fixtures, which hard-code the TCP port set, to expect 8445. The existing invalid case that uses 8445 stays invalid.
+- Bump the handler count in `roles/ai_control/tests/serve_case.yml` (it reads these defaults to prove ai_control leaves them alone) from 7 to 8.
+
+### 13.3 Tailnet policy example (module A, `tailscale/policy.example.hujson`)
+- Port comment for 8445.
+- Household rule: `tcp:8443` → `["tcp:8443", "tcp:8445"]`.
+- Edge test deny list: add `tag:server:8445`.
+- Private-copy test note: accept `tag:server:8445` for household.
+- Noah pastes the live policy change himself. The Lead gives him the exact diff.
+
+### 13.4 Lead
+- `playbooks/site.yml` and §9: `calendar` goes after `dashboard` and before `tailscale_serve`.
+- `versions.yml` `python_packages.radicale: "3.6.0"`.
+- `group_vars/media_servers/main.yml` `calendar_passwords: "{{ vault_calendar_passwords }}"`.
+- The vault entry, plus its row in `docs/runbooks/rotate-a-secret.md`.
+- Real `calendar_accounts` in `host_vars`.
+- A CI `role-tests` step (`pip install "radicale==$PIN"`, then `python3 -m unittest discover -s roles/calendar/tests -v`).
+- ADR 0017 and the ADR index.
+- **This item deploys only through `playbooks/calendar.yml`.** The live media server has `voice`-branch changes (operator account, classic sudo), so `site.yml` from another base must never run against it.
+
+### 13.5 Integrator
+- **VM first:** a throwaway Ubuntu 26.04 KVM guest on the gaming PC, with a stub `homelab-notify` that logs its arguments.
+  - The role runs twice, the second with `changed=0`.
+  - 401/207 on loopback.
+  - `systemctl stop docker` (or Docker absent) doesn't affect the calendar.
+  - A broken config gives 5 starts → `failed` → the alert unit ran. Fixed config gives a "Calendar back online" push and no marker left.
+  - `systemd-analyze security` ≤ 2.0.
+  - `tailscale_serve` is not exercised in the VM.
+- **Amended (2026-11-06, Reviewer round 1):** the failure check must show the stub logging **exactly one** "Calendar is down" per crash-looping incident and **none** for a crash that heals. A run where the unit merely reaches `failed` isn't enough. Then exactly one "Calendar back online" after the fix.
+- **Then the media server:**
+  - `playbooks/calendar.yml --check --diff`, then a real run, then a re-run with `changed=0`.
+  - Over the tailnet from the gaming PC: `https://<node>:8445/` gives 401 and 207.
+  - Dashboard 443, Jellyseerr 8443 and the 8444 apps still answer.
+  - `systemd-analyze security homelab-calendar` ≤ 2.0.
+- **Never `site.yml` from this branch.**
+
+### 13.6 Ownership
+| Module | Owns |
+|---|---|
+| Q calendar | `roles/calendar/`, `playbooks/calendar.yml`, `docs/runbooks/calendar.md` |
+| C stacks | the 8445 handler and its test/fixtures in `roles/tailscale_serve/`, and the handler count in `roles/ai_control/tests/serve_case.yml` |
+| A host | the 8445 lines in `tailscale/policy.example.hujson` |
+| Lead | §13, §9, §10, `site.yml`, `versions.yml`, `inventory/**`, vault, `ci.yml`, ADR 0017, `rotate-a-secret.md` |
+
+## 14. Wall-screen calendar view (build started 2026-11-06)
+Noah 2026-11-06: a read-only page for the pantry station's wall screen (15.6" 1080p landscape, a full-screen browser, read from across the room). It also works on the PC and phones. It shows **today plus the next 6 days** for three calendars: the household login's **Shared** and **School**, and Noah's **Routines**. It's its own tailnet page for now. Rotating or splitting the screen with the pantry Station page is decided once the screen is mounted. Builds on §13; no write paths of any kind.
+
+### 14.1 Read-only viewer login (module Q, role `calendar`)
+- **Rights move from `owner_only` to `from_file`** (`/etc/homelab-calendar/rights`, root:calendar 0640, templated).
+  - Rules that reproduce `owner_only` exactly: `R` on the root, `RW` on `{user}`, `rw` on `{user}/[^/]+`. They match listed accounts only (see the amendment below).
+  - Plus one rule per entry in `calendar_viewers` (host_vars): `[{user, read: ["<owner>/<calendar id>", …]}]`. That gives `r` (calendar read only, never `R`/`W`/`w`) on an anchored, regex-escaped alternation of exactly those paths.
+  - Preflight checks:
+    - every listed path names an account and calendar in `calendar_accounts`;
+    - a viewer user isn't also an account;
+    - viewer users and paths pass the same name rules as §13.1.
+- **Logins:** viewers get bcrypt logins from the same `calendar_passwords` (vault). A viewer owns no calendars, and the role creates none for it.
+- **Must still hold** (extend the real-server tests):
+  - every §13.1 refusal: cross-user read and write, whole-calendar delete and overwrite;
+  - the viewer can `REPORT`/`GET` its listed calendars;
+  - the viewer can't `PUT`/`DELETE`/`MKCALENDAR`/`PROPPATCH` anywhere, read an unlisted calendar, or list another user's home;
+  - account owners behave exactly as before.
+
+- **Amended (Lead, 2026-11-06, Builder Q's findings):**
+  - The owner rules reproduce `owner_only` exactly as in the 3.6.0 source: `R` on the root, **`RW`** on the login's own home (Radicale creates a home on first login only with `W`), and `rw` under it.
+  - They match only the listed **accounts**, never `.+`. Otherwise a viewer would get a writable home of its own.
+  - Each viewer gets an empty, untracked home folder, so Radicale stops logging a denied warning on every poll.
+  - Viewers get 403 on `/` and on every home, so the view must use its explicit calendar paths, never discovery.
+
+### 14.2 The app (module R, `apps/calendar-view/`)
+- **Runtime:** Python 3 from the distro, standard library HTTP server (`ThreadingHTTPServer`), plus the archive packages `python3-icalendar` and `python3-recurring-ical-events`. No pip on the host, no web framework, no build step for the page.
+- **Fetching:**
+  - One CalDAV `REPORT` (calendar-query with a time-range of the 7-day window) per configured calendar, sent with `urllib` to `http://127.0.0.1:5232` as the viewer.
+  - Multistatus is parsed with `xml.etree`; the server is trusted loopback, but entity expansion stays off.
+  - Recurrence, exceptions and time zones come **only** from `recurring-ical-events` and `icalendar`. No hand-rolled date logic.
+  - Cache the last good agenda. When a fetch fails, serve the cache marked stale with its age, and never show an empty week as if it were real.
+- **Window and time:**
+  - The window is [local midnight today, local midnight + 7 days) in `America/New_York` (config).
+  - Events that cross midnight show on the day they start, and continue the next day only if more than 0 minutes fall after 06:00. The dinner window 23:00–01:00 shows on its start day only.
+  - All-day and multi-day all-day events appear on every day they cover.
+  - Floating times count as local.
+- **API:**
+  - `GET /api/agenda` → JSON:
+    - `generated` (ISO), `stale`, `stale_seconds`;
+    - `today`: `{date_label, now: [...], next: {...}|null}`;
+    - `days[7]`: `{date, label}` with `events: [{title, calendar, color, start_label, end_label, all_day}]`.
+    - Labels are pre-formatted server-side, so the page holds no date logic. Titles are plain text, capped at 120 characters.
+  - `GET /healthz` → 200 `ok` when the last fetch is under 5 minutes old, else 503.
+  - `GET /` and `/static/*`: static files only.
+  - Everything else is 404. Only GET and HEAD are allowed (405 otherwise).
+- **Page:**
+  - One HTML file plus one CSS and one JS file. Vanilla, no external requests, no web fonts.
+  - Layout: today on the left (big date, clock, NOW and NEXT, today's list) and the next 6 days on the right.
+  - Dark theme, readable at about 3 m on 15.6" 1080p, and it degrades to a single column on a phone.
+  - Fetches `/api/agenda` every 60 s; the clock ticks locally.
+  - Shows a visible "not updated for N min" banner when the data is stale or the fetch fails.
+  - Sets text only with `textContent`, never `innerHTML`.
+  - Calendar colors come from config.
+- **Headers on every response:**
+  - `Content-Security-Policy: default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'`;
+  - `X-Content-Type-Options: nosniff`;
+  - `Referrer-Policy: no-referrer`;
+  - `Cache-Control: no-store` on the API.
+- **Config:** `/etc/homelab-calendar-view/config.json`, root:calview 0640, rendered by the role. It holds the base URL, viewer user and password, time zone, days, and calendars `[{path, label, color}]`. The password never appears in logs or the process list.
+- **Tests:** stdlib `unittest`.
+  - **Agenda builder** with fixtures:
+    - weekly recurring with `EXDATE`;
+    - an all-day event and a 3-day all-day event;
+    - an event crossing the 2026-11-01 DST change;
+    - the 23:00–01:00 event;
+    - a floating-time event;
+    - window edges;
+    - NOW/NEXT at fixed clocks;
+    - title capping.
+  - **Fetch with a real Radicale 3.6.0** (skipped if not importable): the viewer reads its calendars and is refused elsewhere.
+  - **Stale cache:** a fetch failure gives `stale` plus the cached data, and `/healthz` returns 503.
+  - **HTTP surface:** headers, 404, 405, path traversal under `/static`.
+
+### 14.3 Runtime (module R, role `calendar_view`)
+- **Package and user:**
+  - Packages: `python3-icalendar`, `python3-recurring-ical-events`. Assert the major versions (icalendar 6, recurring-ical-events 3).
+  - System user `calview` (nologin, no home).
+  - App at `/opt/homelab-calendar-view` (root-owned, read-only).
+- **Unit `homelab-calendar-view.service`:**
+  - Loopback `127.0.0.1:5233`.
+  - The dashboard's hardening set plus `IPAddressDeny=any`, `IPAddressAllow=localhost`, `MemoryMax=128M`.
+  - `Restart=always`, `RestartMode=direct`, and **no start limit** (a display keeps retrying).
+  - No ordering on docker or the boot gate. `After=homelab-calendar.service`, `Wants=` but not `Requires=`, so the view serves its stale cache when the calendar is down.
+  - Exposure target ≤ 2.0, recorded in the unit header.
+- **No push alerts in v1:** a dead wall page is visible on the wall.
+- **Health check after start:** `/healthz` 200 within retries.
+- **Playbook:** `playbooks/calendar.yml` gains role `calendar_view`, after `calendar` and before `tailscale_serve`. `site.yml` gets the same.
+
+### 14.4 Exposure and policy
+- **Module C:** handler `{ port: 8446, mount: /, backend: "http://127.0.0.1:5233" }` with its own origin. It's coordinated with the open `serve-safe` work in `roles/tailscale_serve`, and **lands after or inside it**.
+- **Module A, policy example:** household gets `tcp:8446` as well. A new `tag:kiosk` (the station mini PC once it joins the tailnet) gets only `tag:server:8446`, plus whatever pantry needs on ai-box, which is out of scope here.
+  - Tests: kiosk accepts `tag:server:8446`; denies 22, 443, 8443, 8444, 8445 and 9999.
+  - Noah pastes the live change.
+
+### 14.5 Integrator
+- **Before the live run:** both roles' tests pass, then `calendar.yml --check --diff`.
+- **Live run checks:**
+  - the rights switch keeps phones working: `noah` and `household` 207 on their homes, cross-user 403;
+  - the viewer reads its 3 calendars and is refused everywhere else;
+  - `/api/agenda` shows today's Routines;
+  - the page renders in a browser at 1920×1080 and at phone width;
+  - stopping `homelab-calendar` gives a stale banner instead of an empty week;
+  - re-run `changed=0`;
+  - exposure ≤ 2.0.
+- **No VM this time** (Noah deleted the kit). The real-server tests and check mode stand in, plus an immediate rollback: re-deploy 244eb8b's `owner_only` rights if a phone loses access.
+
+### 14.6 Ownership
+| Module | Owns |
+|---|---|
+| Q calendar | §14.1 changes in `roles/calendar/` (rights template, viewer logins, preflight, tests, README, runbook) |
+| R calendar view | `apps/calendar-view/`, `roles/calendar_view/` |
+| C stacks | the 8446 handler (after `serve-safe`) |
+| A host | the 8446 / `tag:kiosk` lines in `tailscale/policy.example.hujson` |
+| Lead | §14, §10 row, `playbooks/calendar.yml`, `site.yml`, `inventory/**`, vault, `ci.yml`, ADR 0018 |
+
+## 16. Music stack on the media server (build started 2026-12-02)
+Approved by Noah 2026-12-02 ("build it"). Branch `music`, cut from `account-requests` (the newest branch deployed to the media server). Lidarr finds and downloads albums through the existing SABnzbd and Prowlarr. Navidrome streams the library to phones (Subsonic API). Explo turns a listener's public Apple Music playlist into a Navidrome playlist and asks Lidarr for the missing albums. §15 is used on another branch, so this is §16.
+
+### 16.0 Scope
+| In scope | Not in scope (own spec) |
+|---|---|
+| Lidarr, Navidrome, Explo (one container per listener), the `music` SABnzbd category, folders, the tailnet port, the household grant, backups of the app data | The car-export job and the car drive, photos, phone apps |
+
+Facts checked live on 2026-12-01:
+- Containers today: jellyfin, sonarr, radarr, prowlarr, sabnzbd, jellyseerr, cloudflared, wol-relay. About 1.4 GB in use; their limits add up to 6.4 GB. Host memory 7.5 GB.
+- `/` (NVMe) has about 200 GB free; `/media` (USB, ext4) has about 2.8 TB free.
+- SABnzbd has categories `*`, `audio` (no folder), `software`, `movies`, `tv`. No `music` category yet.
+- Prowlarr has one Usenet indexer with the Audio category.
+- `tailscale serve` ports on the media server: 443 (dashboard), 8443 (Jellyseerr), 8444 (admin UIs), 8445 (calendar). 8446 is reserved for the wall-screen view (§14). **Music takes 8447.** 8448 and 8449 are reserved for later specs.
+
+### 16.1 Base branch and serve deploy (Lead, Integrator)
+- Many branches hold live work that is not on one tip. Running `site.yml` from a branch that lacks a live serve entry removes that port (the role resets the serve config on drift).
+- The live `tailscale_serve` role is the uncommitted safe-apply version (`serve-safe`). The new handlers are applied from there with the **full** handler list passed as extra vars, so only 8447 and `/lidarr` are added (subset path, no reset).
+- The Integrator's first run is `--check --diff`. It must show no change to existing serve ports, units or containers.
+
+### 16.2 Folders (role `stacks`, module C)
+| Path | Owner / mode | Use |
+|---|---|---|
+| `/media/music/` | 1001:1002 2775 | The library. Lidarr's root folder. Navidrome reads it **read-only**. |
+| `/media/downloads/complete/music/` | 1001:1002 2775 | SABnzbd's finished music downloads. Same file system as the library, so Lidarr moves files by rename, not copy. |
+| `{{ homelab_data_dir }}/lidarr/` | 1001:1002 0750 | Lidarr config + database |
+| `{{ homelab_data_dir }}/navidrome/` | 1001:1002 0750 | Navidrome database + cache (backups exclude `cache/`) |
+| `{{ homelab_data_dir }}/navidrome/playlists-export/` | 1001:1002 0750 | Nightly M3U export of every playlist (16.7). Created by `stacks` (`stacks_app_dirs`). |
+| `{{ homelab_data_dir }}/explo-<name>/` and `…/config/` | 1001:1002 0750 | One set per listener in `music_explo_users` |
+| `{{ homelab_data_dir }}/explo-<name>/.env` | 1001:1002 0600 | Explo's settings file. Created **empty** and never overwritten: Explo's web UI writes the playlist schedules into it. |
+
+- The `/media` folders are created after the preflight has verified the media drive, like the TV and movie folders.
+- Explo's image runs `chown -R` on `/opt/explo` (its `.env` and config) to `PUID:PGID` on every start, so the role declares 1001:1002 for them. Otherwise every run would change them back.
+
+### 16.3 Containers (added to the `media` stack)
+All join the media project's own network and reach SABnzbd, Prowlarr, Lidarr and Navidrome by service name. All have `restart: unless-stopped`, `no-new-privileges`, label `homelab.watch=true`, `mem_limit` from `stacks_mem_limits`, a healthcheck, and an image from `images.*` in `versions.yml` (tag + digest), rendered through the host-pins merge (§11.7.4, `stacks_media_apps` gains `lidarr`, `navidrome`, `explo`).
+
+| Service | Image (pinned 2026-12-02) | Published | Mounts | `mem_limit` | Healthcheck |
+|---|---|---|---|---|---|
+| `lidarr` | `lscr.io/linuxserver/lidarr:3.1.6.5079-ls50` | `127.0.0.1:8686` | `/config` ← data/lidarr; `/data` ← `/media` (rw, `rslave`) | 1g | `curl -fsS -o /dev/null http://localhost:8686/lidarr/ping` (curl is in the image) |
+| `navidrome` | `navidrome/navidrome:0.65.0` (same image as `deluan/navidrome`) | `127.0.0.1:4533` | `/data` ← data/navidrome; `/music` ← `/media/music` (**read-only**, `rslave`) | 512m | `wget -q -O /dev/null http://localhost:4533/ping` (BusyBox wget) |
+| `explo-<name>` | `ghcr.io/lumepart/explo:v1.2.0` (GHCR only) | `127.0.0.1:<port>` → 7288 | `/opt/explo/.env` ← data/explo-<name>/.env; `/opt/explo/config` ← data/explo-<name>/config | 256m each | `wget -q -O /dev/null http://127.0.0.1:7288/api/ui/setup-status && pgrep -x crond` (no login needed; BusyBox) |
+
+**Who runs as whom:**
+- Navidrome's image has no `USER` line, so compose sets `user: "{{ mediasvc_uid }}:{{ media_gid }}"`.
+- Lidarr is a linuxserver image: `PUID`/`PGID`/`UMASK`/`TZ` like Sonarr.
+- Explo does not support `user:` (its start script needs root for cron). It takes `PUID`/`PGID` and drops to them for the web app and every run. Its PID 1 (the shell and `crond`) stays root.
+
+New memory limits: 1.5 GB plus 256 MB per listener. Expected real use: about 400–700 MB.
+
+**Lidarr presets:**
+- Environment: `LIDARR__SERVER__URLBASE=/lidarr` and `LIDARR__AUTH__APIKEY` (from the vault). Lidarr binds every environment variable to its options, and these win over `config.xml`.
+- `config.xml` preset written only if absent, the same file as Sonarr's (`UrlBase /lidarr`, `AuthenticationRequired=Enabled`, no method) **plus `ApiKey` = the vault's key** (Lead, 2026-12-02), so the file holds the key Lidarr really uses. Its own task, `no_log` and `diff: false`. The owner completes the login box right after deploy.
+- On a box whose `config.xml` already exists, the preset is not written and the file may hold another key. That key is unused while the environment variable is set.
+
+**Navidrome environment:**
+| Variable | Value | Why |
+|---|---|---|
+| `ND_MUSICFOLDER` | `/music` | |
+| `ND_DATAFOLDER` | `/data` | |
+| `ND_SCANNER_SCHEDULE` | `@every 1h` | Backup to the file watcher. The old name `ND_SCANSCHEDULE` is ignored by 0.65. A scan can also be started with `docker kill --signal=USR1 navidrome`. |
+| `ND_AUTOIMPORTPLAYLISTS` | `true` | Picks up `.m3u` files in the library |
+| `ND_ENABLESHARING` | `false` | No public share links (the 0.65 default is `true`) |
+| `ND_ENABLEEXTERNALSERVICES` | `false` | No Last.fm, Deezer or other outside calls. In 0.65 this also turns off the insights collector. |
+| `ND_LOGLEVEL` | `info` | |
+| `ND_BASEURL` | empty | Navidrome has its own origin (16.5) |
+
+**Explo** (one container per listener):
+- **Listeners:** `music_explo_users`, a list of `{name, port}`, **empty by default**. `name` is a placeholder handle (lowercase letters, digits, dashes), never a real name. The intended list is `[{name: noah, port: 7288}, {name: partner, port: 7289}]`. Preflight checks the names and ports: unique, ports 1024–65535 and not used by another app on the host (`stacks_media_published_ports`, `stacks_host_reserved_ports`: dashboard 8085, Radicale 5232, wall view 5233, wol-relay 9999), and no name whose `.env` keys equal a shared key (`stacks_media_env_shared_keys`, so not `ui` or `scan`).
+- **Environment** (names checked in Explo's v1.2.0 source): `WEB_UI=true`, `TZ`, `PUID`, `PGID`, `EXPLO_SYSTEM=subsonic`, `SYSTEM_URL=http://navidrome:4533`, `SYSTEM_USERNAME`/`SYSTEM_PASSWORD` (the listener's Navidrome login), `ADMIN_SYSTEM_USERNAME=explo-scan`/`ADMIN_SYSTEM_PASSWORD`, `DOWNLOAD_SERVICES=lidarr` (YouTube and Soulseek stay off), `LIDARR_URL=http://lidarr:8686/lidarr`, `LIDARR_API_KEY`, `LIDARR_ROOT_FOLDER=Music` (the root folder's **name** in Lidarr), `LIDARR_MIGRATE_DOWNLOADS=false`, `UI_USERNAME=explo`/`UI_PASSWORD`. Timing: `LIDARR_MONITOR_INTERVAL=3`, `LIDARR_STALL_DURATION=240`, `LIDARR_MONITOR_MAX_DURATION=480` (minutes). Explo cancels a grab in SABnzbd once it shows no progress for the stall time, and SABnzbd works one album at a time, so the default 20 cancelled queued albums.
+- Compose environment values win over Explo's own `.env`, so these cannot be changed in its UI. Schedules are not set in compose, so the UI owns them.
+- **Albums stay in Lidarr's library** (`LIDARR_MIGRATE_DOWNLOADS=false`, no `/data` mount): one library for everything.
+- **Library scan needs an admin.** Navidrome allows `startScan` only for admins. Explo uses a separate Navidrome admin account `explo-scan` for scans only.
+- **Playlist links and schedules are set in Explo's web UI or API, not in compose.** The schedule is read by `crond` only when the container starts, so restart that Explo container after saving one (first-run-apps.md, music section). Schedule: daily 04:30 (after the 03:30 backup), refresh interval 1 day.
+- **Explo 1.2.0 recreates its playlists on every run** (new playlist id). Phone apps that keep a playlist offline by id may lose it. "Car -" playlists are built by hand, not by Explo.
+- At every start, Explo's image runs `pip install --upgrade yt-dlp` (also daily), even with YouTube off. It needs outbound internet for that; a failure does not stop the container.
+- The dashboard's `set-pin` (§11.7.1) refuses Explo while two or more listeners share its pin (the pin is on more than one compose line). Explo then moves only through `versions.yml`.
+
+**Secrets** (never in `compose.yaml`; it holds only `${VAR:?…}` references):
+- `{{ homelab_stacks_dir }}/media/.env` (root 0600, template `media.env.j2`, `no_log`, `diff: false`), written before the compose file because its validation reads it.
+- Keys: `LIDARR_API_KEY` always. With listeners: `EXPLO_UI_PASSWORD`, `EXPLO_SCAN_PASSWORD`, and `EXPLO_<NAME>_USERNAME`/`_PASSWORD` per listener (`<NAME>` upper-cased, `-` → `_`).
+- Vault (`inventory/group_vars/media_servers/vault.yml`), mapped in `group_vars/media_servers/main.yml`:
+  - `vault_lidarr_api_key` (32 hex, generated 2026-12-02) → `lidarr_api_key`.
+  - `vault_music_explo_ui_password` (generated 2026-12-02) → `music_explo_ui_password`.
+  - `vault_music_navidrome_logins` = `{<name>: {username, password}}` → `music_navidrome_logins`, and `vault_music_explo_scan_password` → `music_explo_scan_password`. These two are added after the accounts exist (16.11 step 3).
+- Values are single-quoted in `.env`. Preflight refuses quotes and whitespace in them (it never prints values).
+- The listener's Navidrome password is the one Explo uses. If the listener changes it, Explo stops for them until the vault is updated (Navidrome has no app passwords).
+
+### 16.4 SABnzbd, Prowlarr and Lidarr settings (a runbook, not a preset)
+- Decision (module C): **no preset.** The live SABnzbd already has a `sabnzbd.ini`, and the role writes that preset only if it is absent, so a category preset would never reach the live box. SABnzbd rewrites its ini while running, and the category block is nested (`[[music]]`), which `ini_file` cannot edit safely. The Lidarr settings live in Lidarr's database. So all of this is a one-time manual step in `docs/runbooks/first-run-apps.md` (music section).
+- SABnzbd: new category **`music`**, folder `music` (→ `/data/downloads/complete/music`). Sorting off. The `audio` category stays as it is.
+- Lidarr download client: SABnzbd, host `sabnzbd`, port 8080, URL base `/sabnzbd`, category `music`, SABnzbd's API key.
+- Prowlarr: Lidarr as an app (Audio categories 3000, 3010, 3040).
+- Lidarr root folder: path `/data/music`, **name `Music`** (Explo matches the name).
+- Lidarr quality profile **"Lossless + MP3-320"**: FLAC first, then MP3-320 and MP3-VBR-V0; nothing lower. Metadata profile `All releases` (changed 2026-12-02 at the owner's request: every song, not only albums): every primary and secondary type, Official status only. The root folder adds new artists and albums unmonitored, so Lidarr fetches only what Explo or the owner asks for.
+
+### 16.5 Network access (role `tailscale_serve`, tailnet policy)
+| Origin | Path | Backend | Who |
+|---|---|---|---|
+| HTTPS **8447** (new) | `/` | `http://127.0.0.1:4533` (Navidrome) | admins + `group:household` |
+| HTTPS 8444 (existing, admins only) | `/lidarr` (new) | `http://127.0.0.1:8686/lidarr` | admins |
+
+- Explo has no tailnet port. Its UI is reached over an SSH tunnel to its loopback port.
+- **Never funnel.**
+- Tailnet policy (module A, `tailscale/policy.example.hujson`; the owner applies it in the admin console): `{"src": ["group:household"], "dst": ["tag:server"], "ip": ["tcp:8447"]}`, with tests: household accepts `tag:server:8447` and is still denied 22, 443, 8444 and 9999.
+- **First-admin race:** Navidrome makes the first visitor its admin. The household grant is added only **after** the owner has created the admin account. Until then only admins reach 8447.
+
+### 16.6 Accounts
+| Account | Where | Made by |
+|---|---|---|
+| The owner (admin) | Navidrome | the owner, first visit to 8447 |
+| `explo-scan` (admin, only for Explo's scans) | Navidrome | the owner, in Navidrome's user admin; password into the vault |
+| The partner (normal user) | Navidrome | the owner, in Navidrome's user admin; password into the vault for Explo |
+| Lidarr login | Lidarr | the owner, first visit (forced login box) |
+
+Phone apps log in with the Navidrome username and password (Subsonic API).
+
+### 16.7 Backups (role `backups`, module E)
+- Lidarr's and Navidrome's databases are picked up by the nightly appdata backup (`sqlite3 .backup`). Exclude `navidrome/cache/`.
+- Playlists are the valuable data. `homelab-playlist-export.timer` 03:15 runs `navidrome pls export` in the navidrome container (`docker exec --user 1001:1002`) into `{{ homelab_data_dir }}/navidrome/playlists-export/` (M3U, 1001:1002), so each 03:30 backup has a plain-text copy of every playlist. It is a no-op until the container runs and has an admin. On failure it pushes `--tag playlist-export`. Test: `roles/backups/tests/test_playlist_export.sh` (CI, needs `jq`).
+- The music files are **not** backed up. Lidarr can download them again.
+
+### 16.8 Monitoring
+- `homelab.watch=true` puts the new containers on the dashboard and the container-down push.
+- The dashboard's app catalog (`apps/dashboard/server/src/catalog.js` `DEFAULT_APPS`) lists Navidrome (opens 8447 `/`) and Lidarr (8444 `/lidarr`). Explo containers have no catalog entry or tailnet link.
+
+### 16.9 Tests and review gates
+| Check | Who | Pass |
+|---|---|---|
+| `ansible-lint` (production), `yamllint`, `--syntax-check` | Builder | clean |
+| `roles/stacks/tests/test_music_compose.py`: new services, limits, loopback-only publishes, Navidrome's read-only music mount, 0 Explo services by default and one per listener on distinct ports, no secret values in compose, every `${…}` defined in `.env` | Builder | passes |
+| `roles/tailscale_serve/tests/test_serve_config.yml` with 8447 and `/lidarr` | Builder | passes |
+| `--check --diff` on the host: no change to existing ports, units or containers (16.1) | Integrator | yes |
+| Deploy, then a second run `changed=0` | Integrator | yes |
+| One real album: Lidarr search → SABnzbd `music` → `/media/music/Artist/Album` → visible in Navidrome | Integrator | under 30 min |
+| Explo: one public Apple Music playlist link → missing albums requested → the playlist appears in the listener's Navidrome account | Integrator | playlist exists, ≥ 80 % of tracks matched |
+| Phone: a Subsonic app on both phones streams and downloads a playlist over the tailnet | Owner + partner | works |
+| Household access: the partner's device reaches 8447 and cannot reach 22, 443, 8444 | Integrator | yes |
+| Adversarial review of every file | Reviewer | APPROVED |
+
+### 16.10 Module ownership
+| Module | Owns in §16 |
+|---|---|
+| C stacks | `roles/stacks/` (compose template, `media.env.j2`, defaults, layout/media/preflight tasks, tests), the `tailscale_serve` defaults and test fixture for 8447 and `/lidarr`, the music section of `docs/runbooks/first-run-apps.md` |
+| E backups | the `cache/` exclusion and the playlist-export timer |
+| A policy | the 8447 lines and tests in `tailscale/policy.example.hujson` |
+| Lead | `versions.yml` entries, vault entries and their mappings in `group_vars/media_servers/main.yml`, this section |
+| Integration | 16.1 check, deploy, 16.9 live checks |
+
+### 16.11 The owner's manual steps (in order)
+1. After deploy: open `https://<ts>:8447` and create the Navidrome admin. Open `https://<ts>:8444/lidarr` and set the Lidarr login.
+2. Do the one-time SABnzbd, Prowlarr and Lidarr settings (first-run-apps.md, music section).
+3. Create the partner's Navidrome account and the `explo-scan` admin account. Then add the household grant for 8447 in the Tailscale admin console.
+4. Give Claude the three Navidrome passwords for the vault, and the listener handles for `music_explo_users`. Claude re-runs the play, which starts the Explo containers.
+5. Give Claude the Apple Music playlist links to follow, and say which "Car -" playlists to start with.
+6. Install a Subsonic app on both phones.
+
+### 16.12 Open points
+- Not tested anywhere: whether Explo's Apple Music page reading and its title/artist matching work on real playlists. The first Explo run in 16.9 is the test.
+- Lidarr's metadata service is marked "recovering" upstream; searches may be slow.
+- MusicBrainz tagging quality decides Explo's match rate; duplicates are possible. Review after the first week.
+- Explo's next release should update playlists in place (merged upstream after v1.2.0). Re-pin when it ships.

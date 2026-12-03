@@ -136,7 +136,7 @@ jobs:
         run: |
           sudo apt-get update -q
           # nftables (nft) and uidmap (newuidmap, for unshare --map-auto): the offline role tests' guard checks.
-          sudo apt-get install -y -q sqlite3 rsync shellcheck nftables uidmap
+          sudo apt-get install -y -q sqlite3 rsync shellcheck nftables uidmap jq  # jq: the playlist-export test
           pip install pyyaml jinja2==3.1.6  # jinja2: the dashboard helper's drift test renders the real template
           PIN=$(python3 -c 'import yaml;v=yaml.safe_load(open("inventory/group_vars/all/versions.yml"));print(v["python_packages"]["pywebpush"])')
           pip install "pywebpush==$PIN"
@@ -154,6 +154,8 @@ jobs:
         run: shellcheck roles/*/files/*.sh roles/*/tests/*.sh terraform/cloudflare/*.sh terraform/cloudflare/tests/*.sh
       - name: backups
         run: bash roles/backups/tests/test_backup.sh
+      - name: backups (playlist export, CONTRACTS §16.7)
+        run: bash roles/backups/tests/test_playlist_export.sh
       - name: backup pull
         run: bash roles/backup_pull/tests/test_pull.sh
       - name: heartbeat
@@ -168,12 +170,35 @@ jobs:
         run: python3 -m unittest discover -s roles/dashboard_desktop/tests -v
       - name: dashboard helper
         run: python3 -m unittest discover -s roles/dashboard/files/homelab-dockerctl/tests -v
+      - name: calendar (render + Radicale smoke test)
+        run: |
+          # radicale + the bcrypt/libpass pair its startup check depends on, as pinned in versions.yml
+          for k in radicale bcrypt libpass; do
+            P=$(python3 -c "import yaml;v=yaml.safe_load(open('inventory/group_vars/all/versions.yml'));print(v['python_packages']['$k'])")
+            pip install "$k==$P"
+          done
+          python3 -m unittest discover -s roles/calendar/tests -v
+      - name: calendar-view (agenda, HTTP, stale cache, real Radicale fetch)
+        run: |
+          for k in icalendar recurring_ical_events; do
+            P=$(python3 -c "import yaml;v=yaml.safe_load(open('inventory/group_vars/all/versions.yml'));print(v['python_packages']['$k'])")
+            pip install "${k//_/-}==$P"
+          done
+          python3 -m unittest discover -s apps/calendar-view/tests -t apps/calendar-view -v
+      - name: calendar_view role (render, no_log guard)
+        run: python3 -m unittest discover -s roles/calendar_view/tests -v
       - name: storage format guard
         run: |
           pip install -r requirements-tools.txt
           ansible-galaxy collection install -r requirements.yml -p ./collections
           printf 'dummy\n' > /tmp/vault-pass
           ANSIBLE_VAULT_PASSWORD_FILE=/tmp/vault-pass ansible-playbook -i localhost, -c local roles/storage/tests/test_format_guard.yml
+      # Depends on two earlier steps in this job: "calendar" (libpass) and "storage format guard" (ansible-core,
+      # ./collections, /tmp/vault-pass). Keep it after both.
+      - name: calendar check mode (no passlib yet; needs the tools above and libpass from the calendar step)
+        run: ANSIBLE_VAULT_PASSWORD_FILE=/tmp/vault-pass ansible-playbook --check -i localhost, -c local roles/calendar/tests/test_check_mode.yml
+      - name: calendar_view role offline (preflight, install/prune, config validate, check mode)
+        run: ANSIBLE_VAULT_PASSWORD_FILE=/tmp/vault-pass ansible-playbook -i localhost, -c local roles/calendar_view/tests/test_offline.yml
       - name: base sysctl filter
         run: python3 -m unittest discover -s roles/base/tests -v
       - name: base sysctl files
@@ -299,7 +324,7 @@ jobs:
         run: |
           pip install pydantic==2.14.1 langchain-core==1.7.0
           python3 -m unittest discover -s apps/finance-tools/tests -t apps/finance-tools -v
-      - name: jellyfin network preset
+      - name: stacks role tests (jellyfin network preset, host image pins)
         run: python3 -m unittest discover -s roles/stacks/tests -v
       - name: tailscale serve config
         run: ANSIBLE_VAULT_PASSWORD_FILE=/tmp/vault-pass ansible-playbook -i localhost, -c local roles/tailscale_serve/tests/test_serve_config.yml

@@ -33,6 +33,45 @@
   loop_control:
     label: "{{ item.name }}"
 
+# Explo (§16), one set per listener. Its image chowns /opt/explo (the .env file and config dir mounted there)
+# to PUID:PGID on every start, so they are declared with that owner. The .env must exist before the first
+# start (a missing bind source would become a directory); it starts empty and is never overwritten, because
+# Explo's web UI writes the playlist schedules into it (in place, keeping 0600).
+- name: Layout | Explo data and config dirs (one per listener)
+  ansible.builtin.file:
+    path: "{{ homelab_data_dir }}/explo-{{ item.0.name }}{{ item.1 }}"
+    state: directory
+    owner: "{{ mediasvc_uid }}"
+    group: "{{ media_gid }}"
+    mode: "{{ stacks_app_dir_mode }}"
+  loop: "{{ music_explo_users | product(['', '/config']) | list }}"
+  loop_control:
+    label: "explo-{{ item.0.name }}{{ item.1 }}"
+
+- name: Layout | Explo settings file exists (created empty, never overwritten)
+  ansible.builtin.copy:
+    content: ""
+    dest: "{{ homelab_data_dir }}/explo-{{ item.name }}/.env"
+    owner: "{{ mediasvc_uid }}"
+    group: "{{ media_gid }}"
+    mode: "0600"
+    force: false
+  loop: "{{ music_explo_users }}"
+  loop_control:
+    label: "explo-{{ item.name }}"
+
+# Owner and mode only, never content (the UI owns the content).
+- name: Layout | Explo settings file stays private (owner/mode only)
+  ansible.builtin.file:
+    path: "{{ homelab_data_dir }}/explo-{{ item.name }}/.env"
+    state: file
+    owner: "{{ mediasvc_uid }}"
+    group: "{{ media_gid }}"
+    mode: "0600"
+  loop: "{{ music_explo_users }}"
+  loop_control:
+    label: "explo-{{ item.name }}"
+
 - name: Layout | SABnzbd scratch space on the NVMe
   ansible.builtin.file:
     path: "{{ homelab_incomplete_dir }}"

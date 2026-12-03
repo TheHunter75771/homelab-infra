@@ -19,3 +19,11 @@ backups_bootgate_dir: /var/lib/bootgate
 backups_dashboard_dir: /var/lib/homelab-dashboard # read only; owned by role dashboard
 backups_notify_state_dir: /var/lib/homelab-notify # only history.jsonl is backed up
 backups_notify_bin: /usr/local/bin/homelab-notify
+# Nightly Navidrome playlist export (docs/CONTRACTS.md §16.7). Runs before backups_on_calendar;
+# the unit is also ordered Before=homelab-backup.service. A no-op until navidrome runs.
+backups_playlist_export_on_calendar: "*-*-* 03:15:00"
+backups_playlist_export_container: navidrome
+backups_playlist_export_app_dir: "{{ homelab_data_dir }}/navidrome" # mounted at the path below
+backups_playlist_export_container_data: /data
+backups_playlist_export_name: playlists-export
+backups_playlist_export_timeout: 600 # seconds per `navidrome` CLI call

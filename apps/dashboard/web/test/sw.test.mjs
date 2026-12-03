@@ -226,6 +226,9 @@ test('notification click: reuse only a window exactly on the target path; never 
   await dispatch(w3.handlers.notificationclick, { notification: { close() {}, data: { url: `${ORIGIN}/#/drive` } } });
   assert.deepEqual(plain(msgs), [{ type: 'open-route', hash: '#/drive' }]);
   assert.deepEqual(navigated, []);
+  // the account-request push opens "/#requests": the same route as "#/requests"
+  await dispatch(w3.handlers.notificationclick, { notification: { close() {}, data: { url: `${ORIGIN}/#requests` } } });
+  assert.deepEqual(plain(msgs).at(-1), { type: 'open-route', hash: '#/requests' });
 });
 
 test('pushsubscriptionchange re-registers with the stored label, X-Homelab and JSON', async () => {

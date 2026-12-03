@@ -119,3 +119,17 @@ targetRules = ["generic-api-key"]
 condition = "AND"
 paths = ['''(?:^|/)apps/mission-control/server/tests/test_notify\.py$''']
 regexes = ['''^0123456789abcdef$''']
+
+[[allowlists]]
+description = "dashboard account requests: the password alphabet (a character set, not a key)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(?:^|/)apps/dashboard/server/src/requests/policy\.js$''']
+regexes = ['''^ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789$''']
+
+[[allowlists]]
+description = "dashboard account requests: the fake Jellyseerr API key in a test helper"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(?:^|/)apps/dashboard/server/test/helpers/requests\.js$''']
+regexes = ['''^MTY5ODc2NTQzMjEwOTg3NjU0MzIx$''']
