@@ -93,7 +93,8 @@ class MusicPreflight(unittest.TestCase):
 
     def test_defaults_pass_with_only_the_lidarr_key(self):
         # No listeners: the Navidrome logins and the scan password are not in the vault yet, and need not be.
-        self.assert_passes()
+        # Set explicitly: group_vars/media_servers/main.yml (loaded by the play) now lists the real listeners.
+        self.assert_passes(music_explo_users=[])
 
     def test_two_listeners_with_logins_pass(self):
         self.assert_passes(music_explo_users=TWO, vault_music_navidrome_logins=LOGINS,
