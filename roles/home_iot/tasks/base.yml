@@ -1,5 +1,5 @@
 ---
-- name: Base | Node.js, python3-venv and rsync from the Ubuntu archive
+- name: Base | python3-venv, rsync and xz-utils from the Ubuntu archive
   ansible.builtin.apt:
     name: "{{ home_iot_packages }}"
     state: present
@@ -7,22 +7,76 @@
     update_cache: true
     cache_valid_time: 3600
 
-- name: Base | Node.js version
+- name: Base | Node.js release pin is set
+  ansible.builtin.assert:
+    that:
+      - node_release.version | default('') is match('^v' ~ home_iot_node_major ~ '[.][0-9]+[.][0-9]+$')
+      - node_release.sha256 | default('') is match('^[0-9a-f]{64}$')
+    fail_msg: Needs node_release.version (v{{ home_iot_node_major }}.x.y) and sha256 in inventory/group_vars/all/versions.yml.
+    quiet: true
+
+- name: Base | Node.js download cache
+  ansible.builtin.file:
+    path: "{{ home_iot_node_cache }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  check_mode: false   # get_url needs it to exist even in --check (it does not download then)
+
+# Official build (Ubuntu's nodejs has no TypeScript support). Checksum from versions.yml.
+- name: Base | Node.js release tarball
+  ansible.builtin.get_url:
+    url: "https://nodejs.org/dist/{{ node_release.version }}/node-{{ node_release.version }}-linux-x64.tar.xz"
+    dest: "{{ home_iot_node_cache }}/node-{{ node_release.version }}-linux-x64.tar.xz"
+    checksum: "sha256:{{ node_release.sha256 }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Base | Node.js release directory
+  ansible.builtin.file:
+    path: "/opt/node-{{ node_release.version }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Base | Node.js unpacked (once per version)
+  ansible.builtin.unarchive:
+    src: "{{ home_iot_node_cache }}/node-{{ node_release.version }}-linux-x64.tar.xz"
+    dest: "/opt/node-{{ node_release.version }}"
+    remote_src: true
+    extra_opts: [--strip-components=1, --no-same-owner]
+    creates: "/opt/node-{{ node_release.version }}/bin/node"
+  notify: Restart iot-manager
+  ignore_errors: "{{ ansible_check_mode }}"   # --check on a fresh host: the tarball is not there yet
+
+- name: Base | {{ home_iot_node_root }} points at the pinned release
+  ansible.builtin.file:
+    src: "/opt/node-{{ node_release.version }}"
+    dest: "{{ home_iot_node_root }}"
+    state: link
+    force: true
+  notify: Restart iot-manager
+
+- name: Base | Node.js version and TypeScript support
   ansible.builtin.command:
-    argv: [/usr/bin/node, --version]
+    argv: ["{{ home_iot_node_bin }}", -p, "process.version + ' ' + process.features.typescript"]
   register: home_iot_node_version
   changed_when: false
   failed_when: false
   check_mode: false
 
-- name: Base | Node.js is 22.18 or newer (the manager runs TypeScript directly)
+- name: Base | Node.js is the pinned release and strips TypeScript (the manager runs .ts directly)
   ansible.builtin.assert:
     that:
-      - home_iot_node_version.stdout is match('^v[0-9]+[.][0-9]+[.][0-9]+$')
-      - home_iot_node_version.stdout[1:] is version(home_iot_node_major ~ '.' ~ home_iot_node_min_minor, '>=')
+      - home_iot_node_version.stdout.split(' ')[0] == node_release.version
+      - home_iot_node_version.stdout.split(' ')[0][1:] is version(home_iot_node_major ~ '.' ~ home_iot_node_min_minor, '>=')
+      - home_iot_node_version.stdout.split(' ') | length == 2 and home_iot_node_version.stdout.split(' ')[1] in ['strip', 'transform']
     fail_msg: >-
-      Need Node.js {{ home_iot_node_major }}.{{ home_iot_node_min_minor }} or newer from the Ubuntu archive, got
-      {{ home_iot_node_version.stdout | default('none') }}.
+      Need {{ home_iot_node_bin }} at {{ node_release.version }} with TypeScript support, got
+      "{{ home_iot_node_version.stdout | default('none') }}".
     quiet: true
   when: not ansible_check_mode
 

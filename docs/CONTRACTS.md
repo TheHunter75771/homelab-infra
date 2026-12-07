@@ -3307,7 +3307,7 @@ Retiring HA is a later, separate change after a side-by-side week. §15 and §16
 ### 17.1 Runtime (role `home_iot`, playbook `playbooks/home-iot.yml`)
 | Piece | Where | Account | Listens |
 |---|---|---|---|
-| iot-manager | `/opt/home-ai/iot-manager`, `/usr/bin/node src/main.ts` (Ubuntu nodejs 22.18+) | `iot` | `127.0.0.1:8099` only |
+| iot-manager | `/opt/home-ai/iot-manager`, `/opt/node22/bin/node src/main.ts` (official Node 22, pinned in versions.yml) | `iot` | `127.0.0.1:8099` only |
 | jarvis-voice | `/opt/home-ai/voice-service`, venv `/opt/jarvis-voice-venv` (CPython 3.14) | `jvoice` | `lan_ip:8093` |
 | Speech models | `/opt/jarvis-voice-models` (faster-whisper base.en, Piper en_US-lessac-medium), root 0644 | - | - |
 
@@ -3358,4 +3358,6 @@ Retiring HA is a later, separate change after a side-by-side week. §15 and §16
 ### 17.5 Open points
 - Not run on ai-box yet (no machine was reachable on 2026-12-07). The Integrator's first run proves it.
 - Whether Mosquitto on ai-box is native or Docker, and what it listens on, is unknown from this repo (17.2).
-- Ubuntu's nodejs on ai-box must be 22.18 or newer; base.yml checks and stops if not.
+- Ubuntu's nodejs (22.22.1 on 26.04) is compiled without TypeScript support (`ERR_NO_TYPESCRIPT`), so the role installs
+  the official Node build pinned in versions.yml (`node_release`, sha256 checked) to `/opt/node-<version>` with
+  `/opt/node22` pointing at it. base.yml checks the version and `process.features.typescript` and stops if either is wrong.
