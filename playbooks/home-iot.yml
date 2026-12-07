@@ -1,0 +1,12 @@
+---
+# Noah's room stack on ai-box (docs/CONTRACTS.md §17): Home-AI's iot-manager and jarvis-voice, beside Home
+# Assistant. Needs the Home-AI checkout next to this repo on the controller (or -e home_iot_src=...), with
+# scripts/fetch-models.sh already run there. Mosquitto must be running (Home Assistant's local role).
+# The LAN firewall rules for 1883/8093 come from home_iot_lan_clients through role firewall: converge it first
+#   ansible-playbook playbooks/ai-server.yml   (role firewall reads the same group_vars)
+- name: Room stack (IoT manager + Jarvis voice) on ai-box
+  hosts: ai_servers
+  become: true
+  gather_facts: false
+  roles:
+    - role: home_iot

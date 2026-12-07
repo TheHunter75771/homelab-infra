@@ -1,0 +1,29 @@
+---
+# Role home_iot (docs/CONTRACTS.md §17). Hosts: ai_servers, after the AI stack (the broker) and with Mosquitto
+# already running (Home Assistant's local-only role). Order: inputs and Mosquitto -> controller build (manager
+# dependencies, models checked) -> packages and accounts -> code, venv, models -> config and secrets -> units ->
+# read-only checks.
+
+- name: Preflight checks
+  ansible.builtin.import_tasks: preflight.yml
+
+- name: Controller build (manager dependencies, model checksums)
+  ansible.builtin.import_tasks: build.yml
+
+- name: Packages and accounts
+  ansible.builtin.import_tasks: base.yml
+
+- name: Code, venv and models
+  ansible.builtin.import_tasks: install.yml
+
+- name: Config and secrets
+  ansible.builtin.import_tasks: config.yml
+
+- name: Units
+  ansible.builtin.import_tasks: service.yml
+
+- name: Read-only checks
+  ansible.builtin.include_tasks: verify.yml
+  when:
+    - home_iot_verify | bool
+    - not ansible_check_mode

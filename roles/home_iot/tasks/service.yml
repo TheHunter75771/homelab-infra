@@ -1,0 +1,28 @@
+---
+- name: Service | unit files
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "/etc/systemd/system/{{ item.unit }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - { src: iot-manager.service.j2, unit: iot-manager.service }
+    - { src: jarvis-voice.service.j2, unit: jarvis-voice.service }
+  loop_control:
+    label: "{{ item.unit }}"
+  register: home_iot_units
+  notify:
+    - Reload systemd for home_iot
+    - Restart iot-manager
+    - Restart jarvis-voice
+
+- name: Service | pending handlers now (daemon-reload, restarts) so the enable below sees the new units
+  ansible.builtin.meta: flush_handlers
+
+- name: Service | enabled and running
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop: [iot-manager.service, jarvis-voice.service]
