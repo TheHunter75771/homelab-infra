@@ -8,9 +8,11 @@
     name: iot-manager.service
     state: restarted
   when: home_iot_restart | bool
+  ignore_errors: "{{ ansible_check_mode }}"
 
 - name: Restart jarvis-voice
   ansible.builtin.systemd_service:
     name: jarvis-voice.service
     state: restarted
   when: home_iot_restart | bool
+  ignore_errors: "{{ ansible_check_mode }}"

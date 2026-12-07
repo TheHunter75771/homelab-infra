@@ -26,3 +26,5 @@
     enabled: true
     state: started
   loop: [iot-manager.service, jarvis-voice.service]
+  # A first --check run has not written the units, so systemd cannot find them (as role dashboard).
+  ignore_errors: "{{ ansible_check_mode }}"

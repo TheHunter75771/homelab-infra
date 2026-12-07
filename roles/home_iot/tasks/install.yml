@@ -74,6 +74,12 @@
     creates: "{{ home_iot_venv }}/bin/python"
   register: home_iot_venv_made
 
+- name: Install | the lock the venv was last built from
+  ansible.builtin.slurp:
+    src: "{{ home_iot_venv }}/.lock-stamp"
+  register: home_iot_venv_stamp
+  failed_when: false
+
 - name: Install | venv packages from the lock
   ansible.builtin.command:
     argv:
@@ -88,9 +94,18 @@
       - --no-deps
       - -r
       - "{{ home_iot_app_dir }}/voice-requirements.lock"
-  when: home_iot_lock is changed or home_iot_venv_made is changed
+  when: home_iot_venv_stamp.content | default('') | b64decode | trim != home_iot_lock.checksum | default('none')
   changed_when: true
   notify: Restart jarvis-voice
+
+# Written only after pip succeeded: a half-finished install is retried on the next run.
+- name: Install | venv stamp (the lock's sha1 it was built from)
+  ansible.builtin.copy:
+    content: "{{ home_iot_lock.checksum | default('') }}\n"
+    dest: "{{ home_iot_venv }}/.lock-stamp"
+    owner: root
+    group: root
+    mode: "0644"
 
 - name: Install | speech models (from the controller, checksummed in build.yml)
   ansible.builtin.copy:

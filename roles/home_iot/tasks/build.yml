@@ -21,10 +21,11 @@
   become: false
   check_mode: false
 
-- name: Build | node_modules present
-  ansible.builtin.stat:
-    path: "{{ home_iot_build_dir }}/iot-manager/node_modules"
-  register: home_iot_nm
+- name: Build | the lock node_modules was last built from
+  ansible.builtin.slurp:
+    src: "{{ home_iot_build_dir }}/iot-manager/node_modules/.lock-stamp"
+  register: home_iot_nm_stamp
+  failed_when: false
   delegate_to: localhost
   become: false
   check_mode: false
@@ -35,8 +36,18 @@
     chdir: "{{ home_iot_build_dir }}/iot-manager"
   environment:
     npm_config_update_notifier: "false"
-  when: home_iot_pkg_files is changed or not home_iot_nm.stat.exists
+  when: home_iot_nm_stamp.content | default('') | b64decode | trim != home_iot_pkg_files.results[1].checksum
   changed_when: true
+  delegate_to: localhost
+  become: false
+  check_mode: false
+
+# Written only after npm ci succeeded (a half-finished install is redone next run). rsync syncs it too; harmless.
+- name: Build | node_modules stamp
+  ansible.builtin.copy:
+    content: "{{ home_iot_pkg_files.results[1].checksum }}\n"
+    dest: "{{ home_iot_build_dir }}/iot-manager/node_modules/.lock-stamp"
+    mode: "0644"
   delegate_to: localhost
   become: false
   check_mode: false
