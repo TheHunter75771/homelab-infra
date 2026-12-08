@@ -13,7 +13,7 @@
     "@phosphor-icons/core": "2.1.1",
     "htm": "3.1.1",
     "linkedom": "0.18.15",
-    "preact": "11.1.1"
+    "preact": "11.3.0"
   },
   "scripts": {
     "vendor": "node scripts/vendor.mjs && node scripts/stamp-sw.mjs",
