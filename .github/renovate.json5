@@ -1,0 +1,106 @@
+// Renovate: update PRs for the pins Dependabot can't read (CONTRACTS P8 #3).
+// Dependabot keeps what it already covers (.github/dependabot.yml): GitHub Actions, the two
+// dashboard npm folders and requirements-tools.txt. Renovate is limited to the managers below
+// so the two bots never open PRs for the same pin.
+//
+// Covered here:
+//   - images: in inventory/group_vars/all/versions.yml (tag AND digest)
+//   - the gitleaks image in .github/workflows/ci.yml (tag AND digest)
+//   - the OpenTofu provider pin in terraform/cloudflare/
+// Still bumped by hand, on purpose:
+//   - python_packages: (they mirror the hosts' Ubuntu archive packages; aiohttp is tied to
+//     apps/gpu-broker/requirements.lock, and CI fails if the two disagree)
+//   - apt_packages: and ollama_release: (exact Debian versions; release-asset checksums)
+//   - local_images: (built from this repo)
+// Nothing merges by itself: every PR waits for CI and a human merge.
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: ["config:recommended"],
+  // One tracking issue lists every pin Renovate found, so a pin it cannot parse is visible.
+  dependencyDashboard: true,
+  enabledManagers: ["custom.regex", "terraform"],
+  timezone: "Etc/UTC",
+  schedule: ["before 6am on monday"],
+  prConcurrentLimit: 3,
+  prHourlyLimit: 2,
+  // Supply-chain cooldown: skip releases younger than a week.
+  minimumReleaseAge: "7 days",
+  automerge: false,
+  labels: ["dependencies"],
+  commitMessagePrefix: "deps:",
+  customManagers: [
+    {
+      customType: "regex",
+      description: "Image pins (tag@digest) in versions.yml",
+      managerFilePatterns: ["/^inventory/group_vars/all/versions\\.yml$/"],
+      matchStrings: [
+        "\\n  \\w+: \"(?<depName>[^:\"\\s]+):(?<currentValue>[^@\"\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})\"",
+      ],
+      datasourceTemplate: "docker",
+    },
+    {
+      customType: "regex",
+      description: "The gitleaks image (tag@digest) in CI",
+      managerFilePatterns: ["/^\\.github/workflows/ci\\.yml$/"],
+      matchStrings: [
+        "(?<depName>ghcr\\.io/gitleaks/gitleaks):(?<currentValue>v[0-9.]+)@(?<currentDigest>sha256:[a-f0-9]{64})",
+      ],
+      datasourceTemplate: "docker",
+    },
+  ],
+  packageRules: [
+    {
+      description: "The public tunnel: no cooldown beyond 3 days, and its own label",
+      matchPackageNames: ["cloudflare/cloudflared"],
+      minimumReleaseAge: "3 days",
+      addLabels: ["public-facing"],
+    },
+    {
+      description: "linuxserver.io tags: 4.0.17.2952-ls312 (the -ls number is their build counter)",
+      matchPackageNames: [
+        "lscr.io/linuxserver/sonarr",
+        "lscr.io/linuxserver/radarr",
+        "lscr.io/linuxserver/prowlarr",
+        "lscr.io/linuxserver/lidarr",
+        "lscr.io/linuxserver/sabnzbd",
+      ],
+      versioning: "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)(?:\\.(?<build>\\d+))?-ls(?<revision>\\d+)$",
+    },
+    {
+      description: "linuxserver.io Jellyfin: 10.11.9ubu2404-ls33 (stay on the same Ubuntu base)",
+      matchPackageNames: ["lscr.io/linuxserver/jellyfin"],
+      versioning: "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)ubu(?<compatibility>\\d+)-ls(?<build>\\d+)$",
+    },
+    {
+      description: "SearXNG tags are date-commit (2026.10.25-54ca1d9cf): the commit part does not sort, so by hand",
+      matchPackageNames: ["docker.io/searxng/searxng"],
+      enabled: false,
+    },
+    {
+      description: "Tika: four-part tags with a -full flavour (3.2.3.0-full)",
+      matchPackageNames: ["docker.io/apache/tika"],
+      versioning: "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)\\.(?<build>\\d+)-(?<compatibility>full)$",
+    },
+    {
+      description: "Deprecated upstream; replaced by Seerr as its own contract item",
+      matchPackageNames: ["fallenbagel/jellyseerr"],
+      enabled: false,
+    },
+    {
+      description: "The Ollama image moves together with ollama_release: (same version, checksums by hand)",
+      matchPackageNames: ["ollama/ollama"],
+      enabled: false,
+    },
+    {
+      description: "Base images float on a moving tag: digest updates only",
+      matchPackageNames: ["python", "node"],
+      matchUpdateTypes: ["major", "minor"],
+      enabled: false,
+    },
+    {
+      description: "Majors get their own PR and label; they are contract changes, not routine bumps",
+      matchUpdateTypes: ["major"],
+      addLabels: ["major"],
+    },
+  ],
+}

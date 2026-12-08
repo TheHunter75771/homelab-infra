@@ -1,7 +1,7 @@
 ---
 # Version updates (security alerts and security-fix PRs are enabled in the repo settings).
-# Image pins in inventory/group_vars/all/versions.yml and the gitleaks digest in ci.yml are
-# bumped by hand (Renovate is P8 #3); Dependabot covers the ecosystems below.
+# Image pins in inventory/group_vars/all/versions.yml, the gitleaks digest in ci.yml and the OpenTofu
+# provider are Renovate's (.github/renovate.json5, P8 #3); Dependabot covers the ecosystems below.
 version: 2
 updates:
   - package-ecosystem: github-actions
