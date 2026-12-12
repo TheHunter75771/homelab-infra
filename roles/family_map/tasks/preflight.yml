@@ -24,6 +24,9 @@
       - family_map_publish_host == '127.0.0.1'
       - family_map_network is match('^[a-z][a-z0-9-]{0,30}$')
       - family_map_bridge_name is match('^[a-z][a-z0-9-]{0,14}$')
+      - family_map_pub_network is match('^[a-z][a-z0-9-]{0,30}$')
+      - family_map_pub_bridge_name is match('^[a-z][a-z0-9-]{0,14}$')
+      - family_map_pub_network != family_map_network and family_map_pub_bridge_name != family_map_bridge_name
       - family_map_uid | int > 999 and family_map_gid | int > 999
       - family_map_frontend_uid | int > 0 and family_map_frontend_gid | int > 0
       - ([family_map_recorder_port, family_map_frontend_port, family_map_phone_port, family_map_web_port]
@@ -50,6 +53,7 @@
       - family_map_friends is mapping
       - family_map_web_user is family_map_user
       - family_map_web_password_hash is match('^\$2[aby]\$1[0-4]\$[./A-Za-z0-9]{53}\Z')
+      - family_map_web_tailscale_login is string and family_map_web_tailscale_login is not search('[\s"\\{}]')
     fail_msg: >-
       family_map_phones must list at least one {user, password_hash}: users are a lower-case letter then letters or digits
       (at most 32), unique; every hash is bcrypt (cost 10-14) from `caddy hash-password`, never a plain password. The web
@@ -61,12 +65,14 @@
   ansible.builtin.set_fact:
     family_map_friends_checked: "{{ family_map_friends_lines }}"
 
-- name: Preflight | the pinned network fits role docker's address plan
+- name: Preflight | both pinned networks fit role docker's address plan and don't overlap each other
   vars:
     family_map_net_issues: >-
-      {{ family_map_subnet | family_map_net_problems(family_map_gateway,
-         [family_map_recorder_ipv4, family_map_frontend_ipv4, family_map_proxy_ipv4],
-         family_map_docker_container_range, family_map_docker_pools, family_map_docker_avoid) }}
+      {{ (family_map_subnet | family_map_net_problems(family_map_gateway,
+          [family_map_recorder_ipv4, family_map_frontend_ipv4, family_map_proxy_ipv4],
+          family_map_docker_container_range, family_map_docker_pools, family_map_docker_avoid))
+         + (family_map_pub_subnet | family_map_net_problems(family_map_pub_gateway, [family_map_pub_proxy_ipv4],
+          family_map_docker_container_range, family_map_docker_pools, family_map_docker_avoid + [family_map_subnet])) }}
   ansible.builtin.assert:
     that: family_map_net_issues | length == 0
     fail_msg: "{{ family_map_net_issues | join('; ') }}"
@@ -83,13 +89,15 @@
   changed_when: false
   check_mode: false
 
-- name: Preflight | no existing Docker network overlaps the pinned subnet
+- name: Preflight | no existing Docker network overlaps the pinned subnets
   vars:
     family_map_host_overlaps: >-
-      {{ family_map_subnet | family_map_network_overlaps(family_map_host_networks.stdout_lines, family_map_network) }}
+      {{ (family_map_subnet | family_map_network_overlaps(family_map_host_networks.stdout_lines, family_map_network))
+         + (family_map_pub_subnet | family_map_network_overlaps(family_map_host_networks.stdout_lines,
+            family_map_pub_network)) }}
   ansible.builtin.assert:
     that: family_map_host_overlaps | length == 0
     fail_msg: >-
-      {{ family_map_subnet }} overlaps existing Docker networks: {{ family_map_host_overlaps | join(', ') }}. Pick another /28
-      (family_map_subnet, family_map_gateway and the three container addresses).
+      A family map subnet overlaps existing Docker networks: {{ family_map_host_overlaps | join(', ') }}. Pick another /28
+      (the subnet, its gateway and its container addresses).
     quiet: true

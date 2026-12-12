@@ -3311,28 +3311,41 @@ after a month of gap-free family use (Phase 3 gate).
 | Lead | `playbooks/family-map.yml`, versions (three images pinned by digest), this section | |
 
 ### 18.2 Network and exposure (Phase 1: tailnet only, nothing public)
-- Own bridge `familymap` (kernel `br-familymap`), pinned `172.29.17.0/28`: gateway `.1`, recorder `.2`, frontend `.3`,
-  proxy `.4`. Preflight checks it against role docker's pools and the host's networks, as role searxng does.
+- Two pinned bridges. **`familymap`** (kernel `br-familymap`), `172.29.17.0/28`: recorder `.2`, frontend `.3`, proxy
+  `.4`. It is `internal: true` with `com.docker.network.bridge.gateway_mode_ipv4: isolated`, so the host holds no
+  address on it: no process on ai-box can reach the Recorder's API (every user's history, no login), and the Recorder
+  and frontend have no internet. **`familymap-pub`** (`br-familymappub`), `172.29.17.16/28`, carries only the proxy
+  (`.18`) so Docker can publish its ports. Preflight checks both against role docker's pools, each other and the host's
+  networks, as role searxng does; verify proves a host request to the Recorder fails.
 - **Only the proxy publishes, only on loopback:** `127.0.0.1:8086` (phones) and `127.0.0.1:8087` (web map). The Recorder
   and the frontend publish nothing.
 - **Tailnet HTTPS through `tailscale serve`**, declared in `ai_control_serve_extra_handlers` (host_vars, Lead), so the
-  AI Control converge keeps them: `{port: 8446, mount: /, backend: "http://127.0.0.1:8086"}` (phones) and
-  `{port: 8448, mount: /, backend: "http://127.0.0.1:8087"}` (web map). Never funnel. In Phase 1 each phone runs the
-  Tailscale app; Phase 2 replaces that with the public endpoint (18.6).
+  AI Control converge keeps them: `{port: 8451, mount: /, backend: "http://127.0.0.1:8086"}` (phones) and
+  `{port: 8452, mount: /, backend: "http://127.0.0.1:8087"}` (web map). 8443 to 8447 are already used by the media
+  server's serve ports and Mission Control. Never funnel. In Phase 1 each phone runs the Tailscale app; Phase 2
+  replaces that with the public endpoint (18.6).
+- **Tailnet policy (private copy, Lead):** family phones (today `tag:family`, which may reach only ai-box:8080 per
+  12.29) get one more grant, ai-box `tcp:8451`, and nothing else. `tcp:8452` is for `group:admins` only. Optional
+  second factor on the web map: `family_map_web_tailscale_login` (host_vars) makes Caddy require serve's
+  `Tailscale-User-Login` header to equal Noah's login before the password, as Mission Control does.
 
 ### 18.3 Containers (all: read-only root, `cap_drop: [ALL]`, `no-new-privileges`, mem and pids limits, healthcheck, `homelab.watch`)
 - **recorder** (`images.owntracks_recorder`): uid/gid `10210`, store bind `/srv/family-map/store` (10210, 0700), tmpfs
   `/tmp`. Flags `--port 0` (no MQTT), `--http-host 0.0.0.0 --http-port 8083`, **`--norevgeo`** (no location ever leaves
-  ai-box for an address lookup). Healthcheck `GET /api/0/version`.
+  ai-box for an address lookup), **`--quiet`** (otherwise it prints every point to stdout, and the container log would
+  keep history outside the store and the 30-day prune). Healthcheck `GET /api/0/version`. Its image's anonymous
+  `/config` volume is renewed on each recreate (`renew_anon_volumes`).
 - **frontend** (`images.owntracks_frontend`): nginx as uid 101 with the role's own `nginx.conf` (the image's CMD writes
   `/etc/nginx/nginx.conf`, which a read-only root forbids): port 8080, `/api/` and `/ws/` to the Recorder, temp paths
   and pid in `/tmp`.
 - **proxy** (`images.caddy`): uid 10210, `cap_add: [NET_BIND_SERVICE]` only (the binary's file capability makes exec
-  fail without it in the bounding set), no admin API, no auto HTTPS, no persisted state. Two sites:
+  fail without it in the bounding set), no admin API, no auto HTTPS, no persisted state (`/data` and `/config` are
+  tmpfs), `cpus: 0.5` so bcrypt on a flood of bad logins can't starve the AI stack. Two sites:
   - `:8086` phones: `POST /pub` only, everything else 404 (plus `GET /healthz`). One bcrypt login per phone. The
     Recorder user comes **from the login**: the `u`/`d` query parameters are deleted, `X-Limit-U` is set to the login
     name and `X-Limit-D` to `phone`, `Authorization` is not forwarded. Body capped at 256 KB.
-  - `:8087` web map: one admin bcrypt login, then the frontend. It shows every user's data, so it is admin only.
+  - `:8087` web map: one admin bcrypt login (plus the optional Tailscale login match, 18.2), then the frontend. It
+    shows every user's data, so it is admin only.
 - Config files are validated by the pinned images before install (`caddy validate`, `nginx -t`); their hashes are
   container labels, so a change recreates the container in the same `compose up`.
 
@@ -3341,14 +3354,23 @@ after a month of gap-free family use (Phase 3 gate).
   `caddy hash-password` and live in the vault. Preflight refuses anything else.
 - `family_map_friends: {user: [user, ...]}`: who each phone sees in the app. Default nobody; every phone always sees
   itself. Loaded into the Recorder's `friends` LMDB with `ocat --load=friends` inside the container, only when the dump
-  differs; a phone that is no longer declared has its key deleted.
+  differs; a phone that is no longer declared has its key deleted. `ocat --load` exits 0 even when a key fails, so the
+  role fails on any stderr and re-dumps to prove the database equals the declared lines. Skipped in check mode.
+- Removing a phone removes its login and friends entry. Its `last/`, `rec/` and `cards/` entries stay until the prune
+  takes the history; delete `store/{last,rec,cards}/<user>` by hand to drop the rest at once.
+- Known limit: a phone's payload may carry a `topic` member that the Recorder shows to friends as a label. It cannot
+  change where the point is filed (that is the login), only how it is labelled. Phase 2 can strip it with a Lua hook.
 - `family_map_web_user`, `family_map_web_password_hash`: the web map's admin login.
 
 ### 18.5 Retention (30 days)
 `family-map-prune.timer` (daily, persistent) runs `/usr/local/libexec/family-map-prune` as uid 10210 with no network,
-`ProtectSystem=strict` and write access to `store/rec` only. It never touches the current month's `.rec` file (the
-Recorder appends to it), deletes an older month's file whose lines are all past the cutoff and rewrites the rest
-atomically. History therefore lives 30 to 31 days. `last/` (each phone's latest point) is kept.
+`ProtectSystem=strict` and write access to `store/rec` only. The Recorder files each point in the month of the
+**phone's** timestamp, so a phone that was offline appends to an older month's file when it reconnects. The script
+therefore never touches the current month's file, skips any file modified in the last hour, compares size and mtime
+before reading and again before the atomic rename (a change means: leave it for tomorrow), deletes an older month's
+file whose lines are all past the cutoff, rewrites the rest, and drops lines stamped more than a day in the future
+(a wrong phone clock). History lives 30 to 31 days; a late upload can briefly outlive that by a day. `last/` (each
+phone's latest point) is kept.
 
 ### 18.6 Later phases (design only; not built)
 - **Phase 2, public endpoint:** a cloudflared connector on ai-box (the existing tunnel runs on the media server) with
@@ -3369,10 +3391,13 @@ atomically. History therefore lives 30 to 31 days. `last/` (each phone's latest 
 
 ### 18.7 Integrator checks (on ai-box)
 - `playbooks/family-map.yml` twice; the second run `changed=0`.
-- The verify tasks pass: users, read-only roots, capabilities, only `familymap`, exactly the two loopback publishes;
-  `/healthz` 200, `POST /pub` without a login 401, `GET /pub` and `/api/0/list` on the phone port 404, the web map 401.
+- The verify tasks pass: users, read-only roots, capabilities, the expected networks, exactly the two loopback
+  publishes, no host route to the Recorder; `/healthz` 200, `POST /pub` without a login 401, `GET /pub` and
+  `/api/0/list` on the phone port 404, the web map 401.
+- `docker logs family-map-recorder` after a test post shows no coordinates.
 - With a test login: `POST /pub?u=other&d=x` with a location lands under the **login's** user and `phone`, not
   `other/x`; the reply lists only that phone's friends.
-- `tailscale serve status` shows :8446 and :8448 to the loopback ports; neither answers from the LAN.
+- `tailscale serve status` shows :8451 and :8452 to the loopback ports; neither answers from the LAN; a family
+  phone reaches :8451 and not :8452.
 - `systemctl start family-map-prune.service` succeeds on a store with a seeded two-month-old `.rec` file and removes it.
-- An iPhone running OwnTracks in HTTP mode against `https://<ai-box tailnet name>:8446/pub` posts and shows its friend.
+- An iPhone running OwnTracks in HTTP mode against `https://<ai-box tailnet name>:8451/pub` posts and shows its friend.

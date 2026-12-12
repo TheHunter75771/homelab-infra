@@ -4,6 +4,10 @@
 The Recorder appends each point to <store>/rec/<user>/<device>/YYYY-MM.rec, one line per point, starting with an
 ISO-8601 UTC timestamp. This script:
   * never touches the current month's file (the Recorder appends to it), so history can run up to 31 days;
+  * also skips any file modified in the last hour: the Recorder files a point by the phone's own timestamp, so a
+    phone that was offline appends to an older month's file when it reconnects;
+  * checks size and mtime before and after reading, and leaves the file for the next run if it changed meanwhile;
+  * drops lines stamped more than a day in the future (a wrong phone clock would otherwise keep them forever);
   * deletes an older month's file when every line is older than the cutoff;
   * otherwise rewrites it without the old lines (temp file in the same dir, same mode, then rename);
   * never follows a symlink, and leaves anything that is not a regular *.rec file alone.
@@ -27,22 +31,41 @@ def parse_ts(line):
     return dt.datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=dt.timezone.utc)
 
 
-def prune_file(path, cutoff):
-    """Returns 'deleted', 'rewritten' or 'kept'. Lines without a timestamp are kept."""
+RECENT = dt.timedelta(hours=1)
+FUTURE = dt.timedelta(days=1)
+
+
+def _keep(line, cutoff, ceiling):
+    ts = parse_ts(line)
+    return ts is None or cutoff <= ts <= ceiling
+
+
+def prune_file(path, cutoff, now):
+    """Returns 'deleted', 'rewritten', 'kept' or 'busy'. Lines without a timestamp are kept."""
+    before = os.lstat(path)
+    if now.timestamp() - before.st_mtime < RECENT.total_seconds():
+        return "busy"
     with open(path, "r", encoding="utf-8", errors="surrogateescape", newline="") as fh:
         lines = fh.readlines()
-    keep = [ln for ln in lines if (parse_ts(ln) is None or parse_ts(ln) >= cutoff)]
+    ceiling = now + FUTURE
+    keep = [ln for ln in lines if _keep(ln, cutoff, ceiling)]
     if len(keep) == len(lines):
         return "kept"
+    st = os.lstat(path)
+    if (st.st_size, st.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
+        return "busy"
     if not keep:
         os.unlink(path)
         return "deleted"
-    st = os.lstat(path)
     fd, tmp = tempfile.mkstemp(prefix=".prune-", dir=os.path.dirname(path))
     try:
         with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape", newline="") as out:
             out.writelines(keep)
         os.chmod(tmp, st.st_mode & 0o7777)
+        now_st = os.lstat(path)
+        if (now_st.st_size, now_st.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
+            os.unlink(tmp)
+            return "busy"
         os.replace(tmp, path)
     except BaseException:
         if os.path.lexists(tmp):
@@ -55,7 +78,7 @@ def run(store, days, now):
     cutoff = now - dt.timedelta(days=days)
     current = "%04d-%02d.rec" % (now.year, now.month)
     rec = os.path.join(store, "rec")
-    counts = {"deleted": 0, "rewritten": 0, "kept": 0, "skipped": 0, "failed": 0}
+    counts = {"deleted": 0, "rewritten": 0, "kept": 0, "busy": 0, "skipped": 0, "failed": 0}
     if not os.path.isdir(rec) or os.path.islink(rec):
         print("family-map-prune: no rec dir at %s, nothing to do" % rec)
         return 0
@@ -71,7 +94,7 @@ def run(store, days, now):
                 counts["kept"] += 1
                 continue
             try:
-                counts[prune_file(path, cutoff)] += 1
+                counts[prune_file(path, cutoff, now)] += 1
             except OSError as exc:
                 counts["failed"] += 1
                 print("family-map-prune: %s: %s" % (path, exc.strerror), file=sys.stderr)

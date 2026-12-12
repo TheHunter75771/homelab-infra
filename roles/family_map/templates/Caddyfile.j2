@@ -57,9 +57,17 @@
 
 # Web map: the admin login only, then the OwnTracks Frontend (which proxies /api and /ws to the Recorder).
 :{{ family_map_web_port }} {
-	basic_auth {
-		{{ family_map_web_user }} {{ family_map_web_password_hash }}
+	# route keeps this order (Caddy would otherwise run basic_auth before respond).
+	route {
+{% if family_map_web_tailscale_login %}
+		# tailscale serve sets this header from the signed-in tailnet user and drops any the client sent.
+		@not_admin not header Tailscale-User-Login "{{ family_map_web_tailscale_login }}"
+		respond @not_admin 403
+{% endif %}
+		basic_auth {
+			{{ family_map_web_user }} {{ family_map_web_password_hash }}
+		}
+		request_header -Authorization
+		reverse_proxy {{ family_map_frontend_ipv4 }}:{{ family_map_frontend_port }}
 	}
-	request_header -Authorization
-	reverse_proxy {{ family_map_frontend_ipv4 }}:{{ family_map_frontend_port }}
 }

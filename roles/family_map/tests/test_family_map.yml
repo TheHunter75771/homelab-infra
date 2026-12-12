@@ -27,6 +27,14 @@
         dest: "{{ test_tmp }}/Caddyfile"
         mode: "0600"
 
+    - name: Write the Caddyfile with the optional Tailscale login check, for proxy_check.sh
+      vars:
+        family_map_web_tailscale_login: noah@example.test
+      ansible.builtin.copy:
+        content: "{{ lookup('template', '../templates/Caddyfile.j2') }}"
+        dest: "{{ test_tmp }}/Caddyfile-ts"
+        mode: "0600"
+
     - name: The compose file holds the contract
       vars:
         s: "{{ compose.services }}"
@@ -42,8 +50,17 @@
           - s.values() | map(attribute='security_opt') | unique | list == [['no-new-privileges:true']]
           - s.recorder.user == '10210:10210' and s.proxy.user == '10210:10210' and s.frontend.user == '101:101'
           - "'--norevgeo' in s.recorder.command and s.recorder.command[:2] == ['--port', '0']"
+          - "'--quiet' in s.recorder.command"
           - s.values() | map(attribute='image') | list | reject('search', '@sha256:[0-9a-f]{64}$') | list == []
           - compose.networks.familymap.ipam.config[0].subnet == '172.29.17.0/28'
+          - compose.networks.familymap.internal is sameas true
+          - compose.networks.familymap.driver_opts['com.docker.network.bridge.gateway_mode_ipv4'] == 'isolated'
+          - compose.networks['familymap-pub'].internal is not defined
+          - compose.networks['familymap-pub'].ipam.config[0].subnet == '172.29.17.16/28'
+          - s.recorder.networks.keys() | list == ['familymap'] and s.frontend.networks.keys() | list == ['familymap']
+          - s.proxy.networks.keys() | sort == ['familymap', 'familymap-pub']
+          - s.proxy.cpus is defined
+          - s.proxy.tmpfs | select('match', '^/(data|config):') | list | length == 2
         quiet: true
 
     - name: The Caddyfile pins the user to the login and exposes only POST /pub
@@ -59,6 +76,7 @@
           - caddyfile is search('\n\t\t\talice ' ~ test_hash | regex_escape ~ '\n\t\t\tbob ')
           - caddyfile is search('handle \{\n\s+respond 404')
           - caddyfile is not search('hunter2')
+          - caddyfile is not search('Tailscale-User-Login')
         quiet: true
 
     - name: The nginx config and the prune unit
@@ -71,5 +89,5 @@
           - unit is search('User=10210')
           - unit is search('--days 30')
           - unit is search('PrivateNetwork=yes')
-          - unit is search('ReadWritePaths=/srv/family-map/store/rec\n')
+          - unit is search('ReadWritePaths=-/srv/family-map/store/rec\n')
         quiet: true

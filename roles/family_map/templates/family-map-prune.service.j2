@@ -11,7 +11,8 @@ Group={{ family_map_gid }}
 ExecStart={{ family_map_prune_bin }} --store {{ family_map_store_dir }} --days {{ family_map_retention_days }}
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths={{ family_map_store_dir }}/rec
+# '-': until the first phone posts, rec/ doesn't exist and the job has nothing to do.
+ReadWritePaths=-{{ family_map_store_dir }}/rec
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

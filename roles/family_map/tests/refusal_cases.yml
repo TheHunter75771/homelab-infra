@@ -31,3 +31,14 @@
     family_map_proxy_ipv4: 172.20.9.4
 - name: overlapping host network
   networks: "other 172.29.17.0/24"
+- name: published subnet overlaps the internal one
+  vars:
+    family_map_pub_subnet: 172.29.17.0/28
+    family_map_pub_gateway: 172.29.17.1
+    family_map_pub_proxy_ipv4: 172.29.17.5
+- name: host network overlaps the published subnet
+  networks: "other 172.29.17.16/29"
+- name: tailscale login that could break out of the Caddyfile string
+  vars: { family_map_web_tailscale_login: 'a" }' }
+- name: same name for both networks
+  vars: { family_map_pub_network: familymap }

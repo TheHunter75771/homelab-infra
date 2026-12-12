@@ -11,8 +11,10 @@
   ansible.builtin.import_tasks: layout.yml
 
 # The phone and admin bcrypt hashes are in it (from the vault): no_log. Root 0640 with the family map group, so
-# only Caddy (that uid) reads it. Each validate runs the pinned image as root inside a throwaway container with no
-# network, no capabilities beyond what the binary needs and a read-only root, only so it can read Ansible's 0600 temp file.
+# only Caddy (that uid) reads it. Its validate runs the pinned image as root inside a throwaway container with no
+# network, no capability beyond the one the binary needs and a read-only root, only so it can read the root-owned
+# temp file. nginx's validate runs as its real uid: as root, `nginx -t` chowns its temp dirs to the worker user,
+# which needs CAP_CHOWN (the temp file is already 0644 when validate runs).
 - name: Config | Caddyfile (validated by the pinned Caddy image)
   ansible.builtin.template:
     src: Caddyfile.j2
@@ -38,8 +40,8 @@
     mode: "0644"
     follow: false
     validate: >-
-      docker run --rm --network none --user 0:0 --read-only
-      --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp
+      docker run --rm --network none --user {{ family_map_frontend_uid }}:{{ family_map_frontend_gid }} --read-only
+      --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:uid={{ family_map_frontend_uid }}
       --mount type=bind,source=%s,target=/etc/family-map/nginx.conf,readonly
       {{ images.owntracks_frontend }} nginx -t -c /etc/family-map/nginx.conf
 
@@ -59,11 +61,14 @@
     state: present
     pull: missing
     remove_orphans: true
+    # The recorder image declares VOLUMEs the role doesn't mount (/config): fresh ones on every recreate, none kept.
+    renew_anon_volumes: true
     wait: true
     wait_timeout: "{{ family_map_compose_wait_timeout }}"
 
 - name: Friends database
   ansible.builtin.import_tasks: friends.yml
+  when: not ansible_check_mode
 
 - name: Retention timer
   ansible.builtin.import_tasks: prune.yml

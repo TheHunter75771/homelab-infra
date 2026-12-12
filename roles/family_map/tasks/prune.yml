@@ -1,5 +1,13 @@
 ---
 # §18.5 retention: a daily oneshot as the family map uid, no network, writing only under the store's rec/ dir.
+- name: Prune | the script's directory (absent on stock Ubuntu)
+  ansible.builtin.file:
+    path: "{{ family_map_prune_bin | dirname }}"
+    state: directory
+    owner: "{{ family_map_owner }}"
+    group: "{{ family_map_owner }}"
+    mode: "0755"
+
 - name: Prune | the script
   ansible.builtin.copy:
     src: family_map_prune.py

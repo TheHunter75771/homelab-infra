@@ -11,6 +11,7 @@ prune = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(prune)
 
 NOW = "2026-12-12T03:40:00Z"   # cutoff 2026-11-12T03:40:00Z
+NOW_EPOCH = 1797046800          # NOW as a Unix time
 
 
 def line(ts):
@@ -27,10 +28,12 @@ class PruneTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def write(self, name, *stamps, mode=0o600):
+    def write(self, name, *stamps, mode=0o600, age=86400):
+        """Writes the file and dates its mtime `age` seconds before NOW (default a day: settled)."""
         p = self.dev / name
         p.write_text("".join(line(s) for s in stamps))
         os.chmod(p, mode)
+        os.utime(p, (NOW_EPOCH - age, NOW_EPOCH - age))
         return p
 
     def run_prune(self):
@@ -64,6 +67,7 @@ class PruneTest(unittest.TestCase):
     def test_untimestamped_lines_kept(self):
         p = self.dev / "2026-10.rec"
         p.write_text("garbage\n" + line("2026-10-01T00:00:00Z"))
+        os.utime(p, (NOW_EPOCH - 86400, NOW_EPOCH - 86400))
         self.run_prune()
         self.assertEqual(p.read_text(), "garbage\n")
 
@@ -86,6 +90,35 @@ class PruneTest(unittest.TestCase):
         (self.store / "rec" / "bob").symlink_to(outside)
         self.run_prune()
         self.assertTrue(victim.exists())
+
+    def test_recently_modified_file_left_alone(self):
+        # A phone back online appends to an older month: give it an hour to settle.
+        p = self.write("2026-10.rec", "2026-10-01T00:00:00Z", age=600)
+        self.assertEqual(self.run_prune(), 0)
+        self.assertTrue(p.exists())
+
+    def test_far_future_lines_dropped(self):
+        p = self.write("2026-11.rec", "2026-11-20T00:00:00Z", "2027-03-01T00:00:00Z")
+        self.assertEqual(self.run_prune(), 0)
+        self.assertEqual(p.read_text(), line("2026-11-20T00:00:00Z"))
+
+    def test_changed_during_read_left_for_next_run(self):
+        p = self.write("2026-11.rec", "2026-11-01T00:00:00Z", "2026-11-20T00:00:00Z")
+        real_open = open
+
+        def appending_open(path, *a, **kw):
+            fh = real_open(path, *a, **kw)
+            if str(path) == str(p) and "r" in (a[0] if a else kw.get("mode", "r")):
+                with real_open(p, "a") as w:
+                    w.write(line("2026-11-21T00:00:00Z"))
+            return fh
+        prune.open = appending_open
+        try:
+            self.assertEqual(self.run_prune(), 0)
+        finally:
+            del prune.open
+        self.assertIn("2026-11-01T00:00:00Z", p.read_text())
+        self.assertIn("2026-11-21T00:00:00Z", p.read_text())
 
     def test_missing_rec_dir_is_fine(self):
         empty = tempfile.TemporaryDirectory()

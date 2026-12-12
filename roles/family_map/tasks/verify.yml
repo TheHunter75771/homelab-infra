@@ -16,20 +16,23 @@
   loop:
     - name: "{{ family_map_recorder_container }}"
       user: "{{ family_map_uid }}:{{ family_map_gid }}"
-      ip: "{{ family_map_recorder_ipv4 }}"
+      nets: ["{{ family_map_network }}", "{{ family_map_recorder_ipv4 }}", ""]
       caps: []
     - name: "{{ family_map_frontend_container }}"
       user: "{{ family_map_frontend_uid }}:{{ family_map_frontend_gid }}"
-      ip: "{{ family_map_frontend_ipv4 }}"
+      nets: ["{{ family_map_network }}", "{{ family_map_frontend_ipv4 }}", ""]
       caps: []
     - name: "{{ family_map_proxy_container }}"
       user: "{{ family_map_uid }}:{{ family_map_gid }}"
-      ip: "{{ family_map_proxy_ipv4 }}"
+      # Go templates range over a map in key order: familymap sorts before familymap-pub.
+      nets: >-
+        {{ ([[family_map_network, family_map_proxy_ipv4], [family_map_pub_network, family_map_pub_proxy_ipv4]]
+            | sort(attribute='0') | flatten) + [''] }}
       caps: [NET_BIND_SERVICE]
   loop_control:
     label: "{{ item.name }}"
 
-- name: Verify | unprivileged, read-only, only the expected capability, only the family map network
+- name: Verify | unprivileged, read-only, only the expected capability, only the expected networks
   vars:
     f: "{{ item.stdout | from_json }}"
   ansible.builtin.assert:
@@ -39,10 +42,10 @@
       - f.priv is sameas false
       - (f.drop | default([], true) | map('regex_replace', '^CAP_', '') | list) == ['ALL']
       - (f.add | default([], true) | map('regex_replace', '^CAP_', '') | list | sort) == item.item.caps
-      - f.nets == [family_map_network, item.item.ip, '']
+      - f.nets == item.item.nets
     fail_msg: >-
       {{ item.item.name }}: expected user {{ item.item.user }}, read-only, CapDrop [ALL], CapAdd {{ item.item.caps }},
-      only {{ family_map_network }}={{ item.item.ip }}; got: {{ item.stdout }}
+      networks {{ item.item.nets }}; got: {{ item.stdout }}
     quiet: true
   loop: "{{ family_map_inspect.results }}"
   loop_control:
@@ -88,6 +91,14 @@
   delay: "{{ family_map_verify_delay }}"
   register: family_map_http
   until: family_map_http is succeeded
+
+# The internal network's gateway is isolated: nothing on the host (any local process) reaches the Recorder API.
+- name: Verify | the host can't reach the Recorder directly
+  ansible.builtin.uri:
+    url: "http://{{ family_map_recorder_ipv4 }}:{{ family_map_recorder_port }}/api/0/version"
+    timeout: 3
+  register: family_map_direct
+  failed_when: family_map_direct.status | default(-1) != -1
 
 - name: Verify | the retention timer is active
   ansible.builtin.command:

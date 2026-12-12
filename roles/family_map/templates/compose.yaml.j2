@@ -1,5 +1,6 @@
 # {{ ansible_managed }}
-# Family map on ai-box (docs/CONTRACTS.md §18). Three containers on their own bridge network with a pinned subnet.
+# Family map on ai-box (docs/CONTRACTS.md §18). Three containers on an internal network whose gateway the host doesn't
+# hold, so only the proxy can reach the Recorder and the frontend; the proxy is also on familymap-pub for its publishes.
 # Only the Caddy proxy is published, and only on loopback: {{ family_map_publish_host }}:{{ family_map_phone_publish_port }} (phones, POST /pub)
 # and {{ family_map_publish_host }}:{{ family_map_web_publish_port }} (web map, admin login). tailscale serve gives both HTTPS on the tailnet.
 name: {{ family_map_project }}
@@ -22,7 +23,9 @@ services:
     # The image's entrypoint initialises the store once, then runs ot-recorder with these flags (they win over
     # /config/recorder.conf): no MQTT (--port 0), HTTP on the network only, and no reverse geocoding, so no
     # location ever leaves ai-box for an address lookup.
-    command: ["--port", "0", "--http-host", "0.0.0.0", "--http-port", "{{ family_map_recorder_port }}", "--norevgeo"]
+    # --quiet: by default it prints every location (user and lat,lon) to stdout, which would keep months of history
+    # in the container log, outside the store and the 30-day prune.
+    command: ["--port", "0", "--http-host", "0.0.0.0", "--http-port", "{{ family_map_recorder_port }}", "--norevgeo", "--quiet"]
     environment:
       OTR_STORAGEDIR: /store
       TZ: UTC
@@ -92,6 +95,7 @@ services:
     command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
     mem_limit: {{ family_map_proxy_mem }}
     memswap_limit: {{ family_map_proxy_mem }}
+    cpus: {{ family_map_proxy_cpus }}
     environment:
       XDG_DATA_HOME: /tmp/data
       XDG_CONFIG_HOME: /tmp/config
@@ -102,11 +106,16 @@ services:
         read_only: true
         bind:
           create_host_path: false
+    # /data and /config are the image's declared volumes: tmpfs here, so no anonymous volume is created or kept.
     tmpfs:
       - /tmp:size={{ family_map_tmpfs_size }},uid={{ family_map_uid }},gid={{ family_map_gid }},mode=0700
+      - /data:size=1m,uid={{ family_map_uid }},gid={{ family_map_gid }},mode=0700
+      - /config:size=1m,uid={{ family_map_uid }},gid={{ family_map_gid }},mode=0700
     networks:
       {{ family_map_network }}:
         ipv4_address: {{ family_map_proxy_ipv4 }}
+      {{ family_map_pub_network }}:
+        ipv4_address: {{ family_map_pub_proxy_ipv4 }}
     ports:
       - "{{ family_map_publish_host }}:{{ family_map_phone_publish_port }}:{{ family_map_phone_port }}"
       - "{{ family_map_publish_host }}:{{ family_map_web_publish_port }}:{{ family_map_web_port }}"
@@ -130,9 +139,21 @@ networks:
   {{ family_map_network }}:
     name: {{ family_map_network }}
     driver: bridge
+    internal: true
     driver_opts:
       com.docker.network.bridge.name: {{ family_map_bridge_name }}
+      # No address for the host on this bridge: host processes can't reach the Recorder.
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
     ipam:
       config:
         - subnet: {{ family_map_subnet }}
           gateway: {{ family_map_gateway }}
+  {{ family_map_pub_network }}:
+    name: {{ family_map_pub_network }}
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: {{ family_map_pub_bridge_name }}
+    ipam:
+      config:
+        - subnet: {{ family_map_pub_subnet }}
+          gateway: {{ family_map_pub_gateway }}

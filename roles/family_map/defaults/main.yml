@@ -12,12 +12,20 @@ family_map_network: familymap
 # Kernel bridge name (<= 15 chars).
 family_map_bridge_name: br-familymap
 
-# --- Pinned network: a /28 inside role docker's docker_address_pools_container, beside searxng's 172.29.16.0/28 ---
+# --- Pinned networks: two /28s inside role docker's docker_address_pools_container, beside searxng's 172.29.16.0/28 ---
+# `familymap` is internal with an isolated gateway: the host has no address on it, so no process on ai-box can reach
+# the Recorder's API (everyone's history, no login) and the Recorder and frontend have no internet. The proxy is also
+# on `familymap-pub`, an ordinary bridge, only so Docker can publish its two loopback ports.
 family_map_subnet: 172.29.17.0/28
 family_map_gateway: 172.29.17.1
 family_map_recorder_ipv4: 172.29.17.2
 family_map_frontend_ipv4: 172.29.17.3
 family_map_proxy_ipv4: 172.29.17.4
+family_map_pub_network: familymap-pub
+family_map_pub_bridge_name: br-familymappub
+family_map_pub_subnet: 172.29.17.16/28
+family_map_pub_gateway: 172.29.17.17
+family_map_pub_proxy_ipv4: 172.29.17.18
 
 # Container ports (inside the network).
 family_map_recorder_port: 8083
@@ -30,8 +38,9 @@ family_map_web_port: 8087
 family_map_publish_host: 127.0.0.1
 family_map_phone_publish_port: 8086
 family_map_web_publish_port: 8087
-family_map_serve_phone_port: 8446
-family_map_serve_web_port: 8448
+# 8443-8447 are the media server's serve ports (tailscale/policy.example.hujson); these stay clear of them.
+family_map_serve_phone_port: 8451
+family_map_serve_web_port: 8452
 
 # Unprivileged ids. The recorder runs as family_map_uid and owns the store; Caddy runs as the same uid (it
 # owns nothing on the host); the frontend's nginx runs as the image's nginx user (101).
@@ -52,6 +61,9 @@ family_map_friends: {}
 # The web map's login (admin only). bcrypt hash from the vault.
 family_map_web_user: ""
 family_map_web_password_hash: ""
+# Optional second factor for the web map, as Mission Control does: when set, Caddy also requires tailscale serve's
+# Tailscale-User-Login header to equal this login (host_vars). Empty: the admin password alone.
+family_map_web_tailscale_login: ""
 
 # --- Retention (Noah 2026-12-12: 30 days) ---
 family_map_retention_days: 30
@@ -61,6 +73,8 @@ family_map_prune_on_calendar: "*-*-* 03:40:00"
 family_map_recorder_mem: 128m
 family_map_frontend_mem: 64m
 family_map_proxy_mem: 128m
+# bcrypt runs on every phone POST; a CPU cap keeps failed-login floods from starving the AI stack.
+family_map_proxy_cpus: 0.5
 family_map_pids_limit: 64
 family_map_tmpfs_size: 16m
 

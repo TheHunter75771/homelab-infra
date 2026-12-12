@@ -49,6 +49,7 @@ done
 printf 'research 172.29.16.0/28\n' >"$FAMILY_MAP_TEST_NETWORKS"
 if command -v caddy >/dev/null 2>&1; then
   XDG_DATA_HOME="$tmp/d" XDG_CONFIG_HOME="$tmp/c" caddy validate --config "$tmp/Caddyfile" --adapter caddyfile 2>/dev/null
-  "$here/proxy_check.sh" "$tmp/Caddyfile" "$tmp"
+  XDG_DATA_HOME="$tmp/d" XDG_CONFIG_HOME="$tmp/c" caddy validate --config "$tmp/Caddyfile-ts" --adapter caddyfile 2>/dev/null
+  "$here/proxy_check.sh" "$tmp/Caddyfile" "$tmp" "$tmp/Caddyfile-ts"
 fi
 echo "family_map: offline tests passed"

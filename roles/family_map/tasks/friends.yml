@@ -2,6 +2,7 @@
 # The Recorder's friends database (who each phone sees in the app). `ocat` runs inside the recorder container as its
 # own uid, against the same LMDB store. Loaded only when the dump differs; keys for phones that are no longer declared
 # are deleted (ocat's DELETE value), so removing someone from family_map_phones also removes what they could see.
+# Skipped in check mode: on a first run the container doesn't exist yet.
 - name: Friends | the current database
   ansible.builtin.command:
     argv: [docker, exec, "{{ family_map_recorder_container }}", ocat, --dump=friends]
@@ -19,9 +20,22 @@
       {{ (family_map_friends_lines | difference(family_map_current))
          + (family_map_current_keys | difference(family_map_wanted_keys) | map('regex_replace', '$', ' DELETE') | list) }}
 
+# ocat exits 0 even when a key fails to load, so its stderr must be empty and a fresh dump must equal the wanted lines.
 - name: Friends | load the changes
   ansible.builtin.command:
     argv: [docker, exec, -i, "{{ family_map_recorder_container }}", ocat, --load=friends]
     stdin: "{{ family_map_friends_load | join('\n') }}"
+  register: family_map_friends_loaded
   when: family_map_friends_load | length > 0
   changed_when: true
+  failed_when: family_map_friends_loaded.rc != 0 or family_map_friends_loaded.stderr | trim | length > 0
+
+- name: Friends | the database now holds exactly the declared lines
+  ansible.builtin.command:
+    argv: [docker, exec, "{{ family_map_recorder_container }}", ocat, --dump=friends]
+  register: family_map_friends_after
+  when: family_map_friends_load | length > 0
+  changed_when: false
+  failed_when: >-
+    family_map_friends_after.rc != 0
+    or (family_map_friends_after.stdout_lines | map('trim') | select | sort) != (family_map_friends_lines | sort)

@@ -8,32 +8,35 @@ Phase 1 is tailnet only: nothing here is reachable from the internet.
 |---|---|
 | Images | `images.owntracks_recorder`, `images.owntracks_frontend`, `images.caddy` (versions.yml, tag + digest) |
 | Project | `/srv/family-map` (`compose.yaml`, `config/Caddyfile`, `config/nginx.conf`, `store/`), compose project `family-map` |
-| Network | own bridge `familymap` (`br-familymap`), `172.29.17.0/28`: gateway `.1`, recorder `.2`, frontend `.3`, proxy `.4` |
+| Networks | `familymap` (`br-familymap`, `172.29.17.0/28`, internal, host gateway isolated): recorder `.2`, frontend `.3`, proxy `.4`; `familymap-pub` (`br-familymappub`, `172.29.17.16/28`): proxy `.18` only, for the publishes |
 | Published | proxy only: `127.0.0.1:8086` (phones), `127.0.0.1:8087` (web map). Nothing on the LAN, the tailnet or 0.0.0.0 |
-| Tailnet | `tailscale serve` https `:8446` → 8086 and `:8448` → 8087, declared in `ai_control_serve_extra_handlers` |
+| Tailnet | `tailscale serve` https `:8451` → 8086 and `:8452` → 8087, declared in `ai_control_serve_extra_handlers` |
 | History | 30 days (`family-map-prune.timer`, daily) |
 
 ## What a run does
 1. **Preflight:** the three images are pinned by digest; the publish is loopback; phone and web logins are valid
-   Recorder names with bcrypt hashes (never a plain password); friends name declared phones only; the pinned subnet
-   fits role docker's address plan and overlaps no existing Docker network.
+   Recorder names with bcrypt hashes (never a plain password); friends name declared phones only; both pinned subnets
+   fit role docker's address plan and overlap neither each other nor an existing Docker network.
 2. **Layout:** `/srv/family-map` and `config/` root 0755; `store/` owned by uid 10210, mode 0700. Each path is checked
    first to be absent or a real directory.
 3. **Config:** the Caddyfile (root:10210 0640, `no_log`, it holds the hashes) and the frontend's `nginx.conf`, each
    validated by its pinned image before install. Their hashes are container labels, so a change recreates the container.
 4. **Compose:** `compose.yaml` validated by `docker compose config`, then `up --wait` (healthchecks must pass).
 5. **Friends:** `ocat --dump=friends` inside the recorder; only the differences are loaded, and phones that are no
-   longer declared are deleted.
+   longer declared are deleted. Any stderr from the load fails the run, and a fresh dump must equal the declared lines.
+   Skipped in check mode.
 6. **Retention:** `/usr/local/libexec/family-map-prune` plus `family-map-prune.service` and `.timer`.
-7. **Checks:** field-limited `docker inspect` of every container (user, read-only root, capabilities, network), the
-   exact loopback publishes, and the proxy's answers (healthz 200, `POST /pub` without a login 401, everything else on
+7. **Checks:** field-limited `docker inspect` of every container (user, read-only root, capabilities, networks), the
+   exact loopback publishes, that the host can't reach the Recorder, and the proxy's answers (healthz 200, `POST /pub` without a login 401, everything else on
    the phone port 404, the web map 401).
 
 A second run is `changed=0`.
 
 ## Security
-- **Only the proxy publishes.** The Recorder's own pages and API, and the frontend, are reachable only on the
-  `familymap` network. The web map (all users' data) sits behind the admin login.
+- **Only the proxy publishes.** The Recorder's own pages and API, and the frontend, are reachable only on the internal
+  `familymap` network, which the host has no address on. The web map (all users' data) sits behind the admin login,
+  and optionally also requires `family_map_web_tailscale_login`.
+- **No history in logs:** the Recorder runs `--quiet` (by default it prints every point to stdout).
 - **The phone site accepts `POST /pub` only.** The Recorder user is taken from the login: the client's `u`/`d`
   query parameters are deleted, `X-Limit-U` and `X-Limit-D` are overwritten, `Authorization` is not forwarded, the
   path is rewritten to exactly `/pub`, and bodies over 256 KB get 413. `tests/proxy_check.sh` proves each of these
@@ -42,7 +45,11 @@ A second run is `changed=0`.
   come from OpenStreetMap in the viewer's browser.
 - **Containers:** read-only roots, `cap_drop: [ALL]`, `no-new-privileges`, unprivileged users, mem and pids limits.
   Caddy keeps `NET_BIND_SERVICE` only because its binary carries that file capability.
-- **The prune job** runs as uid 10210 with no network and write access to `store/rec` only.
+- **The prune job** runs as uid 10210 with no network and write access to `store/rec` only. It leaves files changed
+  in the last hour alone (late uploads from an offline phone land in older months).
+- **Removing a phone** removes its login and friends entry; delete `store/{last,rec,cards}/<user>` by hand to drop
+  its data before the prune does.
+- **Known limit:** a payload's `topic` member can change the label friends see, not where the point is filed.
 
 ## Host vars (git-ignored) and the vault
 ```yaml
@@ -52,17 +59,22 @@ family_map_phones:
 family_map_friends: { <name>: [<other name>] }
 family_map_web_user: <admin name>
 family_map_web_password_hash: "{{ vault_family_map_web_hash }}"
+family_map_web_tailscale_login: <your tailnet login>   # optional second factor on the web map
 ai_control_serve_extra_handlers:
   # keep the existing entries (Mission Control's :8443) and add:
-  - { port: 8446, mount: /, backend: "http://127.0.0.1:8086" }
-  - { port: 8448, mount: /, backend: "http://127.0.0.1:8087" }
+  - { port: 8451, mount: /, backend: "http://127.0.0.1:8086" }
+  - { port: 8452, mount: /, backend: "http://127.0.0.1:8087" }
 ```
-Make each hash with `docker run --rm caddy:2.11.9-alpine caddy hash-password` (it prompts) and put it in the vault.
+Make each hash with `docker run --rm -it caddy:2.11.9-alpine caddy hash-password --algorithm bcrypt --bcrypt-cost 12`
+(it prompts) and put it in the vault. Cost 12 keeps each phone post cheap; preflight accepts 10 to 14.
+
+Tailnet policy (private copy): give family phones ai-box `tcp:8451` only; keep `tcp:8452` for admins.
 
 ## Phone setup (Phase 1)
-OwnTracks → Settings → Connection: mode **HTTP**, URL `https://<ai-box tailnet name>:8446/pub`, the phone's user name
+OwnTracks → Settings → Connection: mode **HTTP**, URL `https://<ai-box tailnet name>:8451/pub`, the phone's user name
 and password. The phone needs the Tailscale app connected in Phase 1.
 
 ## Tests
 `roles/family_map/tests/run.sh` (offline, no root, no Docker): unit tests for the prune script and the plugins, the
-preflight on good inputs and 11 refusal cases, template checks, and with `caddy` on PATH the proxy check.
+preflight on good inputs and 15 refusal cases, template checks, and with `caddy` on PATH the proxy check (including
+the optional Tailscale login gate).
