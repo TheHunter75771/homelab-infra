@@ -3296,3 +3296,83 @@ Phone apps log in with the Navidrome username and password (Subsonic API).
 - Lidarr's metadata service is marked "recovering" upstream; searches may be slow.
 - MusicBrainz tagging quality decides Explo's match rate; duplicates are possible. Review after the first week.
 - Explo's next release should update playlists in place (merged upstream after v1.2.0). Re-pin when it ships.
+
+## 18. Family map on ai-box (Noah 2026-12-12: "build phase 1")
+Replaces Life360 for the family. Decided 2026-12-12 (Noah): self-host an existing stack, the free **OwnTracks** app on
+every phone (iPhone and Android), **OwnTracks Recorder** in HTTP mode and **OwnTracks Frontend**, on **ai-box**.
+Location history is kept **30 days**. Traccar was rejected (viewers need a second app), and an own iPhone app needs
+Apple's $99/yr program. Crash detection and SOS stay with the phones' built-in features. Life360 is cancelled only
+after a month of gap-free family use (Phase 3 gate).
+
+### 18.1 Modules
+| Module | Owns | Runs |
+|---|---|---|
+| **FM** family map | `roles/family_map/` | compose project `/srv/family-map` on ai-box: `recorder`, `frontend`, `proxy` (Caddy); host timer `family-map-prune.timer` |
+| Lead | `playbooks/family-map.yml`, versions (three images pinned by digest), this section | |
+
+### 18.2 Network and exposure (Phase 1: tailnet only, nothing public)
+- Own bridge `familymap` (kernel `br-familymap`), pinned `172.29.17.0/28`: gateway `.1`, recorder `.2`, frontend `.3`,
+  proxy `.4`. Preflight checks it against role docker's pools and the host's networks, as role searxng does.
+- **Only the proxy publishes, only on loopback:** `127.0.0.1:8086` (phones) and `127.0.0.1:8087` (web map). The Recorder
+  and the frontend publish nothing.
+- **Tailnet HTTPS through `tailscale serve`**, declared in `ai_control_serve_extra_handlers` (host_vars, Lead), so the
+  AI Control converge keeps them: `{port: 8446, mount: /, backend: "http://127.0.0.1:8086"}` (phones) and
+  `{port: 8448, mount: /, backend: "http://127.0.0.1:8087"}` (web map). Never funnel. In Phase 1 each phone runs the
+  Tailscale app; Phase 2 replaces that with the public endpoint (18.6).
+
+### 18.3 Containers (all: read-only root, `cap_drop: [ALL]`, `no-new-privileges`, mem and pids limits, healthcheck, `homelab.watch`)
+- **recorder** (`images.owntracks_recorder`): uid/gid `10210`, store bind `/srv/family-map/store` (10210, 0700), tmpfs
+  `/tmp`. Flags `--port 0` (no MQTT), `--http-host 0.0.0.0 --http-port 8083`, **`--norevgeo`** (no location ever leaves
+  ai-box for an address lookup). Healthcheck `GET /api/0/version`.
+- **frontend** (`images.owntracks_frontend`): nginx as uid 101 with the role's own `nginx.conf` (the image's CMD writes
+  `/etc/nginx/nginx.conf`, which a read-only root forbids): port 8080, `/api/` and `/ws/` to the Recorder, temp paths
+  and pid in `/tmp`.
+- **proxy** (`images.caddy`): uid 10210, `cap_add: [NET_BIND_SERVICE]` only (the binary's file capability makes exec
+  fail without it in the bounding set), no admin API, no auto HTTPS, no persisted state. Two sites:
+  - `:8086` phones: `POST /pub` only, everything else 404 (plus `GET /healthz`). One bcrypt login per phone. The
+    Recorder user comes **from the login**: the `u`/`d` query parameters are deleted, `X-Limit-U` is set to the login
+    name and `X-Limit-D` to `phone`, `Authorization` is not forwarded. Body capped at 256 KB.
+  - `:8087` web map: one admin bcrypt login, then the frontend. It shows every user's data, so it is admin only.
+- Config files are validated by the pinned images before install (`caddy validate`, `nginx -t`); their hashes are
+  container labels, so a change recreates the container in the same `compose up`.
+
+### 18.4 People (host_vars and the vault; identifiers never in the repo)
+- `family_map_phones: [{user, password_hash}]`: users are `^[a-z][a-z0-9]{0,31}$`, unique; hashes are bcrypt from
+  `caddy hash-password` and live in the vault. Preflight refuses anything else.
+- `family_map_friends: {user: [user, ...]}`: who each phone sees in the app. Default nobody; every phone always sees
+  itself. Loaded into the Recorder's `friends` LMDB with `ocat --load=friends` inside the container, only when the dump
+  differs; a phone that is no longer declared has its key deleted.
+- `family_map_web_user`, `family_map_web_password_hash`: the web map's admin login.
+
+### 18.5 Retention (30 days)
+`family-map-prune.timer` (daily, persistent) runs `/usr/local/libexec/family-map-prune` as uid 10210 with no network,
+`ProtectSystem=strict` and write access to `store/rec` only. It never touches the current month's `.rec` file (the
+Recorder appends to it), deletes an older month's file whose lines are all past the cutoff and rewrites the rest
+atomically. History therefore lives 30 to 31 days. `last/` (each phone's latest point) is kept.
+
+### 18.6 Later phases (design only; not built)
+- **Phase 2, public endpoint:** a cloudflared connector on ai-box (the existing tunnel runs on the media server) with
+  a new hostname routed **only** to the proxy's phone site; WAF rate limit; per-phone payload encryption keys
+  (`ocat --load=keys`); a kill switch that removes the hostname without touching other services. The web map stays
+  on the tailnet.
+- **Phase 2b, families and invite links (Noah 2026-12-12):** "we can create families with invite codes so anyone can
+  join. The codes come with links so anyone can click it and I can approve them to be added." A small join service
+  beside the proxy: Noah creates a family and gets an invite link (random code, expiry, use limit). The link opens a
+  page that asks for a name only; the request waits until **Noah approves** it (Mission Control notify / Web Push).
+  Approval creates that phone's login, encryption key and friends entries (everyone in the same family sees each
+  other), and shows a one-time OwnTracks config link (`owntracks:///config?inline=...`) so setup is one tap. The join
+  page is public, so it is rate limited, reveals nothing about existing members, and a code is useless without
+  approval.
+- **Phase 4, alerts (Noah 2026-12-12: "i want the alerts"):** a Recorder Lua hook forwards arrive and leave events
+  (`transition` messages) to Noah's existing Web Push path; places are defined once and sent to phones in the
+  config link.
+
+### 18.7 Integrator checks (on ai-box)
+- `playbooks/family-map.yml` twice; the second run `changed=0`.
+- The verify tasks pass: users, read-only roots, capabilities, only `familymap`, exactly the two loopback publishes;
+  `/healthz` 200, `POST /pub` without a login 401, `GET /pub` and `/api/0/list` on the phone port 404, the web map 401.
+- With a test login: `POST /pub?u=other&d=x` with a location lands under the **login's** user and `phone`, not
+  `other/x`; the reply lists only that phone's friends.
+- `tailscale serve status` shows :8446 and :8448 to the loopback ports; neither answers from the LAN.
+- `systemctl start family-map-prune.service` succeeds on a store with a seeded two-month-old `.rec` file and removes it.
+- An iPhone running OwnTracks in HTTP mode against `https://<ai-box tailnet name>:8446/pub` posts and shows its friend.

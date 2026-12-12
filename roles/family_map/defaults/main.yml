@@ -1,0 +1,77 @@
+---
+# Role family_map (docs/CONTRACTS.md §18, module FM): the self-hosted family location map on ai-box.
+# OwnTracks Recorder + OwnTracks Frontend + a Caddy login proxy, in their own compose project on their own
+# bridge network with a pinned subnet. Phase 1: everything is on loopback; `tailscale serve` (handlers declared
+# through ai_control_serve_extra_handlers, host_vars) gives phones and the web map HTTPS on the tailnet.
+# Nothing is public in Phase 1. Images only from versions.yml (images.owntracks_recorder, images.owntracks_frontend,
+# images.caddy).
+
+family_map_dir: /srv/family-map
+family_map_project: family-map
+family_map_network: familymap
+# Kernel bridge name (<= 15 chars).
+family_map_bridge_name: br-familymap
+
+# --- Pinned network: a /28 inside role docker's docker_address_pools_container, beside searxng's 172.29.16.0/28 ---
+family_map_subnet: 172.29.17.0/28
+family_map_gateway: 172.29.17.1
+family_map_recorder_ipv4: 172.29.17.2
+family_map_frontend_ipv4: 172.29.17.3
+family_map_proxy_ipv4: 172.29.17.4
+
+# Container ports (inside the network).
+family_map_recorder_port: 8083
+family_map_frontend_port: 8080
+family_map_phone_port: 8086
+family_map_web_port: 8087
+
+# Host publishes: loopback only. tailscale serve maps https:<family_map_serve_phone_port> and
+# https:<family_map_serve_web_port> on ai-box's tailnet name to these.
+family_map_publish_host: 127.0.0.1
+family_map_phone_publish_port: 8086
+family_map_web_publish_port: 8087
+family_map_serve_phone_port: 8446
+family_map_serve_web_port: 8448
+
+# Unprivileged ids. The recorder runs as family_map_uid and owns the store; Caddy runs as the same uid (it
+# owns nothing on the host); the frontend's nginx runs as the image's nginx user (101).
+family_map_uid: 10210
+family_map_gid: 10210
+family_map_frontend_uid: 101
+family_map_frontend_gid: 101
+
+# --- People (host_vars; identifiers never in the repo) ---
+# Phone logins. One per phone; the user name becomes the Recorder user, the device is always "phone".
+#   family_map_phones:
+#     - { user: "<name>", password_hash: "{{ vault_family_map_<name>_hash }}" }   # bcrypt, from `caddy hash-password`
+family_map_phones: []
+# Who each user may see in the app (the Recorder's friends database). Default: nobody. Each list names other
+# users from family_map_phones; the user is always added to their own list so they see themselves.
+#   family_map_friends: { alice: [bob], bob: [alice] }
+family_map_friends: {}
+# The web map's login (admin only). bcrypt hash from the vault.
+family_map_web_user: ""
+family_map_web_password_hash: ""
+
+# --- Retention (Noah 2026-12-12: 30 days) ---
+family_map_retention_days: 30
+family_map_prune_on_calendar: "*-*-* 03:40:00"
+
+# Limits. ai-box has 8 GB; these three are small.
+family_map_recorder_mem: 128m
+family_map_frontend_mem: 64m
+family_map_proxy_mem: 128m
+family_map_pids_limit: 64
+family_map_tmpfs_size: 16m
+
+family_map_compose_wait_timeout: 180
+family_map_verify_retries: 10
+family_map_verify_delay: 3
+
+# Role docker's defaults, read with include_vars for the network checks (inventory wins).
+family_map_docker_defaults_file: "{{ role_path }}/../docker/defaults/main.yml"
+
+# Owner of the role's root files (the tests run unprivileged and override these).
+family_map_owner: root
+family_map_unit_dir: /etc/systemd/system
+family_map_prune_bin: /usr/local/libexec/family-map-prune

@@ -1,0 +1,40 @@
+---
+# Every path is checked first to be absent or a real directory, so nothing is ever written through a symlink.
+- name: Layout | what exists at each path
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+  loop:
+    - "{{ family_map_dir }}"
+    - "{{ family_map_config_dir }}"
+    - "{{ family_map_store_dir }}"
+  register: family_map_layout_stat
+
+- name: Layout | each path is absent or a real directory
+  ansible.builtin.assert:
+    that: not item.stat.exists or (item.stat.isdir and not item.stat.islnk)
+    fail_msg: "{{ item.item }} exists and is not a real directory; refusing to write through it."
+    quiet: true
+  loop: "{{ family_map_layout_stat.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Layout | project and config dirs (root 0755)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ family_map_owner }}"
+    group: "{{ family_map_owner }}"
+    mode: "0755"
+  loop:
+    - "{{ family_map_dir }}"
+    - "{{ family_map_config_dir }}"
+
+# The store holds everyone's location history: only the recorder's uid can read it.
+- name: Layout | the Recorder store (family map uid, 0700)
+  ansible.builtin.file:
+    path: "{{ family_map_store_dir }}"
+    state: directory
+    owner: "{{ family_map_uid }}"
+    group: "{{ family_map_gid }}"
+    mode: "0700"

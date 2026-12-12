@@ -1,0 +1,27 @@
+---
+# The Recorder's friends database (who each phone sees in the app). `ocat` runs inside the recorder container as its
+# own uid, against the same LMDB store. Loaded only when the dump differs; keys for phones that are no longer declared
+# are deleted (ocat's DELETE value), so removing someone from family_map_phones also removes what they could see.
+- name: Friends | the current database
+  ansible.builtin.command:
+    argv: [docker, exec, "{{ family_map_recorder_container }}", ocat, --dump=friends]
+  register: family_map_friends_dump
+  changed_when: false
+  check_mode: false
+
+- name: Friends | what differs
+  vars:
+    family_map_current: "{{ family_map_friends_dump.stdout_lines | map('trim') | select | list }}"
+    family_map_current_keys: "{{ family_map_current | map('split', ' ') | map('first') | list }}"
+    family_map_wanted_keys: "{{ family_map_friends_lines | map('split', ' ') | map('first') | list }}"
+  ansible.builtin.set_fact:
+    family_map_friends_load: >-
+      {{ (family_map_friends_lines | difference(family_map_current))
+         + (family_map_current_keys | difference(family_map_wanted_keys) | map('regex_replace', '$', ' DELETE') | list) }}
+
+- name: Friends | load the changes
+  ansible.builtin.command:
+    argv: [docker, exec, -i, "{{ family_map_recorder_container }}", ocat, --load=friends]
+    stdin: "{{ family_map_friends_load | join('\n') }}"
+  when: family_map_friends_load | length > 0
+  changed_when: true

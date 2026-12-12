@@ -1,0 +1,73 @@
+---
+# Role family_map (docs/CONTRACTS.md §18). Order: checks -> layout (symlink-guarded) -> config files -> compose.yaml
+# (validated by docker compose) -> up --wait -> the friends database -> the retention timer -> read-only checks.
+# A re-run is changed=0: files change only with their inputs, compose acts only on a real difference, and the
+# friends database is loaded only when its dump differs from the declared lines.
+
+- name: Preflight checks
+  ansible.builtin.import_tasks: preflight.yml
+
+- name: Layout
+  ansible.builtin.import_tasks: layout.yml
+
+# The phone and admin bcrypt hashes are in it (from the vault): no_log. Root 0640 with the family map group, so
+# only Caddy (that uid) reads it. Each validate runs the pinned image as root inside a throwaway container with no
+# network, no capabilities beyond what the binary needs and a read-only root, only so it can read Ansible's 0600 temp file.
+- name: Config | Caddyfile (validated by the pinned Caddy image)
+  ansible.builtin.template:
+    src: Caddyfile.j2
+    dest: "{{ family_map_caddyfile }}"
+    owner: "{{ family_map_owner }}"
+    group: "{{ family_map_gid }}"
+    mode: "0640"
+    follow: false
+    validate: >-
+      docker run --rm --network none --user 0:0 --read-only --cap-drop ALL
+      --cap-add NET_BIND_SERVICE --security-opt no-new-privileges:true --tmpfs /tmp
+      --env XDG_DATA_HOME=/tmp/d --env XDG_CONFIG_HOME=/tmp/c
+      --mount type=bind,source=%s,target=/etc/caddy/Caddyfile,readonly
+      {{ images.caddy }} caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+  no_log: true
+
+- name: Config | nginx.conf for the frontend (validated by the pinned frontend image)
+  ansible.builtin.template:
+    src: nginx.conf.j2
+    dest: "{{ family_map_nginx_conf }}"
+    owner: "{{ family_map_owner }}"
+    group: "{{ family_map_owner }}"
+    mode: "0644"
+    follow: false
+    validate: >-
+      docker run --rm --network none --user 0:0 --read-only
+      --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp
+      --mount type=bind,source=%s,target=/etc/family-map/nginx.conf,readonly
+      {{ images.owntracks_frontend }} nginx -t -c /etc/family-map/nginx.conf
+
+- name: Compose | compose.yaml
+  ansible.builtin.template:
+    src: compose.yaml.j2
+    dest: "{{ family_map_compose_file }}"
+    owner: "{{ family_map_owner }}"
+    group: "{{ family_map_owner }}"
+    mode: "0644"
+    follow: false
+    validate: docker compose --project-directory {{ family_map_dir }} -f %s config --quiet
+
+- name: Compose | the family map is up and healthy
+  community.docker.docker_compose_v2:
+    project_src: "{{ family_map_dir }}"
+    state: present
+    pull: missing
+    remove_orphans: true
+    wait: true
+    wait_timeout: "{{ family_map_compose_wait_timeout }}"
+
+- name: Friends database
+  ansible.builtin.import_tasks: friends.yml
+
+- name: Retention timer
+  ansible.builtin.import_tasks: prune.yml
+
+- name: Read-only checks after start
+  ansible.builtin.include_tasks: verify.yml
+  when: not ansible_check_mode

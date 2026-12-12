@@ -1,0 +1,101 @@
+"""Unit tests for files/family_map_prune.py (docs/CONTRACTS.md §18.5). Run: python3 -m unittest (from this dir)."""
+import importlib.util
+import os
+import pathlib
+import tempfile
+import unittest
+
+HERE = pathlib.Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("prune", HERE.parent / "files" / "family_map_prune.py")
+prune = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(prune)
+
+NOW = "2026-12-12T03:40:00Z"   # cutoff 2026-11-12T03:40:00Z
+
+
+def line(ts):
+    return '%s\t*                 \t{"_type":"location","lat":1,"lon":2}\n' % ts
+
+
+class PruneTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = pathlib.Path(self.tmp.name)
+        self.dev = self.store / "rec" / "alice" / "phone"
+        self.dev.mkdir(parents=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, name, *stamps, mode=0o600):
+        p = self.dev / name
+        p.write_text("".join(line(s) for s in stamps))
+        os.chmod(p, mode)
+        return p
+
+    def run_prune(self):
+        return prune.main(["--store", str(self.store), "--days", "30", "--now", NOW])
+
+    def test_old_month_deleted(self):
+        p = self.write("2026-10.rec", "2026-10-01T00:00:00Z", "2026-10-31T23:59:59Z")
+        self.assertEqual(self.run_prune(), 0)
+        self.assertFalse(p.exists())
+
+    def test_boundary_month_rewritten_keeps_mode(self):
+        p = self.write("2026-11.rec", "2026-11-01T00:00:00Z", "2026-11-12T03:39:59Z",
+                       "2026-11-12T03:40:00Z", "2026-11-30T12:00:00Z", mode=0o640)
+        self.assertEqual(self.run_prune(), 0)
+        self.assertEqual(p.read_text(), line("2026-11-12T03:40:00Z") + line("2026-11-30T12:00:00Z"))
+        self.assertEqual(p.stat().st_mode & 0o777, 0o640)
+        self.assertEqual([x.name for x in self.dev.iterdir()], ["2026-11.rec"])  # no temp file left
+
+    def test_current_month_untouched(self):
+        p = self.write("2026-12.rec", "2026-12-01T00:00:00Z")
+        before = p.read_bytes()
+        self.run_prune()
+        self.assertEqual(p.read_bytes(), before)
+
+    def test_current_month_never_pruned_even_if_old_lines(self):
+        # Clock skew or late uploads: the file the Recorder appends to is never rewritten.
+        p = self.write("2026-12.rec", "2025-01-01T00:00:00Z")
+        self.run_prune()
+        self.assertTrue(p.exists())
+
+    def test_untimestamped_lines_kept(self):
+        p = self.dev / "2026-10.rec"
+        p.write_text("garbage\n" + line("2026-10-01T00:00:00Z"))
+        self.run_prune()
+        self.assertEqual(p.read_text(), "garbage\n")
+
+    def test_symlink_and_other_files_skipped(self):
+        target = self.store / "outside.rec"
+        target.write_text(line("2020-01-01T00:00:00Z"))
+        (self.dev / "2020-01.rec").symlink_to(target)
+        other = self.dev / "notes.txt"
+        other.write_text(line("2020-01-01T00:00:00Z"))
+        self.assertEqual(self.run_prune(), 0)
+        self.assertTrue(target.exists())
+        self.assertEqual(target.read_text(), line("2020-01-01T00:00:00Z"))
+        self.assertTrue(other.exists())
+
+    def test_symlinked_dir_not_followed(self):
+        outside = self.store / "elsewhere"
+        outside.mkdir()
+        victim = outside / "2020-01.rec"
+        victim.write_text(line("2020-01-01T00:00:00Z"))
+        (self.store / "rec" / "bob").symlink_to(outside)
+        self.run_prune()
+        self.assertTrue(victim.exists())
+
+    def test_missing_rec_dir_is_fine(self):
+        empty = tempfile.TemporaryDirectory()
+        self.addCleanup(empty.cleanup)
+        self.assertEqual(prune.main(["--store", empty.name, "--days", "30", "--now", NOW]), 0)
+
+    def test_days_must_be_positive(self):
+        with self.assertRaises(SystemExit):
+            prune.main(["--store", str(self.store), "--days", "0"])
+
+
+if __name__ == "__main__":
+    unittest.main()

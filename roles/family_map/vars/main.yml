@@ -1,0 +1,24 @@
+---
+# Derived values (not meant to be overridden).
+family_map_store_dir: "{{ family_map_dir }}/store"
+family_map_config_dir: "{{ family_map_dir }}/config"
+family_map_compose_file: "{{ family_map_dir }}/compose.yaml"
+family_map_caddyfile: "{{ family_map_config_dir }}/Caddyfile"
+family_map_nginx_conf: "{{ family_map_config_dir }}/nginx.conf"
+family_map_recorder_container: family-map-recorder
+family_map_frontend_container: family-map-frontend
+family_map_proxy_container: family-map-proxy
+family_map_device: phone
+family_map_users: "{{ family_map_phones | map(attribute='user') | list }}"
+# The friends database as `ocat --load=friends` reads it (filter_plugins/family_map.py): one line per phone,
+# "<user>-phone [\"<user>/phone\", ...]", sorted. Every user sees themselves plus their declared friends.
+family_map_friends_lines: "{{ family_map_phones | family_map_friends_lines(family_map_friends, family_map_device) }}"
+family_map_caddy_hash: "{{ lookup('template', 'Caddyfile.j2') | hash('sha256') }}"
+family_map_nginx_hash: "{{ lookup('template', 'nginx.conf.j2') | hash('sha256') }}"
+family_map_docker_container_range: >-
+  {{ docker_address_pools_container | default(family_map_docker_role_defaults.docker_address_pools_container | default('')) }}
+family_map_docker_pools: >-
+  {{ docker_address_pools | default(family_map_docker_role_defaults.docker_address_pools | default([])) }}
+family_map_docker_avoid: >-
+  {{ [docker_dns_bip | default('172.17.0.1/16')]
+     + (docker_address_pools_avoid | default(family_map_docker_role_defaults.docker_address_pools_avoid | default([]))) }}

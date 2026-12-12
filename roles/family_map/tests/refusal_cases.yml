@@ -1,0 +1,33 @@
+---
+# Bad inputs: each one alone (over test_vars.yml, as extra vars) must make preflight fail. `networks` replaces the
+# host's Docker networks for that case. Run by run.sh through expect_refusal.yml.
+- name: plain password
+  vars: { family_map_phones: [{ user: alice, password_hash: hunter2 }] }
+- name: hash with a trailing newline
+  vars: { family_map_web_password_hash: "$2a$14$ABCDEFGHIJKLMNOPQRSTUuabcdefghijklmnopqrstuvwxyz01234\n" }
+- name: bad user name
+  vars: { family_map_phones: [{ user: Alice, password_hash: "$2a$14$ABCDEFGHIJKLMNOPQRSTUuabcdefghijklmnopqrstuvwxyz01234" }] }
+- name: user name with a trailing newline
+  vars: { family_map_phones: [{ user: "alice\n", password_hash: "$2a$14$ABCDEFGHIJKLMNOPQRSTUuabcdefghijklmnopqrstuvwxyz01234" }] }
+- name: duplicate user
+  vars:
+    family_map_phones:
+      - { user: alice, password_hash: "$2a$14$ABCDEFGHIJKLMNOPQRSTUuabcdefghijklmnopqrstuvwxyz01234" }
+      - { user: alice, password_hash: "$2a$14$ABCDEFGHIJKLMNOPQRSTUuabcdefghijklmnopqrstuvwxyz01234" }
+- name: no phones
+  vars: { family_map_phones: [] }
+- name: public publish
+  vars: { family_map_publish_host: 0.0.0.0 }
+- name: unpinned image
+  vars: { images: { owntracks_recorder: "owntracks/recorder:latest", owntracks_frontend: x, caddy: y } }
+- name: friend not a phone
+  vars: { family_map_friends: { alice: [mallory] } }
+- name: subnet in a docker pool
+  vars:
+    family_map_subnet: 172.20.9.0/28
+    family_map_gateway: 172.20.9.1
+    family_map_recorder_ipv4: 172.20.9.2
+    family_map_frontend_ipv4: 172.20.9.3
+    family_map_proxy_ipv4: 172.20.9.4
+- name: overlapping host network
+  networks: "other 172.29.17.0/24"

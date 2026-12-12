@@ -1,0 +1,29 @@
+---
+# One bad input (passed as extra vars by run.sh) must make preflight fail; anything else fails this play.
+- name: Family map preflight refusal
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - ../../../inventory/group_vars/all/versions.yml
+    - ../defaults/main.yml
+    - ../vars/main.yml
+    - test_vars.yml
+  tasks:
+    - name: Refusal
+      block:
+        - name: Refusal | preflight
+          ansible.builtin.include_tasks: ../tasks/preflight.yml
+
+        - name: Refusal | was not refused
+          ansible.builtin.set_fact:
+            family_map_accepted: true
+      rescue:
+        - name: Refusal | preflight refused it
+          ansible.builtin.debug:
+            msg: REFUSED-AS-EXPECTED
+      always:
+        - name: Refusal | it must not have been accepted
+          ansible.builtin.assert:
+            that: family_map_accepted is not defined
+            fail_msg: preflight accepted a bad input
+            quiet: true

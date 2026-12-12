@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Family map: daily history prune
+
+[Timer]
+OnCalendar={{ family_map_prune_on_calendar }}
+Persistent=true
+RandomizedDelaySec=10m
+
+[Install]
+WantedBy=timers.target

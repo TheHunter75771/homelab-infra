@@ -22,6 +22,10 @@ images:
   # §12.18b; index digest verified from ai-box 2026-10-27
   tika: "docker.io/apache/tika:3.2.3.0-full@sha256:21d8052de04e491ccf66e8680ade4da6f3d453a56d59f740b4167e54167219b7"
   node_base: "node:22-alpine@sha256:fe4f6d74e20370acb04ad889077d14d0f64a9c8ea6a42bc60cddf1e844699914"
+  # §18 family map (ai-box). Index digests read 2026-12-12 from Docker Hub's tag API; tags at least three weeks old.
+  owntracks_recorder: "owntracks/recorder:1.0.7-50@sha256:8d48df647eb280bb94668658b7fc7ad3b47b9a7307e252aaf63d4c3681c6deaf"
+  owntracks_frontend: "owntracks/frontend:2.15.3@sha256:efa313bdec583939f6edc70eb148670a8bba1a5aed0508a326f5b2f2751d0861"
+  caddy: "caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"
 local_images:
   wol_relay: "homelab/wol-relay:2026.07"
   gpu_broker: "homelab/gpu-broker:0.1.1"

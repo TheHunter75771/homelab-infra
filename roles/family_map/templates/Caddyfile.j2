@@ -1,0 +1,65 @@
+# {{ ansible_managed }}
+# Family map login proxy (docs/CONTRACTS.md §18). No admin API, no automatic HTTPS (tailscale serve terminates TLS
+# in Phase 1), no state kept between starts.
+{
+	admin off
+	auto_https off
+	persist_config off
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+
+# Phones: POST /pub only, one login per phone. The Recorder user comes from the login, never from the request:
+# the client's u/d query parameters are deleted and X-Limit-U/X-Limit-D are overwritten.
+:{{ family_map_phone_port }} {
+	handle /healthz {
+		respond "ok" 200
+	}
+	@pub {
+		method POST
+		path /pub
+	}
+	handle @pub {
+		basic_auth {
+{% for p in family_map_phones | sort(attribute='user') %}
+			{{ p.user }} {{ p.password_hash }}
+{% endfor %}
+		}
+		request_body {
+			max_size 256KB
+		}
+		# Path matching is case-insensitive: always hand the Recorder exactly /pub.
+		rewrite * /pub
+		uri query {
+			-u
+			-d
+		}
+		request_header X-Limit-U {http.auth.user.id}
+		request_header X-Limit-D {{ family_map_device }}
+		request_header -Authorization
+		reverse_proxy {{ family_map_recorder_ipv4 }}:{{ family_map_recorder_port }}
+	}
+	handle {
+		respond 404
+	}
+	log {
+		output stdout
+		# Caddy already redacts Authorization; the query filter drops any user/device names a client sent.
+		format filter {
+			request>uri query {
+				delete u
+				delete d
+			}
+		}
+	}
+}
+
+# Web map: the admin login only, then the OwnTracks Frontend (which proxies /api and /ws to the Recorder).
+:{{ family_map_web_port }} {
+	basic_auth {
+		{{ family_map_web_user }} {{ family_map_web_password_hash }}
+	}
+	request_header -Authorization
+	reverse_proxy {{ family_map_frontend_ipv4 }}:{{ family_map_frontend_port }}
+}

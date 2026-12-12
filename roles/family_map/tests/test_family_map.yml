@@ -1,0 +1,75 @@
+---
+# Offline test for role family_map (no root, no Docker): preflight passes on good inputs and refuses bad ones,
+# and the templates render with what the contract (§18) requires. Run through tests/run.sh.
+- name: Family map offline test
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - ../../../inventory/group_vars/all/versions.yml
+    - ../defaults/main.yml
+    - ../vars/main.yml
+    # Last, so the test's people override the role's empty defaults (vars_files beat play vars).
+    - test_vars.yml
+  tasks:
+    - name: Good inputs pass preflight
+      ansible.builtin.include_tasks: ../tasks/preflight.yml
+
+    - name: Render the templates
+      ansible.builtin.set_fact:
+        caddyfile: "{{ lookup('template', '../templates/Caddyfile.j2') }}"
+        compose: "{{ lookup('template', '../templates/compose.yaml.j2') | from_yaml }}"
+        nginx: "{{ lookup('template', '../templates/nginx.conf.j2') }}"
+        unit: "{{ lookup('template', '../templates/family-map-prune.service.j2') }}"
+
+    - name: Write the Caddyfile for run.sh's caddy validate (when a caddy binary is available)
+      ansible.builtin.copy:
+        content: "{{ caddyfile }}"
+        dest: "{{ test_tmp }}/Caddyfile"
+        mode: "0600"
+
+    - name: The compose file holds the contract
+      vars:
+        s: "{{ compose.services }}"
+      ansible.builtin.assert:
+        that:
+          - s.keys() | sort == ['frontend', 'proxy', 'recorder']
+          - s.recorder.ports is not defined and s.frontend.ports is not defined
+          - s.proxy.ports | sort == ['127.0.0.1:8086:8086', '127.0.0.1:8087:8087']
+          - s.values() | rejectattr('read_only', 'sameas', true) | list == []
+          - s.values() | map(attribute='cap_drop') | unique | list == [['ALL']]
+          - s.recorder.cap_add is not defined and s.frontend.cap_add is not defined
+          - s.proxy.cap_add == ['NET_BIND_SERVICE']
+          - s.values() | map(attribute='security_opt') | unique | list == [['no-new-privileges:true']]
+          - s.recorder.user == '10210:10210' and s.proxy.user == '10210:10210' and s.frontend.user == '101:101'
+          - "'--norevgeo' in s.recorder.command and s.recorder.command[:2] == ['--port', '0']"
+          - s.values() | map(attribute='image') | list | reject('search', '@sha256:[0-9a-f]{64}$') | list == []
+          - compose.networks.familymap.ipam.config[0].subnet == '172.29.17.0/28'
+        quiet: true
+
+    - name: The Caddyfile pins the user to the login and exposes only POST /pub
+      ansible.builtin.assert:
+        that:
+          - caddyfile is search('admin off')
+          - caddyfile is search('auto_https off')
+          - caddyfile is search('method POST\n\s+path /pub\n')
+          - caddyfile is search('request_header X-Limit-U \{http\.auth\.user\.id\}')
+          - caddyfile is search('request_header X-Limit-D phone')
+          - caddyfile is search('-u\n\s+-d\n')
+          - caddyfile is search('request_header -Authorization')
+          - caddyfile is search('\n\t\t\talice ' ~ test_hash | regex_escape ~ '\n\t\t\tbob ')
+          - caddyfile is search('handle \{\n\s+respond 404')
+          - caddyfile is not search('hunter2')
+        quiet: true
+
+    - name: The nginx config and the prune unit
+      ansible.builtin.assert:
+        that:
+          - nginx is search('pid /tmp/nginx.pid;')
+          - nginx is search('listen 8080;')
+          - nginx is search('server 172.29.17.2:8083;')
+          - nginx is not search('\buser\s')
+          - unit is search('User=10210')
+          - unit is search('--days 30')
+          - unit is search('PrivateNetwork=yes')
+          - unit is search('ReadWritePaths=/srv/family-map/store/rec\n')
+        quiet: true

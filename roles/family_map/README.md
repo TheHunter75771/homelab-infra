@@ -1,0 +1,68 @@
+# family_map
+
+The family location map on ai-box (docs/CONTRACTS.md §18, module FM): OwnTracks Recorder, OwnTracks Frontend and a
+Caddy login proxy. It replaces Life360. Hosts: `ai_servers`, after role `docker` (`playbooks/family-map.yml`).
+Phase 1 is tailnet only: nothing here is reachable from the internet.
+
+| | |
+|---|---|
+| Images | `images.owntracks_recorder`, `images.owntracks_frontend`, `images.caddy` (versions.yml, tag + digest) |
+| Project | `/srv/family-map` (`compose.yaml`, `config/Caddyfile`, `config/nginx.conf`, `store/`), compose project `family-map` |
+| Network | own bridge `familymap` (`br-familymap`), `172.29.17.0/28`: gateway `.1`, recorder `.2`, frontend `.3`, proxy `.4` |
+| Published | proxy only: `127.0.0.1:8086` (phones), `127.0.0.1:8087` (web map). Nothing on the LAN, the tailnet or 0.0.0.0 |
+| Tailnet | `tailscale serve` https `:8446` → 8086 and `:8448` → 8087, declared in `ai_control_serve_extra_handlers` |
+| History | 30 days (`family-map-prune.timer`, daily) |
+
+## What a run does
+1. **Preflight:** the three images are pinned by digest; the publish is loopback; phone and web logins are valid
+   Recorder names with bcrypt hashes (never a plain password); friends name declared phones only; the pinned subnet
+   fits role docker's address plan and overlaps no existing Docker network.
+2. **Layout:** `/srv/family-map` and `config/` root 0755; `store/` owned by uid 10210, mode 0700. Each path is checked
+   first to be absent or a real directory.
+3. **Config:** the Caddyfile (root:10210 0640, `no_log`, it holds the hashes) and the frontend's `nginx.conf`, each
+   validated by its pinned image before install. Their hashes are container labels, so a change recreates the container.
+4. **Compose:** `compose.yaml` validated by `docker compose config`, then `up --wait` (healthchecks must pass).
+5. **Friends:** `ocat --dump=friends` inside the recorder; only the differences are loaded, and phones that are no
+   longer declared are deleted.
+6. **Retention:** `/usr/local/libexec/family-map-prune` plus `family-map-prune.service` and `.timer`.
+7. **Checks:** field-limited `docker inspect` of every container (user, read-only root, capabilities, network), the
+   exact loopback publishes, and the proxy's answers (healthz 200, `POST /pub` without a login 401, everything else on
+   the phone port 404, the web map 401).
+
+A second run is `changed=0`.
+
+## Security
+- **Only the proxy publishes.** The Recorder's own pages and API, and the frontend, are reachable only on the
+  `familymap` network. The web map (all users' data) sits behind the admin login.
+- **The phone site accepts `POST /pub` only.** The Recorder user is taken from the login: the client's `u`/`d`
+  query parameters are deleted, `X-Limit-U` and `X-Limit-D` are overwritten, `Authorization` is not forwarded, the
+  path is rewritten to exactly `/pub`, and bodies over 256 KB get 413. `tests/proxy_check.sh` proves each of these
+  against a real Caddy.
+- **No reverse geocoding** (`--norevgeo`): no location leaves ai-box for an address lookup. The web map's tiles do
+  come from OpenStreetMap in the viewer's browser.
+- **Containers:** read-only roots, `cap_drop: [ALL]`, `no-new-privileges`, unprivileged users, mem and pids limits.
+  Caddy keeps `NET_BIND_SERVICE` only because its binary carries that file capability.
+- **The prune job** runs as uid 10210 with no network and write access to `store/rec` only.
+
+## Host vars (git-ignored) and the vault
+```yaml
+# inventory/host_vars/ai-box/main.yml
+family_map_phones:
+  - { user: <name>, password_hash: "{{ vault_family_map_<name>_hash }}" }
+family_map_friends: { <name>: [<other name>] }
+family_map_web_user: <admin name>
+family_map_web_password_hash: "{{ vault_family_map_web_hash }}"
+ai_control_serve_extra_handlers:
+  # keep the existing entries (Mission Control's :8443) and add:
+  - { port: 8446, mount: /, backend: "http://127.0.0.1:8086" }
+  - { port: 8448, mount: /, backend: "http://127.0.0.1:8087" }
+```
+Make each hash with `docker run --rm caddy:2.11.9-alpine caddy hash-password` (it prompts) and put it in the vault.
+
+## Phone setup (Phase 1)
+OwnTracks → Settings → Connection: mode **HTTP**, URL `https://<ai-box tailnet name>:8446/pub`, the phone's user name
+and password. The phone needs the Tailscale app connected in Phase 1.
+
+## Tests
+`roles/family_map/tests/run.sh` (offline, no root, no Docker): unit tests for the prune script and the plugins, the
+preflight on good inputs and 11 refusal cases, template checks, and with `caddy` on PATH the proxy check.

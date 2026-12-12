@@ -1,0 +1,95 @@
+---
+# Read-only checks (not in check mode). Field-limited inspects only.
+- name: Verify | each container's hardening and network (field-limited, never Config.Env)
+  ansible.builtin.command:
+    argv:
+      - docker
+      - inspect
+      - --format
+      - >-
+        {% raw %}{"user":{{json .Config.User}},"ro":{{json .HostConfig.ReadonlyRootfs}},"drop":{{json .HostConfig.CapDrop}},
+        "add":{{json .HostConfig.CapAdd}},"priv":{{json .HostConfig.Privileged}},
+        "nets":[{{range $k, $v := .NetworkSettings.Networks}}{{json $k}},{{json $v.IPAddress}},{{end}}""]}{% endraw %}
+      - "{{ item.name }}"
+  register: family_map_inspect
+  changed_when: false
+  loop:
+    - name: "{{ family_map_recorder_container }}"
+      user: "{{ family_map_uid }}:{{ family_map_gid }}"
+      ip: "{{ family_map_recorder_ipv4 }}"
+      caps: []
+    - name: "{{ family_map_frontend_container }}"
+      user: "{{ family_map_frontend_uid }}:{{ family_map_frontend_gid }}"
+      ip: "{{ family_map_frontend_ipv4 }}"
+      caps: []
+    - name: "{{ family_map_proxy_container }}"
+      user: "{{ family_map_uid }}:{{ family_map_gid }}"
+      ip: "{{ family_map_proxy_ipv4 }}"
+      caps: [NET_BIND_SERVICE]
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Verify | unprivileged, read-only, only the expected capability, only the family map network
+  vars:
+    f: "{{ item.stdout | from_json }}"
+  ansible.builtin.assert:
+    that:
+      - f.user == item.item.user
+      - f.ro is sameas true
+      - f.priv is sameas false
+      - (f.drop | default([], true) | map('regex_replace', '^CAP_', '') | list) == ['ALL']
+      - (f.add | default([], true) | map('regex_replace', '^CAP_', '') | list | sort) == item.item.caps
+      - f.nets == [family_map_network, item.item.ip, '']
+    fail_msg: >-
+      {{ item.item.name }}: expected user {{ item.item.user }}, read-only, CapDrop [ALL], CapAdd {{ item.item.caps }},
+      only {{ family_map_network }}={{ item.item.ip }}; got: {{ item.stdout }}
+    quiet: true
+  loop: "{{ family_map_inspect.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+
+- name: Verify | only the proxy publishes, and only on loopback
+  ansible.builtin.command:
+    argv: [docker, port, "{{ item }}"]
+  register: family_map_ports
+  changed_when: false
+  failed_when: false
+  loop:
+    - "{{ family_map_recorder_container }}"
+    - "{{ family_map_frontend_container }}"
+    - "{{ family_map_proxy_container }}"
+
+- name: Verify | the publishes are exactly the two loopback ports
+  ansible.builtin.assert:
+    that:
+      - family_map_ports.results[0].stdout == ''
+      - family_map_ports.results[1].stdout == ''
+      - family_map_ports.results[2].stdout_lines | sort ==
+        [family_map_phone_port ~ '/tcp -> ' ~ family_map_publish_host ~ ':' ~ family_map_phone_publish_port,
+         family_map_web_port ~ '/tcp -> ' ~ family_map_publish_host ~ ':' ~ family_map_web_publish_port] | sort
+    fail_msg: "Unexpected publishes: {{ family_map_ports.results | map(attribute='stdout') | list }}"
+    quiet: true
+
+# The phone port answers 401 without a login, 404 for anything but POST /pub, and the web map asks for a login.
+- name: Verify | the proxy refuses what it must
+  ansible.builtin.uri:
+    url: "{{ item.url }}"
+    method: "{{ item.method }}"
+    status_code: "{{ item.status }}"
+    body_format: raw
+    body: "{{ item.body | default(omit) }}"
+  loop:
+    - { url: "http://127.0.0.1:{{ family_map_phone_publish_port }}/healthz", method: GET, status: 200 }
+    - { url: "http://127.0.0.1:{{ family_map_phone_publish_port }}/pub", method: POST, status: 401, body: "{}" }
+    - { url: "http://127.0.0.1:{{ family_map_phone_publish_port }}/pub", method: GET, status: 404 }
+    - { url: "http://127.0.0.1:{{ family_map_phone_publish_port }}/api/0/list", method: GET, status: 404 }
+    - { url: "http://127.0.0.1:{{ family_map_web_publish_port }}/", method: GET, status: 401 }
+  retries: "{{ family_map_verify_retries }}"
+  delay: "{{ family_map_verify_delay }}"
+  register: family_map_http
+  until: family_map_http is succeeded
+
+- name: Verify | the retention timer is active
+  ansible.builtin.command:
+    argv: [systemctl, is-active, family-map-prune.timer]
+  changed_when: false
