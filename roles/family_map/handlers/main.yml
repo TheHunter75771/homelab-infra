@@ -7,4 +7,4 @@
   ansible.builtin.systemd_service:
     name: family-map-alerts.service
     state: restarted
-  when: family_map_alerts_enabled | bool
+  when: family_map_alerts_enabled | bool and not ansible_check_mode

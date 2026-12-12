@@ -3398,8 +3398,11 @@ phone's latest point) is kept.
 - `family-map-alerts.service` (host, uid 10210, `files/family_map_alerts.py`, stdlib only) polls the `.rec` files of
   the **opted-in** users (`family_map_alert_users`, each person asked first) every 15 s and sends each new transition
   to Mission Control's `POST /api/notify` on `127.0.0.1:8097` with its own sender token (`family-map`, 12.31), which
-  pushes "Alice arrived at Home" / "Alice left Home" to Noah's subscribed devices. Tag `family-<user>`: a newer alert
-  about the same person replaces the older one. Mission Control's dedupe, rate limit and quiet hours apply.
+  pushes "Alice arrived at Home" / "Alice left Home" with the body "at HH:MM" (the event's own time, which also
+  keeps Mission Control's 30-minute dedupe from swallowing a real second arrival) to Noah's subscribed devices. Tag
+  `family-<user>`: a newer alert about the same person replaces the older one. Mission Control's rate limit and
+  quiet hours apply; a 4xx (429 included) is not retried. Mission Control's journal logs the tag, so Recorder user
+  names appear there, never places.
 - Only fresh events alert: the event's own time within 15 minutes of now and at most 5 minutes ahead. It starts at
   the end of every existing file (no replay on restart), reads files that appear later from their start, re-anchors a
   file the prune replaced, and alerts each (user, time, event, place) once.
@@ -3408,8 +3411,9 @@ phone's latest point) is kept.
 - Sandbox: read-only everywhere (`ProtectSystem=strict`, no write path), `IPAddressAllow=localhost` only, no
   capabilities, `@system-service` syscalls, 64 MB. Its token is `/etc/family-map/alerts-token` root:10210 0640, from
   the vault, `no_log`. Config `alerts.json` is exactly `{url, token_file, users, names}` and the daemon refuses
-  anything else (a loopback http URL only). `family_map_alerts_enabled: false` (default) stops the service and
-  removes the unit, script, config and token.
+  anything else (a loopback http URL only). Preflight holds alert names to the daemon's own cleaning rule (test
+  plugin `family_map_alert_name`). `family_map_alerts_enabled: false` (default) stops the service and removes the
+  unit, script, config, token and `/etc/family-map/`. In check mode the start and restart are skipped.
 - Limits: alerts go to Noah only (Mission Control's devices), not between family members; a place exists only on the
   phone that defined it until the Phase 2b config link carries shared places.
 
@@ -3427,5 +3431,5 @@ phone's latest point) is kept.
 - `systemctl start family-map-prune.service` succeeds on a store with a seeded two-month-old `.rec` file and removes it.
 - Alerts (when enabled): `systemctl is-active family-map-alerts`; a test phone with a place set and crossing it (or
   a hand-posted transition with a fresh `tst` through the proxy) gives one push on Noah's phone and one
-  `notify: family-map ... accepted` line in Mission Control's journal; the alerts journal holds no place name.
+  `notify: family-map family-<user>: sent` line in Mission Control's journal (`held for after quiet hours` inside them); the alerts journal holds no place name.
 - An iPhone running OwnTracks in HTTP mode against `https://<ai-box tailnet name>:8451/pub` posts and shows its friend.

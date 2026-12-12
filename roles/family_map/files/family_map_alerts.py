@@ -18,6 +18,7 @@ Config: one JSON file, exactly {"url", "token_file", "users", "names"}; see the 
 import argparse
 import collections
 import json
+import math
 import os
 import re
 import signal
@@ -60,7 +61,7 @@ def load_config(path):
     names = cfg["names"]
     if not isinstance(names, dict) or not all(k in users and isinstance(v, str) and 1 <= len(v) <= 24
                                               and clean_text(v, 24) == v for k, v in names.items()):
-        raise ConfigError("names must map listed users to 1-24 printable characters")
+        raise ConfigError("names must map listed users to 1-24 printable characters, no spaces at the ends")
     with open(cfg["token_file"], encoding="utf-8") as fh:
         token = fh.read().strip()
     if not 32 <= len(token) <= 256 or not all("\x21" <= c <= "\x7e" for c in token):
@@ -90,7 +91,7 @@ def parse_transition(line):
     event, place, tst = msg.get("event"), msg.get("desc"), msg.get("tst")
     if event not in ("enter", "leave") or not isinstance(place, str):
         return None
-    if isinstance(tst, bool) or not isinstance(tst, (int, float)) or tst != tst:
+    if isinstance(tst, bool) or not isinstance(tst, (int, float)) or not math.isfinite(tst):
         return None
     place = clean_text(place, MAX_PLACE)
     if not place:
@@ -98,12 +99,15 @@ def parse_transition(line):
     return int(tst), event, place
 
 
-def message(user, names, event, place):
+def message(user, names, event, place, tst):
     who = names.get(user) or user.capitalize()
     verb = "arrived at" if event == "enter" else "left"
     title = clean_text("%s %s %s" % (who, verb, place), MAX_TITLE)
+    # The body carries the event's own time (host time zone). It also keeps Mission Control's dedupe (same sender,
+    # tag, title and body within 30 minutes) from swallowing a real second arrival at the same place.
+    body = time.strftime("at %H:%M", time.localtime(tst))
     # One tag per person: a newer alert about the same person replaces the older one on the phone.
-    return {"title": title, "tag": "family-" + user, "url": "/"}
+    return {"title": title, "body": body, "tag": "family-" + user, "url": "/"}
 
 
 class Watcher:
@@ -203,7 +207,7 @@ class Watcher:
         self.seen[key] = True
         while len(self.seen) > DEDUPE:
             self.seen.popitem(last=False)
-        return [(user, event, place)]
+        return [(user, event, place, tst)]
 
 
 def send(url, token, msg, sleep=time.sleep):
@@ -220,7 +224,8 @@ def send(url, token, msg, sleep=time.sleep):
                     return "sent"
         except urllib.error.HTTPError as exc:
             exc.close()
-            if 400 <= exc.code < 500 and exc.code != 429:
+            # 4xx, 429 included: Mission Control's limit is per hour, so a retry seconds later can't succeed.
+            if 400 <= exc.code < 500:
                 log("notify refused: HTTP %d" % exc.code)
                 return "refused"
             log("notify failed: HTTP %d" % exc.code)
@@ -261,8 +266,8 @@ def main(argv=None):
     sent = collections.Counter()
     last_report = time.monotonic()
     while not stop:
-        for user, event, place in w.poll():
-            sent[send(url, token, message(user, names, event, place))] += 1
+        for user, event, place, tst in w.poll():
+            sent[send(url, token, message(user, names, event, place, tst))] += 1
         if time.monotonic() - last_report > 3600:
             c = dict(sent) | {k: v for k, v in w.counts.items()}
             log("last hour: " + (", ".join("%s %d" % kv for kv in sorted(c.items())) or "nothing"))

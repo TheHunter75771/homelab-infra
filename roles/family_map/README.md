@@ -27,7 +27,8 @@ Phase 1 is tailnet only: nothing here is reachable from the internet.
    Skipped in check mode.
 6. **Retention:** `/usr/local/libexec/family-map-prune` plus `family-map-prune.service` and `.timer`.
 6b. **Alerts** (when `family_map_alerts_enabled`): `/usr/local/libexec/family-map-alerts`, `/etc/family-map/` (config
-   and token, root:10210 0640), `family-map-alerts.service` enabled and running. Off: all of it removed.
+   and token, root:10210 0640), `family-map-alerts.service` enabled and running. Off: all of it removed, the
+   directory included.
 7. **Checks:** field-limited `docker inspect` of every container (user, read-only root, capabilities, networks), the
    exact loopback publishes, that the host can't reach the Recorder, and the proxy's answers (healthz 200, `POST /pub` without a login 401, everything else on
    the phone port 404, the web map 401).
@@ -69,7 +70,7 @@ family_map_alert_users: [<name>, ...]          # declared phones whose owners ag
 family_map_alert_names: { <name>: <shown name> }  # optional, 1-24 characters
 family_map_alerts_token: "{{ vault_family_map_alerts_token }}"
 ```
-Turning it off (`false`) stops the service and deletes its unit, script, config and token. Mission Control's quiet
+Turning it off (`false`) stops the service and deletes its unit, script, config, token and `/etc/family-map/`. Mission Control's quiet
 hours hold non-urgent alerts until they end.
 
 ## Host vars (git-ignored) and the vault
@@ -97,5 +98,5 @@ and password. The phone needs the Tailscale app connected in Phase 1.
 
 ## Tests
 `roles/family_map/tests/run.sh` (offline, no root, no Docker): unit tests for the prune script and the plugins, the
-alerts daemon, the preflight on good inputs and 22 refusal cases, template checks, and with `caddy` on PATH the proxy check (including
+alerts daemon, the preflight on good inputs and 24 refusal cases, template checks, and with `caddy` on PATH the proxy check (including
 the optional Tailscale login gate).

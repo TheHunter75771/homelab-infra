@@ -112,15 +112,15 @@
       - family_map_alert_users | unique | length == family_map_alert_users | length
       - family_map_alert_names is mapping
       - family_map_alert_names.keys() | difference(family_map_alert_users) | length == 0
-      - family_map_alert_names.values() | reject('string') | list | length == 0
-      - family_map_alert_names.values() | reject('match', '^[^\x00-\x1f\x7f]{1,24}\Z') | list | length == 0
+      - family_map_alert_names.values() | reject('family_map_alert_name') | list | length == 0
       - family_map_alerts_url is match('^http://(127\.0\.0\.1|\[::1\]):[0-9]{1,5}/api/notify\Z')
       - family_map_alerts_max_age_seconds | int >= 60 and family_map_alerts_max_age_seconds | int <= 86400
       - family_map_alerts_interval_seconds | int >= 2 and family_map_alerts_interval_seconds | int <= 300
       - family_map_alerts_dir is abs and family_map_alerts_bin is abs
     fail_msg: >-
       With family_map_alerts_enabled, family_map_alert_users must list declared phones (each person agreed), once
-      each; family_map_alert_names maps some of them to 1-24 printable characters; the URL is Mission Control on
+      each; family_map_alert_names maps some of them to 1-24 printable characters (no double spaces or spaces at
+      the ends); the URL is Mission Control on
       loopback (http://127.0.0.1:<port>/api/notify); max age 60-86400 s, interval 2-300 s.
     quiet: true
   when: family_map_alerts_enabled | bool

@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import tempfile
 import threading
 import unittest
@@ -53,14 +54,14 @@ class WatcherTest(unittest.TestCase):
         self.append(loc(NOW - 60))
         self.w.poll()
         self.append(tline(NOW - 5) + loc(NOW - 4) + tline(NOW - 5))
-        self.assertEqual(self.w.poll(), [("alice", "enter", "Home")])
+        self.assertEqual(self.w.poll(), [("alice", "enter", "Home", int(NOW - 5))])
         self.assertEqual(self.w.counts["duplicate"], 1)
         self.assertEqual(self.w.poll(), [])
 
     def test_new_file_after_start_read_from_start(self):
         self.w.poll()
         self.append(tline(NOW - 5, "leave", "Work"), name="2027-01.rec")
-        self.assertEqual(self.w.poll(), [("alice", "leave", "Work")])
+        self.assertEqual(self.w.poll(), [("alice", "leave", "Work", int(NOW - 5))])
 
     def test_stale_and_future_dropped(self):
         self.w.poll()
@@ -79,7 +80,7 @@ class WatcherTest(unittest.TestCase):
         self.append(whole[:30])
         self.assertEqual(self.w.poll(), [])
         self.append(whole[30:])
-        self.assertEqual(self.w.poll(), [("alice", "enter", "Home")])
+        self.assertEqual(self.w.poll(), [("alice", "enter", "Home", int(NOW - 5))])
 
     def test_prune_rewrite_reanchors_without_replay(self):
         self.append(tline(NOW - 5000) + tline(NOW - 5))
@@ -90,7 +91,7 @@ class WatcherTest(unittest.TestCase):
         os.replace(tmp, p)
         self.assertEqual(self.w.poll(), [])
         self.append(tline(NOW - 1, "leave"))
-        self.assertEqual(self.w.poll(), [("alice", "leave", "Home")])
+        self.assertEqual(self.w.poll(), [("alice", "leave", "Home", int(NOW - 1))])
 
     def test_symlinked_file_ignored(self):
         target = self.store / "elsewhere.rec"
@@ -98,6 +99,35 @@ class WatcherTest(unittest.TestCase):
         self.w.poll()
         os.symlink(target, self.f("2026-11.rec"))
         target.write_text(tline(NOW - 5))
+        self.assertEqual(self.w.poll(), [])
+
+    def test_large_growth_read_in_chunks(self):
+        self.w.poll()
+        filler = loc(NOW) * (alerts.MAX_READ // len(loc(NOW)) + 10)
+        self.append(filler + tline(NOW - 5))
+        self.assertEqual(self.w.poll(), [])
+        self.assertEqual(self.w.poll(), [("alice", "enter", "Home", int(NOW - 5))])
+
+    def test_overlong_partial_line_recovers(self):
+        self.w.poll()
+        self.append("x" * (alerts.MAX_LINE + 10))
+        self.w.poll()
+        self.append("\n" + tline(NOW - 5))
+        self.assertEqual(self.w.poll(), [("alice", "enter", "Home", int(NOW - 5))])
+
+    def test_inode_change_same_size_reanchors(self):
+        self.append(tline(NOW - 5000))
+        self.w.poll()
+        p = self.f()
+        tmp = p.with_name(".x")
+        tmp.write_text(tline(NOW - 5001) + tline(NOW - 5))
+        os.replace(tmp, p)
+        self.assertEqual(self.w.poll(), [])
+
+    def test_infinite_or_nan_tst_ignored(self):
+        self.w.poll()
+        raw = '{"_type":"transition","event":"enter","desc":"Home","tst":%s}'
+        self.append("a\tb\t%s\na\tb\t%s\n" % (raw % "1e400", raw % "NaN"))
         self.assertEqual(self.w.poll(), [])
 
     def test_malformed_lines_ignored(self):
@@ -116,14 +146,39 @@ class WatcherTest(unittest.TestCase):
 
 class MessageTest(unittest.TestCase):
     def test_wording_and_tag(self):
-        self.assertEqual(alerts.message("alice", {}, "enter", "Home"),
-                         {"title": "Alice arrived at Home", "tag": "family-alice", "url": "/"})
-        self.assertEqual(alerts.message("bob", {"bob": "Dad"}, "leave", "Work")["title"], "Dad left Work")
+        m = alerts.message("alice", {}, "enter", "Home", NOW)
+        self.assertEqual((m["title"], m["tag"], m["url"]), ("Alice arrived at Home", "family-alice", "/"))
+        self.assertRegex(m["body"], r"^at \d\d:\d\d$")
+        self.assertEqual(alerts.message("bob", {"bob": "Dad"}, "leave", "Work", NOW)["title"], "Dad left Work")
+
+    def test_two_arrivals_differ_for_mission_controls_dedupe(self):
+        a = alerts.message("alice", {}, "enter", "Home", NOW)
+        b = alerts.message("alice", {}, "enter", "Home", NOW + 600)
+        self.assertNotEqual((a["title"], a["body"]), (b["title"], b["body"]))
+
+    def test_messages_fit_mission_controls_rules(self):
+        # notify.parse_message: title 1-80 one line, body <= 300, tag [a-z0-9][a-z0-9._-]{0,63}, url "/".
+        tag_re = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+        for place in ("Home", "x" * 200, "\u202eevil\u200b\nline", "\U0001F3E0 Home"):
+            t = alerts.parse_transition(tline(NOW, desc=place).rstrip("\n"))
+            if t is None:
+                continue
+            m = alerts.message("a" * 32, {}, "leave", t[2], NOW)
+            self.assertTrue(1 <= len(m["title"]) <= 80 and "\n" not in m["title"])
+            self.assertLessEqual(len(m["body"]), 300)
+            self.assertTrue(tag_re.fullmatch(m["tag"]))
+
+    def test_role_name_rule_matches_daemon(self):
+        spec2 = importlib.util.spec_from_file_location("fmtp", HERE.parent / "test_plugins" / "family_map.py")
+        plug = importlib.util.module_from_spec(spec2)
+        spec2.loader.exec_module(plug)
+        for s in ("Dad", "Ally ", " Ally", "Al  ly", "Al\u200bly", "\u202eMom", "Mom\x85", "M\u00e9m\u00e9", "x" * 24):
+            self.assertEqual(plug._clean_text(s, 24), alerts.clean_text(s, 24), s)
 
     def test_hostile_place_cleaned(self):
         t = alerts.parse_transition(tline(NOW, desc="Ho‮me\nFAKE\x07" + "x" * 100).split("\n")[0])
         self.assertEqual(t[2], "Home FAKE" + "x" * 31)
-        self.assertLessEqual(len(alerts.message("a" * 32, {}, "enter", t[2])["title"]), 80)
+        self.assertLessEqual(len(alerts.message("a" * 32, {}, "enter", t[2], NOW)["title"]), 80)
 
 
 class ConfigTest(unittest.TestCase):
@@ -189,6 +244,18 @@ class SendTest(unittest.TestCase):
         url, got = self.serve([503, 202])
         self.assertEqual(alerts.send(url, TOKEN, {"title": "t", "tag": "x"}, sleep=lambda s: None), "sent")
         self.assertEqual(len(got), 2)
+
+    def test_429_not_retried(self):
+        url, got = self.serve([429, 202])
+        self.assertEqual(alerts.send(url, TOKEN, {"title": "t", "tag": "x"}, sleep=lambda s: None), "refused")
+        self.assertEqual(len(got), 1)
+
+    def test_check_refuses_missing_token_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            c = pathlib.Path(d) / "c.json"
+            c.write_text(json.dumps({"url": "http://127.0.0.1:8097/api/notify", "token_file": d + "/nope",
+                                     "users": ["alice"], "names": {}}))
+            self.assertEqual(alerts.main(["--check", "--config", str(c), "--store", d]), 2)
 
     def test_4xx_not_retried(self):
         url, got = self.serve([401, 202])

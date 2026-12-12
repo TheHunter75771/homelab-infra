@@ -50,6 +50,10 @@
   vars: { family_map_alert_names: { bob: Bobby } }
 - name: alerts name with a newline
   vars: { family_map_alert_names: { alice: "Al\nice" } }
+- name: alerts name with a trailing space
+  vars: { family_map_alert_names: { alice: "Ally " } }
+- name: alerts name with a zero-width space
+  vars: { family_map_alert_names: { alice: "Al\u200bly" } }
 - name: alerts to a non-loopback URL
   vars: { family_map_alerts_url: "http://192.0.2.10:8097/api/notify" }
 - name: alerts token too short
