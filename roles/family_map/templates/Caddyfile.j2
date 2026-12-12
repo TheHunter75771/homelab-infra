@@ -73,14 +73,13 @@
 	}
 	log {
 		output stdout
-		# Caddy already redacts Authorization; the query filter drops any user/device names a client sent.
+		# Caddy already redacts Authorization. One filter per field (a second one replaces the first), so one
+		# multi_regexp: invite codes and status tokens are secrets, and a query may carry user/device names.
 		format filter {
-			request>uri query {
-				delete u
-				delete d
+			request>uri multi_regexp {
+				regexp ^/join/.* /join/[redacted]
+				regexp \?.* ?[redacted]
 			}
-			# Invite codes and status tokens are secrets: never in the log.
-			request>uri regexp ^/join/.* /join/[redacted]
 			request>headers>Referer delete
 			resp_headers>Location delete
 		}
@@ -100,11 +99,33 @@
 			{{ family_map_web_user }} {{ family_map_web_password_hash }}
 		}
 		request_header -Authorization
-{% if family_map_accounts_enabled %}
-		# §18.9: the accounts admin pages (families, invites, approvals) on their own listener.
-		@accounts path /admin /admin/*
-		reverse_proxy @accounts {{ family_map_accounts_ipv4 }}:{{ family_map_accounts_admin_port }}
-{% endif %}
 		reverse_proxy {{ family_map_frontend_ipv4 }}:{{ family_map_frontend_port }}
 	}
 }
+{% if family_map_accounts_enabled %}
+
+# §18.9: the accounts admin pages (families, invites, approvals) on their own site, so their origin is not the map's
+# (the map shows text members control). Same gates as the web map, then the shared key the admin listener requires.
+:{{ family_map_admin_port }} {
+	route {
+{% if family_map_web_tailscale_login %}
+		@not_admin not header Tailscale-User-Login "{{ family_map_web_tailscale_login }}"
+		respond @not_admin 403
+{% endif %}
+		basic_auth {
+			{{ family_map_web_user }} {{ family_map_web_password_hash }}
+		}
+		request_header -Authorization
+		@admin path /admin /admin/*
+		handle @admin {
+			request_body {
+				max_size 4KB
+			}
+			request_header X-FM-Admin {file./run/family-map/admin.key}
+			reverse_proxy {{ family_map_accounts_ipv4 }}:{{ family_map_accounts_admin_port }}
+		}
+		redir / /admin/
+		respond 404
+	}
+}
+{% endif %}

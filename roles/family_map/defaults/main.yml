@@ -121,4 +121,9 @@ family_map_accounts_ipv4: 172.29.17.5
 family_map_accounts_public_port: 8090
 family_map_accounts_admin_port: 8091
 family_map_accounts_mem: 96m
+# The accounts admin pages get their own proxy site (own origin): container port, loopback publish, and the
+# tailscale serve port for its handler (host_vars ai_control_serve_extra_handlers), tailnet-admin only.
+family_map_admin_port: 8088
+family_map_admin_publish_port: 8088
+family_map_serve_admin_port: 8453
 family_map_friends_sync_bin: /usr/local/libexec/family-map-friends-sync

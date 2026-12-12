@@ -44,7 +44,7 @@ def req(port, method, path, form=None, headers=None):
 
 
 def admin(method, path, form=None):
-    return req(19087, method, path, form, {"Authorization": ADMIN, "Sec-Fetch-Site": "same-origin"})
+    return req(19088, method, path, form, {"Authorization": ADMIN, "Sec-Fetch-Site": "same-origin"})
 
 
 hash_ = subprocess.run(["caddy", "hash-password", "--plaintext", "s3cret"], capture_output=True, text=True,
@@ -55,6 +55,12 @@ for a, b in (("172.29.17.2:8083", "127.0.0.1:19083"), ("172.29.17.3:8080", "127.
     conf = conf.replace(a, b)
 conf = re.sub(r"^:8086 \{", ":19086 {", conf, flags=re.M)
 conf = re.sub(r"^:8087 \{", ":19087 {", conf, flags=re.M)
+conf = re.sub(r"^:8088 \{", ":19088 {", conf, flags=re.M)
+key = tmp / "admin.key"
+key.write_text(os.urandom(32).hex())
+if conf.count("{file./run/family-map/admin.key}") != 1:
+    fail("the admin key placeholder")
+conf = conf.replace("{file./run/family-map/admin.key}", "{file.%s}" % key)
 conf = conf.replace("$2a$14$ABCDEFGHIJKLMNOPQRSTUuabcdefghijklmnopqrstuvwxyz01234", hash_)
 (tmp / "Caddyfile.acc").write_text(conf)
 data = tmp / "accdata"
@@ -65,7 +71,7 @@ procs = [
     subprocess.Popen([sys.executable, str(HERE / "fake_recorder.py"), "19083"]),
     subprocess.Popen([sys.executable, "-I", str(HERE.parent / "files" / "family_accounts.py"), "--data", str(data),
                       "--public-url", "https://box.example.ts.net:8451/pub", "--host", "127.0.0.1",
-                      "--public-port", "19090", "--admin-port", "19091"]),
+                      "--public-port", "19090", "--admin-port", "19091", "--admin-key-file", str(key)]),
     subprocess.Popen(["caddy", "run", "--config", str(tmp / "Caddyfile.acc"), "--adapter", "caddyfile"],
                      stdout=log, stderr=log, env=env),
 ]
@@ -77,15 +83,27 @@ try:
         except OSError:
             pass
         time.sleep(0.1)
-    if req(19087, "GET", "/admin/")[0] != 401:
+    if req(19088, "GET", "/admin/")[0] != 401:
         fail("admin pages without the admin login")
+    # The map site no longer serves the admin pages (its origin shows member-controlled text).
+    st, _, out = req(19087, "GET", "/admin/", headers={"Authorization": ADMIN})
+    if st == 200 and "Family map accounts" in out:
+        fail("admin pages on the web map site")
+    # Straight to the admin listener (as another container on the network could): no key, no admin.
+    if req(19091, "POST", "/admin/family", {"name": "X"}, {"Sec-Fetch-Site": "same-origin"})[0] != 403:
+        fail("admin listener answered without the key")
+    # A client-sent key header is replaced by Caddy's: a wrong one doesn't matter, and the right one isn't needed.
+    st = req(19088, "GET", "/admin/", headers={"Authorization": ADMIN, "X-FM-Admin": "00" * 32})[0]
+    if st != 200:
+        fail("admin site with the login: %d" % st)
     if req(19086, "GET", "/admin/")[0] != 404 or req(19086, "GET", "/auth")[0] != 404:
         fail("accounts admin or /auth reachable on the phone site")
     r = admin("POST", "/admin/family", {"name": "Fam"})
     if r[0] != 303:
         fail("create family: %s %s" % (r[0], r[2][:200]))
-    if req(19087, "POST", "/admin/family", {"name": "X"}, {"Authorization": ADMIN, "Sec-Fetch-Site": "cross-site"})[0] != 403:
-        fail("cross-site admin POST accepted")
+    for h in ({"Sec-Fetch-Site": "cross-site"}, {}):
+        if req(19088, "POST", "/admin/family", {"name": "X"}, dict(h, Authorization=ADMIN))[0] != 403:
+            fail("admin POST accepted with %r" % h)
     fid = re.search(r"name='family' value='([a-f0-9]{12})'", admin("GET", "/admin/")[2]).group(1)
     if admin("POST", "/admin/invite", {"family": fid, "days": "7", "uses": "2"})[0] != 303:
         fail("create invite")
@@ -127,6 +145,10 @@ try:
     text = (tmp / "caddy-acc.log").read_text()
     if code in text or token in text or cfg["password"] in text:
         fail("an invite code, status token or password reached Caddy's log")
+    if "u=bob" in text or "d=x" in text or "/pub?" not in text:
+        fail("the query's user/device names reached Caddy's log (or /pub wasn't logged)")
+    if key.read_text() in text:
+        fail("the admin key reached Caddy's log")
     print("accounts_check: passed")
 finally:
     for p in procs:

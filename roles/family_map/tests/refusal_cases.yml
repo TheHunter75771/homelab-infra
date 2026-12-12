@@ -82,3 +82,17 @@
     family_map_phones: []
     family_map_friends: { alice: [bob] }
     family_map_accounts_public_url: "https://box.example.ts.net:8451/pub"
+- name: accounts admin site on the web map's port
+  vars:
+    family_map_accounts_enabled: true
+    family_map_phones: []
+    family_map_friends: {}
+    family_map_accounts_public_url: "https://box.example.ts.net:8451/pub"
+    family_map_admin_port: 8087
+- name: accounts admin site published on the phone port
+  vars:
+    family_map_accounts_enabled: true
+    family_map_phones: []
+    family_map_friends: {}
+    family_map_accounts_public_url: "https://box.example.ts.net:8451/pub"
+    family_map_admin_publish_port: 8086

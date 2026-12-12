@@ -56,7 +56,8 @@ A second run is `changed=0`.
 
 ## Invite links and approval (optional, §18.9)
 With `family_map_accounts_enabled: true`, people join through links instead of `family_map_phones`:
-1. Open the web map at `https://<ai-box tailnet name>:8452/admin/` (admin login). Create a family, then an invite
+1. Open the admin site at `https://<ai-box tailnet name>:8453/admin/` (the web map's login; its own origin, so
+   nothing a member types into the map can act on it). Create a family, then an invite
    link (days valid, number of uses). Send the link.
 2. The person opens it, types their name and picks a user name, and keeps the status page it gives them.
 3. You approve on `/admin/`. Their status page turns into a one-tap "Set up OwnTracks" button (works once).
@@ -67,8 +68,11 @@ family_map_accounts_enabled: true
 family_map_accounts_public_url: https://<ai-box tailnet name>:8451/pub
 family_map_phones: []      # accounts own the logins now
 family_map_friends: {}
+ai_control_serve_extra_handlers:   # add beside 8451 and 8452
+  - { port: 8453, mount: /, backend: "http://127.0.0.1:8088" }
 ```
-Until Phase 2, invite links and phones work on the tailnet only (each person needs the Tailscale app).
+Give family phones only `tcp:8451`; 8453 is for admins like 8452. The role makes the admin key
+(`config/admin.key`) itself; there is nothing to put in the vault. Until Phase 2, invite links and phones work on the tailnet only (each person needs the Tailscale app).
 
 ## Arrive and leave alerts (optional, §18.8)
 `family-map-alerts.service` watches the opted-in phones' new arrive and leave events and pushes "Alice arrived at

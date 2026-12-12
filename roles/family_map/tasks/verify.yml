@@ -69,14 +69,16 @@
     - "{{ family_map_frontend_container }}"
     - "{{ family_map_proxy_container }}"
 
-- name: Verify | the publishes are exactly the two loopback ports
+- name: Verify | the publishes are exactly the loopback ports (two, three with accounts)
   ansible.builtin.assert:
     that:
       - family_map_ports.results[0].stdout == ''
       - family_map_ports.results[1].stdout == ''
       - family_map_ports.results[2].stdout_lines | sort ==
-        [family_map_phone_port ~ '/tcp -> ' ~ family_map_publish_host ~ ':' ~ family_map_phone_publish_port,
-         family_map_web_port ~ '/tcp -> ' ~ family_map_publish_host ~ ':' ~ family_map_web_publish_port] | sort
+        ([family_map_phone_port ~ '/tcp -> ' ~ family_map_publish_host ~ ':' ~ family_map_phone_publish_port,
+          family_map_web_port ~ '/tcp -> ' ~ family_map_publish_host ~ ':' ~ family_map_web_publish_port]
+         + ([family_map_admin_port ~ '/tcp -> ' ~ family_map_publish_host ~ ':' ~ family_map_admin_publish_port]
+            if family_map_accounts_enabled | bool else [])) | sort
     fail_msg: "Unexpected publishes: {{ family_map_ports.results | map(attribute='stdout') | list }}"
     quiet: true
 
@@ -113,7 +115,8 @@
   register: family_map_direct
   failed_when: family_map_direct.status | default(-1) != -1
 
-# §18.9: only the invite pages of the accounts service are on the phone site; its admin pages need the admin login.
+# §18.9: only the invite pages of the accounts service are on the phone site; its admin pages are only on the admin
+# site, behind the admin login (and the Tailscale login when set).
 - name: Verify | accounts routes (when enabled)
   ansible.builtin.uri:
     url: "{{ item.url }}"
@@ -121,7 +124,7 @@
   loop:
     - { url: "http://127.0.0.1:{{ family_map_phone_publish_port }}/auth", status: 404 }
     - { url: "http://127.0.0.1:{{ family_map_phone_publish_port }}/admin/", status: 404 }
-    - { url: "http://127.0.0.1:{{ family_map_web_publish_port }}/admin/", status: "{{ 403 if family_map_web_tailscale_login else 401 }}" }
+    - { url: "http://127.0.0.1:{{ family_map_admin_publish_port }}/admin/", status: "{{ 403 if family_map_web_tailscale_login else 401 }}" }
   retries: "{{ family_map_verify_retries }}"
   delay: "{{ family_map_verify_delay }}"
   register: family_map_acc_http

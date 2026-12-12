@@ -92,7 +92,8 @@ services:
     container_name: {{ family_map_accounts_container }}
     user: "{{ family_map_uid }}:{{ family_map_gid }}"
     command: ["python3", "-I", "/app/family_accounts.py", "--data", "/data", "--public-url", "{{ family_map_accounts_public_url }}",
-              "--public-port", "{{ family_map_accounts_public_port }}", "--admin-port", "{{ family_map_accounts_admin_port }}"]
+              "--public-port", "{{ family_map_accounts_public_port }}", "--admin-port", "{{ family_map_accounts_admin_port }}",
+              "--admin-key-file", "/run/family-map/admin.key"]
     mem_limit: {{ family_map_accounts_mem }}
     memswap_limit: {{ family_map_accounts_mem }}
     cpus: 0.5
@@ -102,6 +103,13 @@ services:
       - type: bind
         source: "{{ family_map_accounts_app }}"
         target: /app/family_accounts.py
+        read_only: true
+        bind:
+          create_host_path: false
+      - &admin_key
+        type: bind
+        source: "{{ family_map_admin_key_file }}"
+        target: /run/family-map/admin.key
         read_only: true
         bind:
           create_host_path: false
@@ -148,6 +156,9 @@ services:
         read_only: true
         bind:
           create_host_path: false
+{% if family_map_accounts_enabled %}
+      - *admin_key
+{% endif %}
     # /data and /config are the image's declared volumes: tmpfs here, so no anonymous volume is created or kept.
     tmpfs:
       - /tmp:size={{ family_map_tmpfs_size }},uid={{ family_map_uid }},gid={{ family_map_gid }},mode=0700
@@ -161,6 +172,9 @@ services:
     ports:
       - "{{ family_map_publish_host }}:{{ family_map_phone_publish_port }}:{{ family_map_phone_port }}"
       - "{{ family_map_publish_host }}:{{ family_map_web_publish_port }}:{{ family_map_web_port }}"
+{% if family_map_accounts_enabled %}
+      - "{{ family_map_publish_host }}:{{ family_map_admin_publish_port }}:{{ family_map_admin_port }}"
+{% endif %}
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:{{ family_map_phone_port }}/healthz"]
       interval: 30s

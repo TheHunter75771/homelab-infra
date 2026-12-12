@@ -31,4 +31,6 @@ family_map_alerts_config:
 family_map_accounts_container: family-map-accounts
 family_map_accounts_dir: "{{ family_map_dir }}/accounts"
 family_map_accounts_app: "{{ family_map_config_dir }}/family_accounts.py"
+# 64 hex digits, made once on the host: Caddy's admin site sends it, the accounts admin listener requires it.
+family_map_admin_key_file: "{{ family_map_config_dir }}/admin.key"
 family_map_accounts_hash: "{{ lookup('file', 'family_accounts.py') | hash('sha256') }}"

@@ -46,6 +46,32 @@
       --mount type=bind,source=%s,target=/etc/family-map/nginx.conf,readonly
       {{ images.owntracks_frontend }} nginx -t -c /etc/family-map/nginx.conf
 
+# §18.9: the key that proves an admin request came through Caddy's admin site (after the admin login). Made once,
+# never in the repo or the vault; only the family map uid reads it. Removed when accounts are off.
+- name: Config | the admin key (made once)
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -I
+      - -c
+      - >-
+        import os, secrets, sys;
+        fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o400);
+        os.write(fd, secrets.token_hex(32).encode()); os.close(fd)
+      - "{{ family_map_admin_key_file }}"
+    creates: "{{ family_map_admin_key_file }}"
+  when: family_map_accounts_enabled | bool
+
+- name: Config | the admin key's owner and mode
+  ansible.builtin.file:
+    path: "{{ family_map_admin_key_file }}"
+    state: "{{ 'file' if family_map_accounts_enabled | bool else 'absent' }}"
+    owner: "{{ family_map_uid }}"
+    group: "{{ family_map_gid }}"
+    mode: "0400"
+    follow: false
+  when: not (ansible_check_mode and family_map_accounts_enabled | bool)
+
 - name: Config | the accounts app (§18.9)
   ansible.builtin.copy:
     src: family_accounts.py

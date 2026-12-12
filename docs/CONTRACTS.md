@@ -3422,8 +3422,13 @@ phone's latest point) is kept.
 - **Proxy:** on the phone site, `POST /pub` uses `forward_auth` to `/auth` instead of the static bcrypt list; the
   answer's `X-FM-User` (copied over any client value) becomes `X-Limit-U` and is then dropped. The phone site also
   passes `GET|POST /join/<code>` and `GET /join/s/<token>` (22-64 URL-safe characters) and nothing else of the
-  service. The web map site sends `/admin` and `/admin/*` to the admin listener after the admin login (and the
-  optional Tailscale login). Caddy's log redacts `/join/...` paths, Referer and Location.
+  service. The admin pages are on their **own proxy site** (container 8088, published `127.0.0.1:8088`, tailscale
+  serve 8453, tailnet admin only), not the web map's origin, because the map shows text members control. That site
+  has the web map's gates (admin login, optional Tailscale login), then adds `X-FM-Admin` from
+  `/srv/family-map/config/admin.key` (64 hex digits, made once on the host, 10210 0400, removed when accounts are
+  off; Caddy reads it with `{file.*}`). The admin listener refuses any request without that key, so other
+  containers on the network can't use it. Caddy's log uses one `multi_regexp` on the URI (a second filter on the
+  same field would replace the first): `/join/...` and any query are redacted; Referer and Location are dropped.
 - **Flow:** Noah creates a family and an invite link (1-30 days, 1-20 uses) on `/admin/`. The link's page asks for a
   name (1-24 characters, cleaned) and a user name the person picks (`^[a-z][a-z0-9]{2,15}$`, not reserved, not taken
   by a member or a pending request). It answers with a private status link. Noah approves or denies. On approval the
@@ -3431,9 +3436,14 @@ phone's latest point) is kept.
   the one-tap OwnTracks link (`owntracks:///config?inline=`: HTTP mode 3, the URL, user name, password, device
   `phone`, tid) **once**; the plain password is erased when it is shown, or after 7 days. "New setup link" replaces a
   member's password and makes a new one-time link; "Remove" ends the login at once.
-- **Limits:** 10 failed logins per user name and 300 in total per 15 minutes (then 429); 30 join requests per hour,
-  50 pending, requests expire after 7 days; admin POSTs need `Sec-Fetch-Site: same-origin`. Successful logins are
-  cached 10 minutes so bcrypt-like cost isn't paid on every post.
+- **Limits:** a login that has worked is cached (key: the header's sha256) for 7 days or until that member's
+  password changes, so phones skip scrypt and are never locked out. At most 2 scrypt checks run at once (16 MB
+  each; a login waits up to 5 s for a slot, then 429), and at most 32 requests per listener. Failures are counted
+  only for real members: after 10 in 15 minutes, one try per 30 s (the right password still gets in on its slot;
+  a hard lockout would let a stranger shut a member out). Unknown names are checked against a dummy hash, so the
+  answer takes as long as for a member. No per-IP limit: every request reaches the service from the same proxy.
+  30 join requests per hour, 50 pending, requests expire after 7 days. Admin POSTs need
+  `Sec-Fetch-Site: same-origin`; one without the header is refused.
 - **Friends:** everyone in a family sees everyone else in it, nobody outside. The service writes
   `friends.wanted` (ocat's dump form); `family-map-friends-sync.path` (+ a 15-minute timer) runs a root oneshot that
   checks every line strictly, loads only the differences into the Recorder with `ocat`, and fails unless a fresh dump
@@ -3456,8 +3466,10 @@ phone's latest point) is kept.
 - Alerts (when enabled): `systemctl is-active family-map-alerts`; a test phone with a place set and crossing it (or
   a hand-posted transition with a fresh `tst` through the proxy) gives one push on Noah's phone and one
   `notify: family-map family-<user>: sent` line in Mission Control's journal (`held for after quiet hours` inside them); the alerts journal holds no place name.
-- Accounts (when enabled): the verify tasks pass (accounts container hardened, `/auth` and `/admin/` on the phone
-  port 404, `/admin/` on the web port asks for the login, the last friends sync `success`). One real join from a
+- Accounts (when enabled): the verify tasks pass (accounts container hardened, three loopback publishes, `/auth` and
+  `/admin/` on the phone port 404, `/admin/` on the admin port asks for the login, the last friends sync
+  `success`). `tailscale serve status` also shows :8453, and the grant doesn't give family phones tcp:8453. The
+  friends-sync unit's sandbox still lets `docker exec` work (its first run is `success`). One real join from a
   phone: invite, request, approve, tap the setup link, the phone posts and sees its family; `ocat --dump=friends`
   shows the family's lines; Caddy's log holds no invite code or token.
 - An iPhone running OwnTracks in HTTP mode against `https://<ai-box tailnet name>:8451/pub` posts and shows its friend.

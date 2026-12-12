@@ -9,7 +9,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
-(cd "$here" && "$repo/.venv/bin/python" -m unittest -q test_prune test_filters test_alerts test_accounts)
+(cd "$here" && "$repo/.venv/bin/python" -m unittest -q test_prune test_filters test_alerts test_accounts test_friends_sync)
 tmp="$(mktemp -d --suffix=.family-map)"
 trap '[ -n "${KEEP:-}" ] || rm -rf "$tmp"' EXIT
 export FAMILY_MAP_TEST_NETWORKS="$tmp/networks"

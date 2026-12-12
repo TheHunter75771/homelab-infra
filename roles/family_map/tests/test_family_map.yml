@@ -158,7 +158,20 @@
           - acc_caddyfile is search('copy_headers X-FM-User')
           - acc_caddyfile is search('request_header -X-FM-User')
           - acc_caddyfile is not search('basic_auth \{\n\t\t\talice')
-          - acc_caddyfile is search('reverse_proxy @accounts 172\.29\.17\.5:8091')
+          - acc_caddyfile is search('\n:8088 \{')
+          - acc_caddyfile is search('request_header X-FM-Admin \{file\./run/family-map/admin\.key\}')
+          - acc_caddyfile is search('reverse_proxy 172\.29\.17\.5:8091')
+          - acc_caddyfile is not search('reverse_proxy @accounts')
+          - acc_caddyfile is search('multi_regexp')
+          - "'127.0.0.1:8088:8088' in acc_compose.services.proxy.ports"
+          - acc_compose.services.proxy.ports | length == 3
+          - "'/run/family-map/admin.key' in acc_compose.services.accounts.command"
+          - (acc_compose.services.proxy.volumes | selectattr('target', '==', '/run/family-map/admin.key')
+             | map(attribute='read_only') | list) == [true]
+          - (acc_compose.services.accounts.volumes | selectattr('target', '==', '/run/family-map/admin.key')
+             | map(attribute='read_only') | list) == [true]
+          - compose.services.proxy.ports | length == 2
+          - compose.services.proxy.volumes | length == 1
           - acc_caddyfile is search('/join/\[redacted\]')
           - acc_sync_unit is search('--uid 10210')
           - caddyfile is not search('forward_auth')

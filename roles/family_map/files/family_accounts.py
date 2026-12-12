@@ -40,16 +40,20 @@ TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{22,64}\Z")
 ID_RE = re.compile(r"[a-f0-9]{12}\Z")
 DEVICE = "phone"
 MAX_BODY = 4096
+MAX_CONN = 32                # requests handled at once, per listener
 INVITE_DAYS_MAX = 30
 INVITE_USES_MAX = 20
 PENDING_MAX = 50
 REQUEST_TTL = 7 * 86400
 DELIVERY_TTL = 7 * 86400
 JOIN_PER_HOUR = 30
-FAILS_PER_USER = 10          # failed logins per user name per window -> 429
+FAILS_PER_USER = 10          # failed logins per member per window; after that one try per SLOW_LANE seconds
 FAIL_WINDOW = 900
-FAILS_GLOBAL = 300           # failed logins per window, all names together
-AUTH_CACHE_TTL = 600
+SLOW_LANE = 30
+AUTH_CACHE_TTL = 7 * 86400   # a login that worked keeps working (no scrypt, no lockout) until its password changes
+AUTH_CACHE_MAX = 1000
+HASH_SLOTS = 2               # scrypt takes 16 MB: at most this many at once
+HASH_WAIT = 5                # seconds a login waits for a slot before 429
 SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1, "dklen": 32, "maxmem": 64 * 1024 * 1024}
 
 
@@ -64,6 +68,18 @@ def hash_password(pw, salt=None):
     salt = salt or secrets.token_bytes(16)
     dk = hashlib.scrypt(pw.encode("utf-8"), salt=salt, **SCRYPT)
     return "scrypt$%s$%s" % (base64.b64encode(salt).decode(), base64.b64encode(dk).decode())
+
+
+_HASH_SLOTS = threading.BoundedSemaphore(HASH_SLOTS)
+_DUMMY = None
+
+
+def dummy_hash():
+    """A real hash to check unknown names against, so they take as long as members (no user name oracle)."""
+    global _DUMMY
+    if _DUMMY is None:
+        _DUMMY = hash_password(secrets.token_urlsafe(18))
+    return _DUMMY
 
 
 def check_password(pw, stored):
@@ -172,32 +188,58 @@ def _atomic_write(path, text):
 
 
 class Limits:
+    """Login and join limits. Failures are counted only for real members (bounded by the member count); unknown
+    names cost one scrypt each and nothing else. A login that has worked before is answered from the cache and is
+    never locked out; a member under attack still gets one fresh try every SLOW_LANE seconds."""
+
     def __init__(self, now=time.time):
         self.now = now
         self.lock = threading.Lock()
-        self.fails = {}       # user -> [times]
-        self.all_fails = []
+        self.fails = {}       # member -> [times]
+        self.last_try = {}    # member -> time of the last slow-lane try
         self.joins = []
-        self.cache = {}       # sha(header) -> (user, until)
+        self.cache = {}       # sha(header) -> (user, stored hash, until)
 
     def _trim(self, times, window):
         cut = self.now() - window
         while times and times[0] < cut:
             times.pop(0)
 
-    def blocked(self, user):
+    def reserve(self, user):
+        """Claims a password check for a member: True if it may run now. Counts it as a failure until
+        `succeeded` takes it back, so a burst of parallel tries can't get past the limit."""
         with self.lock:
-            t = self.fails.setdefault(user, [])
+            now = self.now()
+            t = self.fails.get(user, [])
             self._trim(t, FAIL_WINDOW)
-            self._trim(self.all_fails, FAIL_WINDOW)
-            return len(t) >= FAILS_PER_USER or len(self.all_fails) >= FAILS_GLOBAL
+            if len(t) >= FAILS_PER_USER:
+                if now - self.last_try.get(user, 0) < SLOW_LANE:
+                    return False
+                self.last_try[user] = now
+            t.append(now)
+            self.fails[user] = t
+            for u in [u for u, v in self.fails.items() if not v]:
+                del self.fails[u]
+            return True
 
-    def fail(self, user):
+    def succeeded(self, user):
         with self.lock:
-            self.fails.setdefault(user, []).append(self.now())
-            self.all_fails.append(self.now())
-            if len(self.fails) > 10000:
-                self.fails.clear()
+            self.fails.pop(user, None)
+            self.last_try.pop(user, None)
+
+    def cache_get(self, key):
+        with self.lock:
+            return self.cache.get(key)
+
+    def cache_put(self, key, user, stored):
+        with self.lock:
+            now = self.now()
+            if len(self.cache) >= AUTH_CACHE_MAX:
+                for k in [k for k, v in self.cache.items() if v[2] <= now]:
+                    del self.cache[k]
+            if len(self.cache) >= AUTH_CACHE_MAX:
+                del self.cache[min(self.cache, key=lambda k: self.cache[k][2])]
+            self.cache[key] = (user, stored, now + AUTH_CACHE_TTL)
 
     def join_allowed(self):
         with self.lock:
@@ -234,42 +276,51 @@ E = html.escape
 
 
 class App:
-    def __init__(self, store, public_url, admin_origin_check=True, now=time.time):
+    def __init__(self, store, public_url, admin_key, now=time.time):
         self.store, self.public_url, self.now = store, public_url, now
         self.limits = Limits(now)
-        self.admin_origin_check = admin_origin_check
+        self.admin_key = admin_key
+
+    def admin_allowed(self, headers, post):
+        """The admin listener answers only Caddy's admin site, which adds the shared key after the admin login (other
+        containers on the network don't have it). POSTs must also come from that site's own pages: browsers send
+        Sec-Fetch-Site on every POST, and a request without it is refused."""
+        if not hmac.compare_digest(headers.get("X-FM-Admin", "").encode(), self.admin_key.encode()):
+            return False
+        return not post or headers.get("Sec-Fetch-Site", "") == "same-origin"
 
     # ---- public site ----
     def auth(self, header):
         """Returns (status, user)."""
-        if not header or not header.startswith("Basic "):
+        if not header or not header.startswith("Basic ") or len(header) > 512:
             return 401, None
         key = sha(header)
         now = self.now()
-        with self.limits.lock:
-            hit = self.limits.cache.get(key)
-        if hit and hit[1] > now:
+        hit = self.limits.cache_get(key)
+        if hit and hit[2] > now:
             with self.store.lock:
-                if hit[0] in self.store.s["members"]:
+                m = self.store.s["members"].get(hit[0])
+                if m and hmac.compare_digest(m["pw"], hit[1]):
                     return 200, hit[0]
         try:
             user, pw = base64.b64decode(header[6:], validate=True).decode("utf-8").split(":", 1)
         except (ValueError, UnicodeDecodeError):
             return 401, None
-        if not USER_RE.match(user):
-            return 401, None
-        if self.limits.blocked(user):
-            return 429, None
         with self.store.lock:
-            m = self.store.s["members"].get(user)
+            m = self.store.s["members"].get(user) if USER_RE.match(user) else None
             stored = m["pw"] if m else None
-        if stored is None or not check_password(pw, stored):
-            self.limits.fail(user)
+        if stored is not None and not self.limits.reserve(user):
+            return 429, None
+        if not _HASH_SLOTS.acquire(timeout=HASH_WAIT):
+            return 429, None
+        try:
+            ok = check_password(pw, stored if stored is not None else dummy_hash())
+        finally:
+            _HASH_SLOTS.release()
+        if stored is None or not ok:
             return 401, None
-        with self.limits.lock:
-            if len(self.limits.cache) > 1000:
-                self.limits.cache.clear()
-            self.limits.cache[key] = (user, now + AUTH_CACHE_TTL)
+        self.limits.succeeded(user)
+        self.limits.cache_put(key, user, stored)
         return 200, user
 
     def join_get(self, code):
@@ -490,6 +541,7 @@ class App:
             for k, v in list(self.limits.cache.items()):
                 if v[0] == user:
                     del self.limits.cache[k]
+            self.limits.fails.pop(user, None)
 
 
 def _ago(sec):
@@ -548,6 +600,8 @@ def make_handler(app, admin):
 
         def do_GET(self):
             path = urllib.parse.urlsplit(self.path).path
+            if admin and not app.admin_allowed(self.headers, False):
+                return self._send(403, page("Forbidden", "<h1>Forbidden</h1>"))
             if admin:
                 if path in ("/admin", "/admin/"):
                     return self._send(*app.admin_get(path))
@@ -571,7 +625,7 @@ def make_handler(app, admin):
             if form is None:
                 return self._send(400, page("Bad request", "<h1>Bad request</h1>"))
             if admin:
-                if app.admin_origin_check and self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin":
+                if not app.admin_allowed(self.headers, True):
                     return self._send(403, page("Forbidden", "<h1>Forbidden</h1>"))
                 m = re.fullmatch(r"/admin/([a-z]+)", path)
                 if not m:
@@ -587,6 +641,40 @@ def make_handler(app, admin):
     return H
 
 
+class Server(ThreadingHTTPServer):
+    """At most MAX_CONN requests at a time (each also has the handler's 15 s socket timeout); more are closed."""
+    daemon_threads = True
+    request_queue_size = 64
+
+    def __init__(self, *a, **kw):
+        self.slots = threading.BoundedSemaphore(MAX_CONN)
+        super().__init__(*a, **kw)
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+
+def read_key(path):
+    with open(path, encoding="ascii") as fh:
+        key = fh.read().strip()
+    if not re.fullmatch(r"[a-f0-9]{64}", key):
+        raise SystemExit("family-accounts: the admin key file must hold 64 hex digits")
+    return key
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--data", required=True, help="state directory (accounts.json, friends.wanted)")
@@ -594,16 +682,16 @@ def main(argv=None):
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--public-port", type=int, default=8090)
     ap.add_argument("--admin-port", type=int, default=8091)
+    ap.add_argument("--admin-key-file", required=True, help="64 hex digits; Caddy's admin site sends it as X-FM-Admin")
     a = ap.parse_args(argv)
     u = urllib.parse.urlsplit(a.public_url)
     if u.scheme != "https" or not u.hostname or u.path != "/pub" or u.query or u.fragment or u.username:
         ap.error("--public-url must be https://<host>[:port]/pub")
     store = Store(os.path.join(a.data, "accounts.json"), os.path.join(a.data, "friends.wanted"))
-    app = App(store, a.public_url)
-    servers = [ThreadingHTTPServer((a.host, a.public_port), make_handler(app, False)),
-               ThreadingHTTPServer((a.host, a.admin_port), make_handler(app, True))]
+    app = App(store, a.public_url, read_key(a.admin_key_file))
+    servers = [Server((a.host, a.public_port), make_handler(app, False)),
+               Server((a.host, a.admin_port), make_handler(app, True))]
     for s in servers:
-        s.daemon_threads = True
         threading.Thread(target=s.serve_forever, daemon=True).start()
     print("family-accounts: listening", file=sys.stderr, flush=True)
     try:

@@ -18,6 +18,8 @@ spec.loader.exec_module(acc)
 acc.SCRYPT = {"n": 2 ** 4, "r": 8, "p": 1, "dklen": 32}   # fast for tests; the real cost is checked separately
 
 URL = "https://box.example.ts.net:8451/pub"
+KEY = "ab" * 32
+ADMIN_HDR = {"X-FM-Admin": KEY}
 
 
 class Clock:
@@ -34,7 +36,7 @@ class Base(unittest.TestCase):
         self.dir = pathlib.Path(self.tmp.name)
         self.clock = Clock()
         self.store = acc.Store(str(self.dir / "accounts.json"), str(self.dir / "friends.wanted"), now=self.clock)
-        self.app = acc.App(self.store, URL, now=self.clock)
+        self.app = acc.App(self.store, URL, KEY, now=self.clock)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -150,15 +152,66 @@ class JoinTest(Base):
 
 
 class AuthTest(Base):
-    def test_lockout_after_failures(self):
+    def test_lockout_slows_but_never_shuts_out(self):
         _, _, cfg = self.approve_flow()
         bad = "Basic " + base64.b64encode(b"sammy:nope").decode()
         for _ in range(acc.FAILS_PER_USER):
             self.assertEqual(self.app.auth(bad)[0], 401)
+        self.assertEqual(self.app.auth(bad)[0], 401)       # the slow lane's one try
         good = "Basic " + base64.b64encode(("sammy:" + cfg["password"]).encode()).decode()
-        self.assertEqual(self.app.auth(good)[0], 429)
-        self.clock.t += acc.FAIL_WINDOW + 1
+        self.assertEqual(self.app.auth(good)[0], 429)      # inside the slow lane's wait
+        self.clock.t += acc.SLOW_LANE + 1
+        self.assertEqual(self.app.auth(good)[0], 200)      # the right password gets through on the next slot
+        self.assertNotIn("sammy", self.app.limits.fails)   # and clears the count
+
+    def test_known_login_survives_attack(self):
+        _, _, cfg = self.approve_flow()
+        good = "Basic " + base64.b64encode(("sammy:" + cfg["password"]).encode()).decode()
         self.assertEqual(self.app.auth(good)[0], 200)
+        bad = "Basic " + base64.b64encode(b"sammy:nope").decode()
+        for _ in range(acc.FAILS_PER_USER + 5):
+            self.app.auth(bad)
+        self.assertEqual(self.app.auth(good), (200, "sammy"))
+        self.clock.t += acc.AUTH_CACHE_TTL - 60
+        self.assertEqual(self.app.auth(good), (200, "sammy"))
+
+    def test_unknown_names_cost_a_hash_and_leave_no_state(self):
+        calls = []
+        real = acc.check_password
+        acc.check_password = lambda pw, stored: calls.append(stored) or real(pw, stored)
+        self.addCleanup(setattr, acc, "check_password", real)
+        for i in range(50):
+            self.assertEqual(self.app.auth("Basic " + base64.b64encode(b"ghost%d:x" % i).decode())[0], 401)
+        self.assertEqual(len(calls), 50)                   # same work as a member: no timing oracle
+        self.assertEqual(self.app.limits.fails, {})
+
+    def test_parallel_burst_is_bounded(self):
+        _, _, cfg = self.approve_flow()
+        bad = "Basic " + base64.b64encode(b"sammy:nope").decode()
+        live, peak, lock = [0], [0], threading.Lock()
+        real = acc.check_password
+
+        def slow(pw, stored):
+            with lock:
+                live[0] += 1
+                peak[0] = max(peak[0], live[0])
+            try:
+                threading.Event().wait(0.05)
+                return real(pw, stored)
+            finally:
+                with lock:
+                    live[0] -= 1
+        acc.check_password = slow
+        self.addCleanup(setattr, acc, "check_password", real)
+        out = []
+        ts = [threading.Thread(target=lambda: out.append(self.app.auth(bad)[0])) for _ in range(24)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertLessEqual(peak[0], acc.HASH_SLOTS)
+        self.assertLessEqual(out.count(401), acc.FAILS_PER_USER + 1)
+        self.assertEqual(len(out), 24)
 
     def test_garbage_headers(self):
         for h in ("", "Bearer x", "Basic !!!", "Basic " + base64.b64encode(b"nocolon").decode(),
@@ -199,7 +252,7 @@ class FriendsTest(Base):
     def test_state_survives_restart(self):
         fid, _, cfg = self.approve_flow()
         store2 = acc.Store(str(self.dir / "accounts.json"), str(self.dir / "friends.wanted"), now=self.clock)
-        app2 = acc.App(store2, URL, now=self.clock)
+        app2 = acc.App(store2, URL, KEY, now=self.clock)
         good = "Basic " + base64.b64encode(("sammy:" + cfg["password"]).encode()).decode()
         self.assertEqual(app2.auth(good), (200, "sammy"))
 
@@ -249,15 +302,24 @@ class HttpTest(Base):
         pub, adm = self.serve(False), self.serve(True)
         self.assertEqual(self.req(pub, "GET", "/admin/")[0], 404)
         self.assertEqual(self.req(pub, "POST", "/admin/family", {"name": "x"})[0], 404)
-        self.assertEqual(self.req(adm, "GET", "/auth")[0], 404)
-        self.assertEqual(self.req(adm, "GET", "/join/" + "A" * 22)[0], 404)
-        self.assertEqual(self.req(adm, "GET", "/admin/")[0], 200)
+        self.assertEqual(self.req(adm, "GET", "/auth", headers=ADMIN_HDR)[0], 404)
+        self.assertEqual(self.req(adm, "GET", "/join/" + "A" * 22, headers=ADMIN_HDR)[0], 404)
+        self.assertEqual(self.req(adm, "GET", "/admin/", headers=ADMIN_HDR)[0], 200)
+
+    def test_admin_needs_the_key(self):
+        adm = self.serve(True)
+        self.assertEqual(self.req(adm, "GET", "/admin/")[0], 403)
+        self.assertEqual(self.req(adm, "GET", "/admin/", headers={"X-FM-Admin": "cd" * 32})[0], 403)
+        st, _, _ = self.req(adm, "POST", "/admin/family", {"name": "x"}, {"Sec-Fetch-Site": "same-origin"})
+        self.assertEqual(st, 403)
+        self.assertEqual(self.store.s["families"], {})
 
     def test_admin_post_refuses_cross_site(self):
         adm = self.serve(True)
-        st, _, _ = self.req(adm, "POST", "/admin/family", {"name": "x"}, {"Sec-Fetch-Site": "cross-site"})
-        self.assertEqual(st, 403)
-        st, hdr, _ = self.req(adm, "POST", "/admin/family", {"name": "x"}, {"Sec-Fetch-Site": "same-origin"})
+        for h in ({"Sec-Fetch-Site": "cross-site"}, {"Sec-Fetch-Site": "same-site"}, {}):
+            st, _, _ = self.req(adm, "POST", "/admin/family", {"name": "x"}, dict(ADMIN_HDR, **h))
+            self.assertEqual(st, 403, h)                   # a POST without Sec-Fetch-Site is refused too
+        st, hdr, _ = self.req(adm, "POST", "/admin/family", {"name": "x"}, dict(ADMIN_HDR, **{"Sec-Fetch-Site": "same-origin"}))
         self.assertEqual((st, hdr["Location"]), (303, "/admin/"))
 
     def test_auth_over_http_sets_user_header(self):
@@ -281,6 +343,45 @@ class HttpTest(Base):
         self.assertEqual(st, 303)
         self.assertTrue(hdr["Location"].startswith("/join/s/"))
         self.assertEqual(self.req(pub, "POST", "/join/" + code, None, {"Content-Type": "text/plain"})[0], 400)
+
+
+class ServerTest(unittest.TestCase):
+    def test_connection_cap(self):
+        gate = threading.Event()
+
+        class H(acc.BaseHTTPRequestHandler):
+            def do_GET(self):
+                gate.wait(5)
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+        old = acc.MAX_CONN
+        acc.MAX_CONN = 2
+        self.addCleanup(setattr, acc, "MAX_CONN", old)
+        srv = acc.Server(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        conns = [http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=5) for _ in range(3)]
+        for c in conns[:2]:
+            c.request("GET", "/")
+        threading.Event().wait(0.3)
+        conns[2].request("GET", "/")
+        with self.assertRaises((ConnectionError, http.client.HTTPException, OSError)):
+            conns[2].getresponse()
+        gate.set()
+        self.assertEqual([c.getresponse().status for c in conns[:2]], [204, 204])
+
+    def test_key_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d) / "k"
+            p.write_text(KEY + "\n")
+            self.assertEqual(acc.read_key(str(p)), KEY)
+            p.write_text("short")
+            with self.assertRaises(SystemExit):
+                acc.read_key(str(p))
 
 
 class CostTest(unittest.TestCase):

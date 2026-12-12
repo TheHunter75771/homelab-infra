@@ -158,9 +158,15 @@
       - ([family_map_accounts_public_port, family_map_accounts_admin_port] | map('int') | unique | list | length) == 2
       - family_map_accounts_public_port | int > 1023 and family_map_accounts_admin_port | int > 1023
       - family_map_accounts_dir is abs
+      - ([family_map_phone_port, family_map_web_port, family_map_admin_port] | map('int') | unique | list | length) == 3
+      - ([family_map_phone_publish_port, family_map_web_publish_port, family_map_admin_publish_port]
+         | map('int') | unique | list | length) == 3
+      - family_map_admin_port | int > 1023 and family_map_admin_port | int < 65536
+      - family_map_web_user | length > 0
     fail_msg: >-
       With family_map_accounts_enabled, family_map_phones and family_map_friends must be empty (people join through
       invite links), family_map_accounts_public_url is the phones' https URL ending in /pub
-      (https://<ai-box tailnet name>:8451/pub), and the two accounts ports differ.
+      (https://<ai-box tailnet name>:8451/pub), the two accounts ports differ, the admin site's ports differ from
+      the phone and web ports, and the web map login is set (it guards the admin site).
     quiet: true
   when: family_map_accounts_enabled | bool
