@@ -1,0 +1,10 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Family map: watch the accounts' friends file
+
+[Path]
+PathChanged={{ family_map_accounts_dir }}/friends.wanted
+Unit=family-map-friends-sync.service
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,619 @@
+#!/usr/bin/env python3
+"""Family map accounts: families, invite links, join requests that Noah approves, and phone logins
+(docs/CONTRACTS.md §18.9). Python standard library only.
+
+Two listeners, both on the family map's internal network and reached only through the Caddy proxy:
+  * public (--public-port): the phone site.
+      GET  /auth                 Caddy forward_auth for POST /pub. 200 + X-FM-User when the Basic login is a member.
+      GET  /join/<code>          the invite page: pick a name and a user name.
+      POST /join/<code>          files a join request; answers with a private status link.
+      GET  /join/s/<token>       the request's status; once approved, the one-tap OwnTracks setup link, shown once.
+  * admin (--admin-port): the web map site, behind the admin login, under /admin/.
+      families, invites, pending requests (approve / deny), members (remove, new setup link).
+State: one JSON file, written atomically. Passwords are stored only as scrypt hashes; a new password is kept in
+plain text only until its setup link is first opened (at most 7 days). The friends file (one line per member,
+`ocat --load=friends` format: everyone sees themselves and their own family) is rewritten on every member change;
+a host unit loads it into the Recorder.
+"""
+import argparse
+import base64
+import hashlib
+import hmac
+import html
+import json
+import os
+import re
+import secrets
+import sys
+import tempfile
+import threading
+import time
+import unicodedata
+import urllib.parse
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+USER_RE = re.compile(r"[a-z][a-z0-9]{2,15}\Z")
+RESERVED = frozenset({"admin", "root", "phone", "system", "owntracks", "recorder", "family", "test", "null",
+                      "none", "user", "users", "api", "pub", "join", "auth", "friends", "last", "rec", "cards"})
+TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{22,64}\Z")
+ID_RE = re.compile(r"[a-f0-9]{12}\Z")
+DEVICE = "phone"
+MAX_BODY = 4096
+INVITE_DAYS_MAX = 30
+INVITE_USES_MAX = 20
+PENDING_MAX = 50
+REQUEST_TTL = 7 * 86400
+DELIVERY_TTL = 7 * 86400
+JOIN_PER_HOUR = 30
+FAILS_PER_USER = 10          # failed logins per user name per window -> 429
+FAIL_WINDOW = 900
+FAILS_GLOBAL = 300           # failed logins per window, all names together
+AUTH_CACHE_TTL = 600
+SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1, "dklen": 32, "maxmem": 64 * 1024 * 1024}
+
+
+def clean_text(s, limit):
+    """One line of printable text: controls, format characters and line breaks removed, spaces collapsed."""
+    out = "".join(" " if c.isspace() else c for c in s
+                  if unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp") or c in "\t\n\r")
+    return " ".join(out.split())[:limit].strip()
+
+
+def hash_password(pw, salt=None):
+    salt = salt or secrets.token_bytes(16)
+    dk = hashlib.scrypt(pw.encode("utf-8"), salt=salt, **SCRYPT)
+    return "scrypt$%s$%s" % (base64.b64encode(salt).decode(), base64.b64encode(dk).decode())
+
+
+def check_password(pw, stored):
+    try:
+        kind, salt, dk = stored.split("$")
+        if kind != "scrypt":
+            return False
+        want = base64.b64decode(salt), base64.b64decode(dk)
+    except ValueError:
+        return False
+    got = hashlib.scrypt(pw.encode("utf-8"), salt=want[0], **SCRYPT)
+    return hmac.compare_digest(got, want[1])
+
+
+def sha(s):
+    return hashlib.sha256(s.encode()).hexdigest()
+
+
+def tid_for(display):
+    letters = [c for c in display if c.isalnum()]
+    return ("".join(letters[:2]) or "??").upper()
+
+
+def setup_link(public_url, user, password, display):
+    cfg = {"_type": "configuration", "mode": 3, "url": public_url, "auth": True, "username": user,
+           "password": password, "deviceId": DEVICE, "tid": tid_for(display), "monitoring": 1}
+    raw = json.dumps(cfg, separators=(",", ":")).encode()
+    return "owntracks:///config?inline=" + base64.b64encode(raw).decode()
+
+
+class Store:
+    """The whole state in memory, saved atomically after every change. All access under `lock`."""
+
+    def __init__(self, path, friends_path, now=time.time):
+        self.path, self.friends_path, self.now = path, friends_path, now
+        self.lock = threading.RLock()
+        try:
+            with open(path, encoding="utf-8") as fh:
+                self.s = json.load(fh)
+        except FileNotFoundError:
+            self.s = {}
+        for k in ("families", "invites", "requests", "members"):
+            self.s.setdefault(k, {})
+        self.write_friends()
+
+    def save(self):
+        _atomic_write(self.path, json.dumps(self.s, indent=1, sort_keys=True))
+
+    def write_friends(self):
+        by_family = {}
+        for u, m in self.s["members"].items():
+            by_family.setdefault(m["family"], []).append(u)
+        lines = []
+        for u, m in sorted(self.s["members"].items()):
+            mates = sorted(by_family[m["family"]])
+            value = json.dumps(["%s/%s" % (x, DEVICE) for x in mates], separators=(",", ":"))  # ocat's dump form
+            lines.append("%s-%s %s" % (u, DEVICE, value))
+        body = "\n".join(lines) + ("\n" if lines else "")
+        try:
+            with open(self.friends_path, encoding="utf-8") as fh:
+                if fh.read() == body:
+                    return
+        except FileNotFoundError:
+            pass
+        _atomic_write(self.friends_path, body)
+
+    def expire(self):
+        now = self.now()
+        changed = False
+        for code, inv in list(self.s["invites"].items()):
+            if inv["expires"] < now or inv["uses_left"] <= 0:
+                del self.s["invites"][code]
+                changed = True
+        for rid, r in list(self.s["requests"].items()):
+            if r["status"] == "pending" and r["created"] + REQUEST_TTL < now:
+                del self.s["requests"][rid]
+                changed = True
+            elif r.get("deliver") and r["decided"] + DELIVERY_TTL < now:
+                r.pop("deliver")
+                changed = True
+            elif r["status"] != "pending" and r["decided"] + REQUEST_TTL < now and not r.get("deliver"):
+                del self.s["requests"][rid]
+                changed = True
+        if changed:
+            self.save()
+
+    def name_taken(self, user):
+        return user in self.s["members"] or any(
+            r["username"] == user for r in self.s["requests"].values() if r["status"] == "pending")
+
+
+def _atomic_write(path, text):
+    d = os.path.dirname(path) or "."
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+class Limits:
+    def __init__(self, now=time.time):
+        self.now = now
+        self.lock = threading.Lock()
+        self.fails = {}       # user -> [times]
+        self.all_fails = []
+        self.joins = []
+        self.cache = {}       # sha(header) -> (user, until)
+
+    def _trim(self, times, window):
+        cut = self.now() - window
+        while times and times[0] < cut:
+            times.pop(0)
+
+    def blocked(self, user):
+        with self.lock:
+            t = self.fails.setdefault(user, [])
+            self._trim(t, FAIL_WINDOW)
+            self._trim(self.all_fails, FAIL_WINDOW)
+            return len(t) >= FAILS_PER_USER or len(self.all_fails) >= FAILS_GLOBAL
+
+    def fail(self, user):
+        with self.lock:
+            self.fails.setdefault(user, []).append(self.now())
+            self.all_fails.append(self.now())
+            if len(self.fails) > 10000:
+                self.fails.clear()
+
+    def join_allowed(self):
+        with self.lock:
+            self._trim(self.joins, 3600)
+            if len(self.joins) >= JOIN_PER_HOUR:
+                return False
+            self.joins.append(self.now())
+            return True
+
+
+PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer">
+<title>%(title)s</title><style>
+body{margin:0;background:#0b1433;color:#eef2ff;font:17px/1.5 system-ui,sans-serif}
+main{max-width:560px;margin:0 auto;padding:28px 18px}
+h1{font-size:30px;line-height:1.1;margin:0 0 14px}h2{font-size:21px;margin:26px 0 8px}
+label{display:block;margin:14px 0 4px;font-weight:600}
+input,select{font:inherit;font-size:16px;width:100%%;padding:11px;border-radius:10px;border:1px solid #33437f;
+background:#131f4a;color:#eef2ff}
+button,.btn{display:inline-block;font:inherit;font-weight:700;min-height:44px;padding:10px 18px;margin:14px 8px 0 0;
+border:0;border-radius:10px;background:#f7e463;color:#1b1a05;text-decoration:none;cursor:pointer}
+button.no{background:#e8452c;color:#fff}.muted{color:#aab6e0;font-size:15px}
+.card{background:#131f4a;border:1px solid #24336b;border-radius:14px;padding:14px 16px;margin:10px 0}
+code{word-break:break-all;font-size:14px}form.inline{display:inline}
+a{color:#4fc1c6}:focus-visible{outline:3px solid #4fc1c6;outline-offset:2px}
+</style></head><body><main>%(body)s</main></body></html>"""
+
+
+def page(title, body):
+    return PAGE % {"title": html.escape(title), "body": body}
+
+
+E = html.escape
+
+
+class App:
+    def __init__(self, store, public_url, admin_origin_check=True, now=time.time):
+        self.store, self.public_url, self.now = store, public_url, now
+        self.limits = Limits(now)
+        self.admin_origin_check = admin_origin_check
+
+    # ---- public site ----
+    def auth(self, header):
+        """Returns (status, user)."""
+        if not header or not header.startswith("Basic "):
+            return 401, None
+        key = sha(header)
+        now = self.now()
+        with self.limits.lock:
+            hit = self.limits.cache.get(key)
+        if hit and hit[1] > now:
+            with self.store.lock:
+                if hit[0] in self.store.s["members"]:
+                    return 200, hit[0]
+        try:
+            user, pw = base64.b64decode(header[6:], validate=True).decode("utf-8").split(":", 1)
+        except (ValueError, UnicodeDecodeError):
+            return 401, None
+        if not USER_RE.match(user):
+            return 401, None
+        if self.limits.blocked(user):
+            return 429, None
+        with self.store.lock:
+            m = self.store.s["members"].get(user)
+            stored = m["pw"] if m else None
+        if stored is None or not check_password(pw, stored):
+            self.limits.fail(user)
+            return 401, None
+        with self.limits.lock:
+            if len(self.limits.cache) > 1000:
+                self.limits.cache.clear()
+            self.limits.cache[key] = (user, now + AUTH_CACHE_TTL)
+        return 200, user
+
+    def join_get(self, code):
+        with self.store.lock:
+            self.store.expire()
+            inv = self.store.s["invites"].get(code) if TOKEN_RE.match(code) else None
+            fam = self.store.s["families"].get(inv["family"]) if inv else None
+        if not fam:
+            return 404, page("Invite not found", "<h1>This invite link doesn't work</h1>"
+                             "<p>It may have expired or been used up. Ask for a new one.</p>")
+        return 200, page("Join " + fam["name"], self._join_form(code, fam["name"], "", "", ""))
+
+    def _join_form(self, code, fam, err, display, user):
+        return ("<h1>Join %s on the family map</h1>" % E(fam)
+                + ("<p class='card'>%s</p>" % E(err) if err else "")
+                + "<p class='muted'>Install the free OwnTracks app first. After you're approved, this page gives you "
+                  "a link that sets the app up in one tap.</p>"
+                + "<form method='post' action='/join/%s'>" % E(code)
+                + "<label for='display'>Your name, as your family sees it</label>"
+                  "<input id='display' name='display' maxlength='24' required value='%s'>" % E(display)
+                + "<label for='username'>Pick a user name</label>"
+                  "<input id='username' name='username' maxlength='16' required autocapitalize='none' "
+                  "autocomplete='off' spellcheck='false' pattern='[a-z][a-z0-9]{2,15}' value='%s'>" % E(user)
+                + "<p class='muted'>3 to 16 lowercase letters or digits, starting with a letter.</p>"
+                  "<button type='submit'>Ask to join</button></form>")
+
+    def join_post(self, code, form):
+        display = clean_text(form.get("display", ""), 24)
+        user = form.get("username", "").strip().lower()
+        with self.store.lock:
+            self.store.expire()
+            inv = self.store.s["invites"].get(code) if TOKEN_RE.match(code) else None
+            fam = self.store.s["families"].get(inv["family"]) if inv else None
+            if not fam:
+                return 404, page("Invite not found", "<h1>This invite link doesn't work</h1>"), None
+            err = None
+            if not display:
+                err = "Type your name."
+            elif not USER_RE.match(user) or user in RESERVED:
+                err = "That user name won't work. Use 3 to 16 lowercase letters or digits, starting with a letter."
+            elif self.store.name_taken(user):
+                err = "That user name is taken. Pick another."
+            elif sum(1 for r in self.store.s["requests"].values() if r["status"] == "pending") >= PENDING_MAX:
+                err = "Too many requests are waiting. Try again later."
+            if err:
+                return 200, page("Join " + fam["name"], self._join_form(code, fam["name"], err, display, user)), None
+            if not self.limits.join_allowed():
+                return 429, page("Slow down", "<h1>Too many requests</h1><p>Try again in an hour.</p>"), None
+            token = secrets.token_urlsafe(24)
+            rid = secrets.token_hex(6)
+            now = self.now()
+            self.store.s["requests"][rid] = {"family": inv["family"], "username": user, "display": display,
+                                             "created": now, "decided": 0, "status": "pending",
+                                             "token": sha(token)}
+            inv["uses_left"] -= 1
+            self.store.save()
+        return 303, None, "/join/s/" + token
+
+    def status(self, token):
+        if not TOKEN_RE.match(token):
+            return 404, page("Not found", "<h1>Not found</h1>")
+        th = sha(token)
+        with self.store.lock:
+            self.store.expire()
+            found = [(rid, r) for rid, r in self.store.s["requests"].items() if hmac.compare_digest(r["token"], th)]
+            if not found:
+                return 404, page("Not found", "<h1>This link has expired</h1><p>Ask for a new invite.</p>")
+            rid, r = found[0]
+            if r["status"] == "pending":
+                body = ("<h1>Waiting for approval</h1><p>Your request to join as <b>%s</b> is waiting. Keep this "
+                        "page and open it again later; it's the only way to get your setup link.</p>" % E(r["username"]))
+                return 200, page("Waiting", body)
+            if r["status"] == "denied":
+                return 200, page("Not approved", "<h1>Not approved</h1><p>Your request wasn't approved.</p>")
+            pw = r.pop("deliver", None)
+            if pw is None:
+                return 200, page("Already used", "<h1>This setup link was already opened</h1>"
+                                 "<p>For your security it only works once. Ask for a new setup link.</p>")
+            m = self.store.s["members"].get(r["username"])
+            if m is None:
+                self.store.save()
+                return 404, page("Not found", "<h1>This account was removed</h1>")
+            link = setup_link(self.public_url, r["username"], pw, m["display"])
+            self.store.save()
+        body = ("<h1>You're in, %s</h1><p>Tap the button on this phone, with OwnTracks installed. It fills in "
+                "everything for you.</p><a class='btn' href='%s'>Set up OwnTracks</a>"
+                "<p class='muted'>This works once. If it doesn't open, ask for a new setup link.</p>"
+                % (E(m["display"]), E(link)))
+        return 200, page("Set up", body)
+
+    # ---- admin site ----
+    def admin_get(self, path):
+        with self.store.lock:
+            self.store.expire()
+            s = self.store.s
+            fams = sorted(s["families"].items(), key=lambda kv: kv[1]["name"].lower())
+            pend = sorted(((rid, r) for rid, r in s["requests"].items() if r["status"] == "pending"),
+                          key=lambda kv: kv[1]["created"])
+            body = ["<h1>Family map accounts</h1>"]
+            body.append("<h2>Waiting for you (%d)</h2>" % len(pend))
+            if not pend:
+                body.append("<p class='muted'>No requests.</p>")
+            for rid, r in pend:
+                fam = s["families"].get(r["family"], {}).get("name", "?")
+                body.append("<div class='card'><b>%s</b> wants to join <b>%s</b> as <code>%s</code>"
+                            "<br><span class='muted'>%s</span><br>"
+                            "<form class='inline' method='post' action='/admin/approve'><input type='hidden' "
+                            "name='id' value='%s'><button>Approve</button></form>"
+                            "<form class='inline' method='post' action='/admin/deny'><input type='hidden' "
+                            "name='id' value='%s'><button class='no'>Deny</button></form></div>"
+                            % (E(r["display"]), E(fam), E(r["username"]), _ago(self.now() - r["created"]),
+                               E(rid), E(rid)))
+            body.append("<h2>Families</h2>")
+            for fid, f in fams:
+                members = sorted((u, m) for u, m in s["members"].items() if m["family"] == fid)
+                invites = [(c, i) for c, i in s["invites"].items() if i["family"] == fid]
+                body.append("<div class='card'><b>%s</b>" % E(f["name"]))
+                for u, m in members:
+                    body.append("<br>%s <code>%s</code> "
+                                "<form class='inline' method='post' action='/admin/relink'><input type='hidden' "
+                                "name='user' value='%s'><button>New setup link</button></form>"
+                                "<form class='inline' method='post' action='/admin/remove'><input type='hidden' "
+                                "name='user' value='%s'><button class='no'>Remove</button></form>"
+                                % (E(m["display"]), E(u), E(u), E(u)))
+                for c, i in invites:
+                    body.append("<p>Invite link, %d use(s) left, until %s:<br><code>%s</code>"
+                                "<form class='inline' method='post' action='/admin/revoke'><input type='hidden' "
+                                "name='code' value='%s'><button class='no'>Revoke</button></form></p>"
+                                % (i["uses_left"], time.strftime("%b %d", time.localtime(i["expires"])),
+                                   E(self.public_base() + "/join/" + c), E(c)))
+                body.append("<form method='post' action='/admin/invite'><input type='hidden' name='family' "
+                            "value='%s'><label for='d-%s'>Days valid</label><input id='d-%s' name='days' "
+                            "type='number' min='1' max='%d' value='7'><label for='u-%s'>Uses</label>"
+                            "<input id='u-%s' name='uses' type='number' min='1' max='%d' value='5'>"
+                            "<button>New invite link</button></form></div>"
+                            % (E(fid), E(fid), E(fid), INVITE_DAYS_MAX, E(fid), E(fid), INVITE_USES_MAX))
+            body.append("<h2>New family</h2><form method='post' action='/admin/family'>"
+                        "<label for='fname'>Name</label><input id='fname' name='name' maxlength='32' required>"
+                        "<button>Create</button></form>")
+        return 200, page("Family map accounts", "".join(body))
+
+    def public_base(self):
+        u = urllib.parse.urlsplit(self.public_url)
+        return "%s://%s" % (u.scheme, u.netloc)
+
+    def admin_post(self, action, form):
+        """Returns (status, html or None, redirect or None)."""
+        now = self.now()
+        with self.store.lock:
+            s = self.store.s
+            if action == "family":
+                name = clean_text(form.get("name", ""), 32)
+                if not name or len(s["families"]) >= 50:
+                    return 400, page("Bad request", "<h1>Give the family a name</h1>"), None
+                s["families"][secrets.token_hex(6)] = {"name": name, "created": now}
+            elif action == "invite":
+                fid = form.get("family", "")
+                try:
+                    days, uses = int(form.get("days", "")), int(form.get("uses", ""))
+                except ValueError:
+                    return 400, page("Bad request", "<h1>Days and uses must be numbers</h1>"), None
+                if fid not in s["families"] or not 1 <= days <= INVITE_DAYS_MAX or not 1 <= uses <= INVITE_USES_MAX:
+                    return 400, page("Bad request", "<h1>Bad invite</h1>"), None
+                s["invites"][secrets.token_urlsafe(16)] = {"family": fid, "expires": now + days * 86400,
+                                                           "uses_left": uses, "created": now}
+            elif action == "revoke":
+                if s["invites"].pop(form.get("code", ""), None) is None:
+                    return 404, page("Not found", "<h1>No such invite</h1>"), None
+            elif action in ("approve", "deny"):
+                r = s["requests"].get(form.get("id", ""))
+                if not r or r["status"] != "pending":
+                    return 404, page("Not found", "<h1>No such request</h1>"), None
+                r["decided"] = now
+                if action == "deny" or r["family"] not in s["families"] or r["username"] in s["members"]:
+                    r["status"] = "denied"
+                else:
+                    pw = secrets.token_urlsafe(18)
+                    s["members"][r["username"]] = {"family": r["family"], "display": r["display"],
+                                                   "pw": hash_password(pw), "created": now}
+                    r["status"], r["deliver"] = "approved", pw
+                    self.store.write_friends()
+            elif action == "remove":
+                u = form.get("user", "")
+                if s["members"].pop(u, None) is None:
+                    return 404, page("Not found", "<h1>No such member</h1>"), None
+                for r in s["requests"].values():
+                    if r["username"] == u:
+                        r.pop("deliver", None)
+                self._uncache(u)
+                self.store.write_friends()
+            elif action == "relink":
+                u = form.get("user", "")
+                m = s["members"].get(u)
+                if not m:
+                    return 404, page("Not found", "<h1>No such member</h1>"), None
+                pw = secrets.token_urlsafe(18)
+                m["pw"] = hash_password(pw)
+                self._uncache(u)
+                for r in s["requests"].values():
+                    if r["username"] == u:
+                        r.pop("deliver", None)
+                token = secrets.token_urlsafe(24)
+                s["requests"][secrets.token_hex(6)] = {"family": m["family"], "username": u,
+                                                       "display": m["display"], "created": now, "decided": now,
+                                                       "status": "approved", "token": sha(token), "deliver": pw}
+                self.store.save()
+                link = self.public_base() + "/join/s/" + token
+                return 200, page("New setup link", "<h1>New setup link for %s</h1><p>Send this to them. It works "
+                                 "once, for 7 days. Their old login stopped working just now.</p><p><code>%s</code></p>"
+                                 "<a class='btn' href='/admin/'>Back</a>" % (E(m["display"]), E(link))), None
+            else:
+                return 404, page("Not found", "<h1>Not found</h1>"), None
+            self.store.save()
+        return 303, None, "/admin/"
+
+    def _uncache(self, user):
+        with self.limits.lock:
+            for k, v in list(self.limits.cache.items()):
+                if v[0] == user:
+                    del self.limits.cache[k]
+
+
+def _ago(sec):
+    sec = int(sec)
+    if sec < 3600:
+        return "%d min ago" % max(1, sec // 60)
+    if sec < 86400:
+        return "%d h ago" % (sec // 3600)
+    return "%d days ago" % (sec // 86400)
+
+
+def make_handler(app, admin):
+    class H(BaseHTTPRequestHandler):
+        server_version = "family-accounts"
+        sys_version = ""
+        timeout = 15
+
+        def log_message(self, *a):  # no request log: paths hold tokens
+            pass
+
+        def _send(self, status, body=None, location=None, headers=()):
+            self.send_response(status)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Content-Security-Policy",
+                             "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
+                             "frame-ancestors 'none'; base-uri 'none'")
+            for k, v in headers:
+                self.send_header(k, v)
+            if location:
+                self.send_header("Location", location)
+            data = (body or "").encode()
+            if body is not None:
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(data)
+
+        def _form(self):
+            if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/x-www-form-urlencoded":
+                return None
+            try:
+                n = int(self.headers.get("Content-Length", ""))
+            except ValueError:
+                return None
+            if not 0 <= n <= MAX_BODY:
+                return None
+            raw = self.rfile.read(n).decode("utf-8", "replace")
+            out = {}
+            for k, v in urllib.parse.parse_qsl(raw, keep_blank_values=True, max_num_fields=8):
+                out.setdefault(k, v[:200])
+            return out
+
+        def do_GET(self):
+            path = urllib.parse.urlsplit(self.path).path
+            if admin:
+                if path in ("/admin", "/admin/"):
+                    return self._send(*app.admin_get(path))
+                return self._send(404, page("Not found", "<h1>Not found</h1>"))
+            if path == "/auth":
+                st, user = app.auth(self.headers.get("Authorization", ""))
+                return self._send(st, "" if st == 200 else None, headers=[("X-FM-User", user)] if user else ())
+            if path == "/healthz":
+                return self._send(200, "")
+            m = re.fullmatch(r"/join/s/([^/]+)", path)
+            if m:
+                return self._send(*app.status(m.group(1)))
+            m = re.fullmatch(r"/join/([^/]+)", path)
+            if m:
+                return self._send(*app.join_get(m.group(1)))
+            return self._send(404, page("Not found", "<h1>Not found</h1>"))
+
+        def do_POST(self):
+            path = urllib.parse.urlsplit(self.path).path
+            form = self._form()
+            if form is None:
+                return self._send(400, page("Bad request", "<h1>Bad request</h1>"))
+            if admin:
+                if app.admin_origin_check and self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin":
+                    return self._send(403, page("Forbidden", "<h1>Forbidden</h1>"))
+                m = re.fullmatch(r"/admin/([a-z]+)", path)
+                if not m:
+                    return self._send(404, page("Not found", "<h1>Not found</h1>"))
+                st, body, loc = app.admin_post(m.group(1), form)
+                return self._send(st, body, loc)
+            m = re.fullmatch(r"/join/([^/]+)", path)
+            if m:
+                st, body, loc = app.join_post(m.group(1), form)
+                return self._send(st, body, loc)
+            return self._send(404, page("Not found", "<h1>Not found</h1>"))
+
+    return H
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--data", required=True, help="state directory (accounts.json, friends.wanted)")
+    ap.add_argument("--public-url", required=True, help="the phones' https URL ending in /pub")
+    ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--public-port", type=int, default=8090)
+    ap.add_argument("--admin-port", type=int, default=8091)
+    a = ap.parse_args(argv)
+    u = urllib.parse.urlsplit(a.public_url)
+    if u.scheme != "https" or not u.hostname or u.path != "/pub" or u.query or u.fragment or u.username:
+        ap.error("--public-url must be https://<host>[:port]/pub")
+    store = Store(os.path.join(a.data, "accounts.json"), os.path.join(a.data, "friends.wanted"))
+    app = App(store, a.public_url)
+    servers = [ThreadingHTTPServer((a.host, a.public_port), make_handler(app, False)),
+               ThreadingHTTPServer((a.host, a.admin_port), make_handler(app, True))]
+    for s in servers:
+        s.daemon_threads = True
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    print("family-accounts: listening", file=sys.stderr, flush=True)
+    try:
+        while True:
+            time.sleep(3600)
+            with store.lock:
+                store.expire()
+    except KeyboardInterrupt:
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,136 @@
+"""End to end with a real Caddy (run.sh calls it when `caddy` is on PATH; docs/CONTRACTS.md §18.9): the accounts
+Caddyfile, the real accounts service and a fake Recorder. A family, an invite, a join, an approval, the one-tap
+setup link, then a phone post that lands under the joined user. Usage: accounts_check.py <Caddyfile-acc> <scratch>"""
+import base64
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+HERE = pathlib.Path(__file__).resolve().parent
+src, tmp = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+ADMIN = "Basic " + base64.b64encode(b"admin:s3cret").decode()
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+
+
+def fail(msg):
+    print("accounts_check: " + msg, file=sys.stderr)
+    sys.exit(1)
+
+
+def req(port, method, path, form=None, headers=None):
+    data = urllib.parse.urlencode(form).encode() if form is not None else None
+    h = {"Content-Type": "application/x-www-form-urlencoded"} if data is not None else {}
+    h.update(headers or {})
+    r = urllib.request.Request("http://127.0.0.1:%d%s" % (port, path), data=data, method=method, headers=h)
+    try:
+        with opener.open(r, timeout=10) as resp:
+            return resp.status, dict(resp.headers), resp.read().decode()
+    except urllib.error.HTTPError as e:
+        body = e.read().decode()
+        e.close()
+        return e.code, dict(e.headers), body
+
+
+def admin(method, path, form=None):
+    return req(19087, method, path, form, {"Authorization": ADMIN, "Sec-Fetch-Site": "same-origin"})
+
+
+hash_ = subprocess.run(["caddy", "hash-password", "--plaintext", "s3cret"], capture_output=True, text=True,
+                       check=True).stdout.strip()
+conf = src.read_text()
+for a, b in (("172.29.17.2:8083", "127.0.0.1:19083"), ("172.29.17.3:8080", "127.0.0.1:19080"),
+             ("172.29.17.5:8090", "127.0.0.1:19090"), ("172.29.17.5:8091", "127.0.0.1:19091")):
+    conf = conf.replace(a, b)
+conf = re.sub(r"^:8086 \{", ":19086 {", conf, flags=re.M)
+conf = re.sub(r"^:8087 \{", ":19087 {", conf, flags=re.M)
+conf = conf.replace("$2a$14$ABCDEFGHIJKLMNOPQRSTUuabcdefghijklmnopqrstuvwxyz01234", hash_)
+(tmp / "Caddyfile.acc").write_text(conf)
+data = tmp / "accdata"
+data.mkdir(exist_ok=True)
+env = dict(os.environ, XDG_DATA_HOME=str(tmp / "d2"), XDG_CONFIG_HOME=str(tmp / "c2"))
+log = open(tmp / "caddy-acc.log", "w")
+procs = [
+    subprocess.Popen([sys.executable, str(HERE / "fake_recorder.py"), "19083"]),
+    subprocess.Popen([sys.executable, "-I", str(HERE.parent / "files" / "family_accounts.py"), "--data", str(data),
+                      "--public-url", "https://box.example.ts.net:8451/pub", "--host", "127.0.0.1",
+                      "--public-port", "19090", "--admin-port", "19091"]),
+    subprocess.Popen(["caddy", "run", "--config", str(tmp / "Caddyfile.acc"), "--adapter", "caddyfile"],
+                     stdout=log, stderr=log, env=env),
+]
+try:
+    for _ in range(100):
+        try:
+            if req(19086, "GET", "/healthz")[0] == 200 and req(19090, "GET", "/healthz")[0] == 200:
+                break
+        except OSError:
+            pass
+        time.sleep(0.1)
+    if req(19087, "GET", "/admin/")[0] != 401:
+        fail("admin pages without the admin login")
+    if req(19086, "GET", "/admin/")[0] != 404 or req(19086, "GET", "/auth")[0] != 404:
+        fail("accounts admin or /auth reachable on the phone site")
+    r = admin("POST", "/admin/family", {"name": "Fam"})
+    if r[0] != 303:
+        fail("create family: %s %s" % (r[0], r[2][:200]))
+    if req(19087, "POST", "/admin/family", {"name": "X"}, {"Authorization": ADMIN, "Sec-Fetch-Site": "cross-site"})[0] != 403:
+        fail("cross-site admin POST accepted")
+    fid = re.search(r"name='family' value='([a-f0-9]{12})'", admin("GET", "/admin/")[2]).group(1)
+    if admin("POST", "/admin/invite", {"family": fid, "days": "7", "uses": "2"})[0] != 303:
+        fail("create invite")
+    code = re.search(r"/join/([A-Za-z0-9_-]{22,})</code>", admin("GET", "/admin/")[2]).group(1)
+    if req(19086, "GET", "/join/" + code)[0] != 200:
+        fail("invite page")
+    if req(19086, "DELETE", "/join/" + code)[0] != 404:
+        fail("other methods on /join")
+    st, hdr, _ = req(19086, "POST", "/join/" + code, {"display": "Sam", "username": "sammy"})
+    if st != 303:
+        fail("join POST: %d" % st)
+    token = hdr["Location"].rsplit("/", 1)[1]
+    if "Waiting" not in req(19086, "GET", "/join/s/" + token)[2]:
+        fail("status before approval")
+    rid = re.search(r"name='id' value='([a-f0-9]{12})'", admin("GET", "/admin/")[2]).group(1)
+    if admin("POST", "/admin/approve", {"id": rid})[0] != 303:
+        fail("approve")
+    body = req(19086, "GET", "/join/s/" + token)[2]
+    cfg = json.loads(base64.b64decode(re.search(r"inline=([A-Za-z0-9+/=]+)", body).group(1)))
+    if (cfg["username"], cfg["url"], cfg["mode"]) != ("sammy", "https://box.example.ts.net:8451/pub", 3):
+        fail("setup link: %r" % {k: v for k, v in cfg.items() if k != "password"})
+    login = "Basic " + base64.b64encode(("sammy:" + cfg["password"]).encode()).decode()
+    want = {"path": "/pub", "u": "sammy", "d": "phone", "auth": None}
+    st, _, out = req(19086, "POST", "/pub?u=bob&d=x", {"x": "1"},
+                     {"Authorization": login, "X-FM-User": "bob", "X-Limit-U": "bob"})
+    if st != 200 or json.loads(out) != want:
+        fail("identity not pinned to the joined user: %s %s" % (st, out))
+    if req(19086, "POST", "/pub", {"x": "1"}, {"X-FM-User": "sammy"})[0] != 401:
+        fail("X-FM-User without a login was trusted")
+    bad = "Basic " + base64.b64encode(b"sammy:nope").decode()
+    if req(19086, "POST", "/pub", {"x": "1"}, {"Authorization": bad})[0] != 401:
+        fail("wrong password not 401")
+    if "already opened" not in req(19086, "GET", "/join/s/" + token)[2]:
+        fail("setup link worked twice")
+    friends = (data / "friends.wanted").read_text()
+    if friends != 'sammy-phone ["sammy/phone"]\n':
+        fail("friends file: %r" % friends)
+    log.flush()
+    text = (tmp / "caddy-acc.log").read_text()
+    if code in text or token in text or cfg["password"] in text:
+        fail("an invite code, status token or password reached Caddy's log")
+    print("accounts_check: passed")
+finally:
+    for p in procs:
+        p.terminate()
+    for p in procs:
+        p.wait(timeout=10)
+    log.close()

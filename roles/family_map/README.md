@@ -54,6 +54,22 @@ A second run is `changed=0`.
   its data before the prune does.
 - **Known limit:** a payload's `topic` member can change the label friends see, not where the point is filed.
 
+## Invite links and approval (optional, §18.9)
+With `family_map_accounts_enabled: true`, people join through links instead of `family_map_phones`:
+1. Open the web map at `https://<ai-box tailnet name>:8452/admin/` (admin login). Create a family, then an invite
+   link (days valid, number of uses). Send the link.
+2. The person opens it, types their name and picks a user name, and keeps the status page it gives them.
+3. You approve on `/admin/`. Their status page turns into a one-tap "Set up OwnTracks" button (works once).
+4. Everyone in a family sees each other. "New setup link" replaces a lost login; "Remove" ends one at once.
+
+```yaml
+family_map_accounts_enabled: true
+family_map_accounts_public_url: https://<ai-box tailnet name>:8451/pub
+family_map_phones: []      # accounts own the logins now
+family_map_friends: {}
+```
+Until Phase 2, invite links and phones work on the tailnet only (each person needs the Tailscale app).
+
 ## Arrive and leave alerts (optional, §18.8)
 `family-map-alerts.service` watches the opted-in phones' new arrive and leave events and pushes "Alice arrived at
 Home" to your devices through Mission Control's notify API on loopback. Places are set in OwnTracks on each phone
@@ -98,5 +114,6 @@ and password. The phone needs the Tailscale app connected in Phase 1.
 
 ## Tests
 `roles/family_map/tests/run.sh` (offline, no root, no Docker): unit tests for the prune script and the plugins, the
-alerts daemon, the preflight on good inputs and 24 refusal cases, template checks, and with `caddy` on PATH the proxy check (including
+alerts daemon and the accounts service, the preflight on good inputs and 31 refusal cases, and with caddy on
+PATH `accounts_check.py`: invite, join, approval and a phone post through a real Caddy and the real service, template checks, and with `caddy` on PATH the proxy check (including
 the optional Tailscale login gate).

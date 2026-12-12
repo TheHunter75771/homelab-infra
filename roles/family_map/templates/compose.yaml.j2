@@ -84,6 +84,48 @@ services:
       recorder:
         condition: service_healthy
 
+{% if family_map_accounts_enabled %}
+  # §18.9: families, invite links and phone logins. Python standard library only, the app file mounted read-only.
+  accounts:
+    <<: *hardening
+    image: "{{ images.python_base }}"
+    container_name: {{ family_map_accounts_container }}
+    user: "{{ family_map_uid }}:{{ family_map_gid }}"
+    command: ["python3", "-I", "/app/family_accounts.py", "--data", "/data", "--public-url", "{{ family_map_accounts_public_url }}",
+              "--public-port", "{{ family_map_accounts_public_port }}", "--admin-port", "{{ family_map_accounts_admin_port }}"]
+    mem_limit: {{ family_map_accounts_mem }}
+    memswap_limit: {{ family_map_accounts_mem }}
+    cpus: 0.5
+    environment:
+      TZ: "{{ family_map_alerts_timezone }}"
+    volumes:
+      - type: bind
+        source: "{{ family_map_accounts_app }}"
+        target: /app/family_accounts.py
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "{{ family_map_accounts_dir }}"
+        target: /data
+        bind:
+          create_host_path: false
+    tmpfs:
+      - /tmp:size={{ family_map_tmpfs_size }},uid={{ family_map_uid }},gid={{ family_map_gid }},mode=0700
+    networks:
+      {{ family_map_network }}:
+        ipv4_address: {{ family_map_accounts_ipv4 }}
+    healthcheck:
+      test: ["CMD", "python3", "-I", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:{{ family_map_accounts_public_port }}/healthz', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    labels:
+      homelab.watch: "true"
+      homelab.config-hash: "{{ family_map_accounts_hash }}"
+
+{% endif %}
   proxy:
     <<: *hardening
     image: "{{ images.caddy }}"
@@ -134,6 +176,10 @@ services:
         condition: service_healthy
       frontend:
         condition: service_healthy
+{% if family_map_accounts_enabled %}
+      accounts:
+        condition: service_healthy
+{% endif %}
 
 networks:
   {{ family_map_network }}:

@@ -66,3 +66,19 @@
   vars: { family_map_alerts_token: short }
 - name: alerts token with a space
   vars: { family_map_alerts_token: "test token not real 0123456789abcdef" }
+- name: accounts on but static phones still declared
+  vars: { family_map_accounts_enabled: true, family_map_accounts_public_url: "https://box.example.ts.net:8451/pub" }
+- name: accounts on without a public URL
+  vars: { family_map_accounts_enabled: true, family_map_phones: [], family_map_friends: {} }
+- name: accounts public URL over http
+  vars:
+    family_map_accounts_enabled: true
+    family_map_phones: []
+    family_map_friends: {}
+    family_map_accounts_public_url: "http://box.example.ts.net:8451/pub"
+- name: accounts on with static friends
+  vars:
+    family_map_accounts_enabled: true
+    family_map_phones: []
+    family_map_friends: { alice: [bob] }
+    family_map_accounts_public_url: "https://box.example.ts.net:8451/pub"

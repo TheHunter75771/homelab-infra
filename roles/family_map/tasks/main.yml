@@ -46,6 +46,16 @@
       --mount type=bind,source=%s,target=/etc/family-map/nginx.conf,readonly
       {{ images.owntracks_frontend }} nginx -t -c /etc/family-map/nginx.conf
 
+- name: Config | the accounts app (§18.9)
+  ansible.builtin.copy:
+    src: family_accounts.py
+    dest: "{{ family_map_accounts_app }}"
+    owner: "{{ family_map_owner }}"
+    group: "{{ family_map_owner }}"
+    mode: "0644"
+    follow: false
+  when: family_map_accounts_enabled | bool
+
 - name: Compose | compose.yaml
   ansible.builtin.template:
     src: compose.yaml.j2
@@ -67,9 +77,13 @@
     wait: true
     wait_timeout: "{{ family_map_compose_wait_timeout }}"
 
+# The friends database comes from host_vars (accounts off) or from the accounts service (on, §18.9).
 - name: Friends database
   ansible.builtin.import_tasks: friends.yml
-  when: not ansible_check_mode
+  when: not ansible_check_mode and not family_map_accounts_enabled | bool
+
+- name: Friends sync from the accounts service
+  ansible.builtin.import_tasks: friends_sync.yml
 
 - name: Retention timer
   ansible.builtin.import_tasks: prune.yml

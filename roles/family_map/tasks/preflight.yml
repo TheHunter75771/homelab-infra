@@ -44,7 +44,7 @@
   ansible.builtin.assert:
     that:
       - family_map_phones is sequence and family_map_phones is not string
-      - family_map_phones | length > 0
+      - (family_map_phones | length > 0) != (family_map_accounts_enabled | bool)
       - family_map_phones | rejectattr('user', 'defined') | list | length == 0
       - family_map_phones | map(attribute='user') | reject('family_map_user') | list | length == 0
       - family_map_phones | map(attribute='user') | unique | list | length == family_map_phones | length
@@ -55,9 +55,10 @@
       - family_map_web_password_hash is match('^\$2[aby]\$1[0-4]\$[./A-Za-z0-9]{53}\Z')
       - family_map_web_tailscale_login is string and family_map_web_tailscale_login is not search('[\s"\\{}]')
     fail_msg: >-
-      family_map_phones must list at least one {user, password_hash}: users are a lower-case letter then letters or digits
-      (at most 32), unique; every hash is bcrypt (cost 10-14) from `caddy hash-password`, never a plain password. The web
-      map needs family_map_web_user and family_map_web_password_hash the same way. Hashes live in the vault.
+      family_map_phones must list at least one {user, password_hash} (and be empty when family_map_accounts_enabled):
+      users are a lower-case letter then letters or digits (at most 32), unique; every hash is bcrypt (cost 10-14)
+      from `caddy hash-password`, never a plain password. The web map needs family_map_web_user and
+      family_map_web_password_hash the same way. Hashes live in the vault.
     quiet: true
   no_log: true
 
@@ -69,7 +70,8 @@
   vars:
     family_map_net_issues: >-
       {{ (family_map_subnet | family_map_net_problems(family_map_gateway,
-          [family_map_recorder_ipv4, family_map_frontend_ipv4, family_map_proxy_ipv4],
+          [family_map_recorder_ipv4, family_map_frontend_ipv4, family_map_proxy_ipv4]
+          + ([family_map_accounts_ipv4] if family_map_accounts_enabled | bool else []),
           family_map_docker_container_range, family_map_docker_pools, family_map_docker_avoid))
          + (family_map_pub_subnet | family_map_net_problems(family_map_pub_gateway, [family_map_pub_proxy_ipv4],
           family_map_docker_container_range, family_map_docker_pools, family_map_docker_avoid + [family_map_subnet])) }}
@@ -115,7 +117,8 @@
     that:
       - family_map_alert_users is sequence and family_map_alert_users is not string
       - family_map_alert_users | length > 0
-      - family_map_alert_users | difference(family_map_users) | length == 0
+      - family_map_accounts_enabled | bool or family_map_alert_users | difference(family_map_users) | length == 0
+      - family_map_alert_users | reject('family_map_user') | list | length == 0
       - family_map_alert_users | unique | length == family_map_alert_users | length
       - family_map_alert_names is mapping
       - family_map_alert_names.keys() | difference(family_map_alert_users) | length == 0
@@ -145,3 +148,19 @@
     quiet: true
   no_log: true
   when: family_map_alerts_enabled | bool
+
+# §18.9: accounts own the phone logins and the friends database, so host_vars must not declare any.
+- name: Preflight | accounts settings
+  ansible.builtin.assert:
+    that:
+      - family_map_friends | length == 0
+      - family_map_accounts_public_url is match('^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/pub\Z')
+      - ([family_map_accounts_public_port, family_map_accounts_admin_port] | map('int') | unique | list | length) == 2
+      - family_map_accounts_public_port | int > 1023 and family_map_accounts_admin_port | int > 1023
+      - family_map_accounts_dir is abs
+    fail_msg: >-
+      With family_map_accounts_enabled, family_map_phones and family_map_friends must be empty (people join through
+      invite links), family_map_accounts_public_url is the phones' https URL ending in /pub
+      (https://<ai-box tailnet name>:8451/pub), and the two accounts ports differ.
+    quiet: true
+  when: family_map_accounts_enabled | bool

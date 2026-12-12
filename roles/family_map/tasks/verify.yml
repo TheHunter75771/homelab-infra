@@ -13,22 +13,29 @@
       - "{{ item.name }}"
   register: family_map_inspect
   changed_when: false
-  loop:
-    - name: "{{ family_map_recorder_container }}"
-      user: "{{ family_map_uid }}:{{ family_map_gid }}"
-      nets: ["{{ family_map_network }}", "{{ family_map_recorder_ipv4 }}", ""]
-      caps: []
-    - name: "{{ family_map_frontend_container }}"
-      user: "{{ family_map_frontend_uid }}:{{ family_map_frontend_gid }}"
-      nets: ["{{ family_map_network }}", "{{ family_map_frontend_ipv4 }}", ""]
-      caps: []
-    - name: "{{ family_map_proxy_container }}"
-      user: "{{ family_map_uid }}:{{ family_map_gid }}"
-      # Go templates range over a map in key order: familymap sorts before familymap-pub.
-      nets: >-
-        {{ ([[family_map_network, family_map_proxy_ipv4], [family_map_pub_network, family_map_pub_proxy_ipv4]]
-            | sort(attribute='0') | flatten) + [''] }}
-      caps: [NET_BIND_SERVICE]
+  loop: "{{ family_map_verify_containers + (family_map_verify_accounts if family_map_accounts_enabled | bool else []) }}"
+  vars:
+    family_map_verify_containers:
+      - name: "{{ family_map_recorder_container }}"
+        user: "{{ family_map_uid }}:{{ family_map_gid }}"
+        nets: ["{{ family_map_network }}", "{{ family_map_recorder_ipv4 }}", ""]
+        caps: []
+      - name: "{{ family_map_frontend_container }}"
+        user: "{{ family_map_frontend_uid }}:{{ family_map_frontend_gid }}"
+        nets: ["{{ family_map_network }}", "{{ family_map_frontend_ipv4 }}", ""]
+        caps: []
+      - name: "{{ family_map_proxy_container }}"
+        user: "{{ family_map_uid }}:{{ family_map_gid }}"
+        # Go templates range over a map in key order: familymap sorts before familymap-pub.
+        nets: >-
+          {{ ([[family_map_network, family_map_proxy_ipv4], [family_map_pub_network, family_map_pub_proxy_ipv4]]
+              | sort(attribute='0') | flatten) + [''] }}
+        caps: [NET_BIND_SERVICE]
+    family_map_verify_accounts:
+      - name: "{{ family_map_accounts_container }}"
+        user: "{{ family_map_uid }}:{{ family_map_gid }}"
+        nets: ["{{ family_map_network }}", "{{ family_map_accounts_ipv4 }}", ""]
+        caps: []
   loop_control:
     label: "{{ item.name }}"
 
@@ -105,6 +112,29 @@
     timeout: 3
   register: family_map_direct
   failed_when: family_map_direct.status | default(-1) != -1
+
+# §18.9: only the invite pages of the accounts service are on the phone site; its admin pages need the admin login.
+- name: Verify | accounts routes (when enabled)
+  ansible.builtin.uri:
+    url: "{{ item.url }}"
+    status_code: "{{ item.status }}"
+  loop:
+    - { url: "http://127.0.0.1:{{ family_map_phone_publish_port }}/auth", status: 404 }
+    - { url: "http://127.0.0.1:{{ family_map_phone_publish_port }}/admin/", status: 404 }
+    - { url: "http://127.0.0.1:{{ family_map_web_publish_port }}/admin/", status: "{{ 403 if family_map_web_tailscale_login else 401 }}" }
+  retries: "{{ family_map_verify_retries }}"
+  delay: "{{ family_map_verify_delay }}"
+  register: family_map_acc_http
+  until: family_map_acc_http is succeeded
+  when: family_map_accounts_enabled | bool
+
+- name: Verify | the last friends sync succeeded (when accounts are on)
+  ansible.builtin.command:
+    argv: [systemctl, show, --property=Result, --value, family-map-friends-sync.service]
+  register: family_map_sync_result
+  changed_when: false
+  failed_when: family_map_sync_result.stdout != 'success'
+  when: family_map_accounts_enabled | bool
 
 - name: Verify | the alerts service is running (when enabled)
   ansible.builtin.command:

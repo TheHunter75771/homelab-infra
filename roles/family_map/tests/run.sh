@@ -9,7 +9,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
-(cd "$here" && "$repo/.venv/bin/python" -m unittest -q test_prune test_filters test_alerts)
+(cd "$here" && "$repo/.venv/bin/python" -m unittest -q test_prune test_filters test_alerts test_accounts)
 tmp="$(mktemp -d --suffix=.family-map)"
 trap '[ -n "${KEEP:-}" ] || rm -rf "$tmp"' EXIT
 export FAMILY_MAP_TEST_NETWORKS="$tmp/networks"
@@ -20,7 +20,7 @@ cd "$repo"
 set +e
 "$repo/.venv/bin/ansible-playbook" -i localhost, -c local "$here/test_family_map.yml" -e "test_tmp=$tmp" \
   -e "family_map_docker_defaults_file=$repo/roles/docker/defaults/main.yml" \
-  -e family_map_caddy_hash=test -e family_map_nginx_hash=test </dev/null >"$tmp/run.log" 2>&1
+  -e family_map_caddy_hash=test -e family_map_nginx_hash=test -e family_map_accounts_hash=test </dev/null >"$tmp/run.log" 2>&1
 rc=$?
 set -e
 tail -n 4 "$tmp/run.log"
@@ -51,5 +51,7 @@ if command -v caddy >/dev/null 2>&1; then
   XDG_DATA_HOME="$tmp/d" XDG_CONFIG_HOME="$tmp/c" caddy validate --config "$tmp/Caddyfile" --adapter caddyfile 2>/dev/null
   XDG_DATA_HOME="$tmp/d" XDG_CONFIG_HOME="$tmp/c" caddy validate --config "$tmp/Caddyfile-ts" --adapter caddyfile 2>/dev/null
   "$here/proxy_check.sh" "$tmp/Caddyfile" "$tmp" "$tmp/Caddyfile-ts"
+  XDG_DATA_HOME="$tmp/d" XDG_CONFIG_HOME="$tmp/c" caddy validate --config "$tmp/Caddyfile-acc" --adapter caddyfile 2>/dev/null
+  "$repo/.venv/bin/python" "$here/accounts_check.py" "$tmp/Caddyfile-acc" "$tmp"
 fi
 echo "family_map: offline tests passed"

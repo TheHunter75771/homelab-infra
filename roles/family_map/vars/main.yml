@@ -28,3 +28,7 @@ family_map_alerts_config:
   token_file: "{{ family_map_alerts_dir }}/alerts-token"
   users: "{{ family_map_alert_users | sort }}"
   names: "{{ family_map_alert_names }}"
+family_map_accounts_container: family-map-accounts
+family_map_accounts_dir: "{{ family_map_dir }}/accounts"
+family_map_accounts_app: "{{ family_map_config_dir }}/family_accounts.py"
+family_map_accounts_hash: "{{ lookup('file', 'family_accounts.py') | hash('sha256') }}"

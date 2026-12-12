@@ -3307,7 +3307,7 @@ after a month of gap-free family use (Phase 3 gate).
 ### 18.1 Modules
 | Module | Owns | Runs |
 |---|---|---|
-| **FM** family map | `roles/family_map/` | compose project `/srv/family-map` on ai-box: `recorder`, `frontend`, `proxy` (Caddy); host timer `family-map-prune.timer`; optional host service `family-map-alerts.service` (18.8) |
+| **FM** family map | `roles/family_map/` | compose project `/srv/family-map` on ai-box: `recorder`, `frontend`, `proxy` (Caddy), optional `accounts` (18.9); host timer `family-map-prune.timer`; optional host service `family-map-alerts.service` (18.8) and `family-map-friends-sync` units (18.9) |
 | Lead | `playbooks/family-map.yml`, versions (three images pinned by digest), this section | |
 
 ### 18.2 Network and exposure (Phase 1: tailnet only, nothing public)
@@ -3381,13 +3381,9 @@ phone's latest point) is kept.
   (`ocat --load=keys`); a kill switch that removes the hostname without touching other services. The web map stays
   on the tailnet.
 - **Phase 2b, families and invite links (Noah 2026-12-12):** "we can create families with invite codes so anyone can
-  join. The codes come with links so anyone can click it and I can approve them to be added." A small join service
-  beside the proxy: Noah creates a family and gets an invite link (random code, expiry, use limit). The link opens a
-  page that asks for a name only; the request waits until **Noah approves** it (Mission Control notify / Web Push).
-  Approval creates that phone's login, encryption key and friends entries (everyone in the same family sees each
-  other), and shows a one-time OwnTracks config link (`owntracks:///config?inline=...`) so setup is one tap. The join
-  page is public, so it is rate limited, reveals nothing about existing members, and a code is useless without
-  approval.
+  join. The codes come with links so anyone can click it and I can approve them to be added", and "let people choose
+  their own usernames when they use the link". Built, see 18.9. Apple-account sign-in was asked for and declined:
+  OwnTracks has no such login, and Sign in with Apple on our own page needs Apple's paid developer program.
 - **Phase 4, alerts (Noah 2026-12-12: "i want the alerts"):** built early, see 18.8 (a host daemon, not a Lua hook:
   the Recorder's network has no route out, by design). Still to come: places defined once and sent to phones in the
   Phase 2b config link, instead of set by hand on each phone.
@@ -3418,6 +3414,33 @@ phone's latest point) is kept.
 - Limits: alerts go to Noah only (Mission Control's devices), not between family members; a place exists only on the
   phone that defined it until the Phase 2b config link carries shared places.
 
+### 18.9 Accounts: families, invite links, approval (module FM; `family_map_accounts_enabled`, default off)
+- **accounts** container (`images.python_base`, `files/family_accounts.py` mounted read-only, stdlib only), uid
+  10210, read-only root, `cap_drop: [ALL]`, internal network `.5`, nothing published, state in
+  `/srv/family-map/accounts` (10210, 0700). Two listeners: public 8090 (`/auth`, `/join/...`) and admin 8091
+  (`/admin/...`).
+- **Proxy:** on the phone site, `POST /pub` uses `forward_auth` to `/auth` instead of the static bcrypt list; the
+  answer's `X-FM-User` (copied over any client value) becomes `X-Limit-U` and is then dropped. The phone site also
+  passes `GET|POST /join/<code>` and `GET /join/s/<token>` (22-64 URL-safe characters) and nothing else of the
+  service. The web map site sends `/admin` and `/admin/*` to the admin listener after the admin login (and the
+  optional Tailscale login). Caddy's log redacts `/join/...` paths, Referer and Location.
+- **Flow:** Noah creates a family and an invite link (1-30 days, 1-20 uses) on `/admin/`. The link's page asks for a
+  name (1-24 characters, cleaned) and a user name the person picks (`^[a-z][a-z0-9]{2,15}$`, not reserved, not taken
+  by a member or a pending request). It answers with a private status link. Noah approves or denies. On approval the
+  service creates the login (password: 18 random bytes, stored only as scrypt n=2^14, r=8), and the status link shows
+  the one-tap OwnTracks link (`owntracks:///config?inline=`: HTTP mode 3, the URL, user name, password, device
+  `phone`, tid) **once**; the plain password is erased when it is shown, or after 7 days. "New setup link" replaces a
+  member's password and makes a new one-time link; "Remove" ends the login at once.
+- **Limits:** 10 failed logins per user name and 300 in total per 15 minutes (then 429); 30 join requests per hour,
+  50 pending, requests expire after 7 days; admin POSTs need `Sec-Fetch-Site: same-origin`. Successful logins are
+  cached 10 minutes so bcrypt-like cost isn't paid on every post.
+- **Friends:** everyone in a family sees everyone else in it, nobody outside. The service writes
+  `friends.wanted` (ocat's dump form); `family-map-friends-sync.path` (+ a 15-minute timer) runs a root oneshot that
+  checks every line strictly, loads only the differences into the Recorder with `ocat`, and fails unless a fresh dump
+  equals the file. With accounts on, `family_map_phones` and `family_map_friends` must be empty and the role's own
+  friends tasks are skipped; switching from static phones means each person joins once through a link.
+- Turning accounts off removes the sync units; the state dir is kept so turning them back on loses nobody.
+
 ### 18.7 Integrator checks (on ai-box)
 - `playbooks/family-map.yml` twice; the second run `changed=0`.
 - The verify tasks pass: users, read-only roots, capabilities, the expected networks, exactly the two loopback
@@ -3433,4 +3456,8 @@ phone's latest point) is kept.
 - Alerts (when enabled): `systemctl is-active family-map-alerts`; a test phone with a place set and crossing it (or
   a hand-posted transition with a fresh `tst` through the proxy) gives one push on Noah's phone and one
   `notify: family-map family-<user>: sent` line in Mission Control's journal (`held for after quiet hours` inside them); the alerts journal holds no place name.
+- Accounts (when enabled): the verify tasks pass (accounts container hardened, `/auth` and `/admin/` on the phone
+  port 404, `/admin/` on the web port asks for the login, the last friends sync `success`). One real join from a
+  phone: invite, request, approve, tap the setup link, the phone posts and sees its family; `ocat --dump=friends`
+  shows the family's lines; Caddy's log holds no invite code or token.
 - An iPhone running OwnTracks in HTTP mode against `https://<ai-box tailnet name>:8451/pub` posts and shows its friend.

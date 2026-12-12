@@ -21,11 +21,20 @@
 		path /pub
 	}
 	handle @pub {
+{% if family_map_accounts_enabled %}
+		# §18.9: the accounts service checks the phone's login and answers with its user name in X-FM-User (a
+		# client-sent X-FM-User is replaced by forward_auth's copy, and dropped before the Recorder).
+		forward_auth {{ family_map_accounts_ipv4 }}:{{ family_map_accounts_public_port }} {
+			uri /auth
+			copy_headers X-FM-User
+		}
+{% else %}
 		basic_auth {
 {% for p in family_map_phones | sort(attribute='user') %}
 			{{ p.user }} {{ p.password_hash }}
 {% endfor %}
 		}
+{% endif %}
 		request_body {
 			max_size 256KB
 		}
@@ -35,11 +44,30 @@
 			-u
 			-d
 		}
+{% if family_map_accounts_enabled %}
+		request_header X-Limit-U {http.request.header.X-FM-User}
+		request_header -X-FM-User
+{% else %}
 		request_header X-Limit-U {http.auth.user.id}
+{% endif %}
 		request_header X-Limit-D {{ family_map_device }}
 		request_header -Authorization
 		reverse_proxy {{ family_map_recorder_ipv4 }}:{{ family_map_recorder_port }}
 	}
+{% if family_map_accounts_enabled %}
+	# Invite pages: GET and POST /join/<code> and GET /join/s/<token>, nothing else of the accounts service.
+	@join {
+		path_regexp join ^/join/(s/)?[A-Za-z0-9_-]{22,64}$
+		method GET POST
+	}
+	handle @join {
+		request_body {
+			max_size 4KB
+		}
+		request_header -Authorization
+		reverse_proxy {{ family_map_accounts_ipv4 }}:{{ family_map_accounts_public_port }}
+	}
+{% endif %}
 	handle {
 		respond 404
 	}
@@ -51,6 +79,10 @@
 				delete u
 				delete d
 			}
+			# Invite codes and status tokens are secrets: never in the log.
+			request>uri regexp ^/join/.* /join/[redacted]
+			request>headers>Referer delete
+			resp_headers>Location delete
 		}
 	}
 }
@@ -68,6 +100,11 @@
 			{{ family_map_web_user }} {{ family_map_web_password_hash }}
 		}
 		request_header -Authorization
+{% if family_map_accounts_enabled %}
+		# §18.9: the accounts admin pages (families, invites, approvals) on their own listener.
+		@accounts path /admin /admin/*
+		reverse_proxy @accounts {{ family_map_accounts_ipv4 }}:{{ family_map_accounts_admin_port }}
+{% endif %}
 		reverse_proxy {{ family_map_frontend_ipv4 }}:{{ family_map_frontend_port }}
 	}
 }

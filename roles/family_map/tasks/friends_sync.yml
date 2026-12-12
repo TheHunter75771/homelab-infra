@@ -1,0 +1,76 @@
+---
+# §18.9: with accounts on, the accounts service writes friends.wanted and this root oneshot loads it into the
+# Recorder (a .path unit on change, plus a timer as a backstop). With accounts off, all of it is removed.
+- name: Friends sync | script and units
+  when: family_map_accounts_enabled | bool
+  block:
+    - name: Friends sync | the script
+      ansible.builtin.copy:
+        src: family_map_friends_sync.py
+        dest: "{{ family_map_friends_sync_bin }}"
+        owner: "{{ family_map_owner }}"
+        group: "{{ family_map_owner }}"
+        mode: "0755"
+        follow: false
+
+    - name: Friends sync | units
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "{{ family_map_unit_dir }}/{{ item }}"
+        owner: "{{ family_map_owner }}"
+        group: "{{ family_map_owner }}"
+        mode: "0644"
+        follow: false
+      loop:
+        - family-map-friends-sync.service
+        - family-map-friends-sync.path
+        - family-map-friends-sync.timer
+      notify: Reload systemd for family map
+
+    - name: Friends sync | units loaded
+      ansible.builtin.meta: flush_handlers
+
+    - name: Friends sync | path and timer enabled and running
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        enabled: true
+        state: started
+      loop:
+        - family-map-friends-sync.path
+        - family-map-friends-sync.timer
+      when: not ansible_check_mode
+
+    # One run now, so a deploy ends in sync (and fails loudly if the file or the database is wrong).
+    - name: Friends sync | run once
+      ansible.builtin.command:
+        argv: [systemctl, start, family-map-friends-sync.service]
+      changed_when: false
+      when: not ansible_check_mode
+
+- name: Friends sync | off
+  when: not family_map_accounts_enabled | bool
+  block:
+    - name: "Friends sync | off: units stopped"
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        enabled: false
+        state: stopped
+      loop:
+        - family-map-friends-sync.path
+        - family-map-friends-sync.timer
+      register: family_map_sync_stop
+      failed_when:
+        - family_map_sync_stop is failed
+        - "'could not find' not in (family_map_sync_stop.msg | default('')) | lower"
+        - "'not found' not in (family_map_sync_stop.msg | default('')) | lower"
+
+    - name: "Friends sync | off: files removed"
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ family_map_unit_dir }}/family-map-friends-sync.service"
+        - "{{ family_map_unit_dir }}/family-map-friends-sync.path"
+        - "{{ family_map_unit_dir }}/family-map-friends-sync.timer"
+        - "{{ family_map_friends_sync_bin }}"
+      notify: Reload systemd for family map

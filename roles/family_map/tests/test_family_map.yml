@@ -127,3 +127,46 @@
         argv: [python3, "{{ playbook_dir }}/../files/family_map_alerts.py", --check, --config,
                "{{ test_tmp }}/alerts.json", --store, "{{ test_tmp }}"]
       changed_when: false
+
+    - name: Accounts on | preflight passes with no static phones
+      ansible.builtin.include_tasks: ../tasks/preflight.yml
+      vars: &acc
+        family_map_accounts_enabled: true
+        family_map_accounts_public_url: https://box.example.ts.net:8451/pub
+        family_map_phones: []
+        family_map_friends: {}
+
+    - name: Accounts on | render
+      vars: *acc
+      ansible.builtin.set_fact:
+        acc_caddyfile: "{{ lookup('template', '../templates/Caddyfile.j2') }}"
+        acc_compose: "{{ lookup('template', '../templates/compose.yaml.j2') | from_yaml }}"
+        acc_sync_unit: "{{ lookup('template', '../templates/family-map-friends-sync.service.j2') }}"
+
+    - name: Accounts on | the contract
+      ansible.builtin.assert:
+        that:
+          - acc_compose.services.accounts.image == images.python_base
+          - acc_compose.services.accounts.read_only is sameas true
+          - acc_compose.services.accounts.cap_drop == ['ALL']
+          - acc_compose.services.accounts.ports is not defined
+          - acc_compose.services.accounts.networks.keys() | list == ['familymap']
+          - acc_compose.services.accounts.user == '10210:10210'
+          - "'https://box.example.ts.net:8451/pub' in acc_compose.services.accounts.command"
+          - acc_compose.services.proxy.depends_on.accounts.condition == 'service_healthy'
+          - acc_caddyfile is search('forward_auth 172\.29\.17\.5:8090')
+          - acc_caddyfile is search('copy_headers X-FM-User')
+          - acc_caddyfile is search('request_header -X-FM-User')
+          - acc_caddyfile is not search('basic_auth \{\n\t\t\talice')
+          - acc_caddyfile is search('reverse_proxy @accounts 172\.29\.17\.5:8091')
+          - acc_caddyfile is search('/join/\[redacted\]')
+          - acc_sync_unit is search('--uid 10210')
+          - caddyfile is not search('forward_auth')
+          - compose.services.accounts is not defined
+        quiet: true
+
+    - name: Accounts on | Caddyfile for run.sh's proxy check
+      ansible.builtin.copy:
+        content: "{{ acc_caddyfile }}"
+        dest: "{{ test_tmp }}/Caddyfile-acc"
+        mode: "0600"

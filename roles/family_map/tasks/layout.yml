@@ -8,6 +8,7 @@
     - "{{ family_map_dir }}"
     - "{{ family_map_config_dir }}"
     - "{{ family_map_store_dir }}"
+    - "{{ family_map_accounts_dir }}"
   register: family_map_layout_stat
 
 - name: Layout | each path is absent or a real directory
@@ -38,3 +39,14 @@
     owner: "{{ family_map_uid }}"
     group: "{{ family_map_gid }}"
     mode: "0700"
+
+# §18.9: the accounts state (password hashes, invites) and the friends file the host loads: that uid only. Kept when
+# accounts are turned off, so turning them back on loses nobody.
+- name: Layout | the accounts state (family map uid, 0700)
+  ansible.builtin.file:
+    path: "{{ family_map_accounts_dir }}"
+    state: directory
+    owner: "{{ family_map_uid }}"
+    group: "{{ family_map_gid }}"
+    mode: "0700"
+  when: family_map_accounts_enabled | bool

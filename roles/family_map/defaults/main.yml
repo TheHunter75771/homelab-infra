@@ -109,3 +109,16 @@ family_map_alerts_max_age_seconds: 900
 family_map_alerts_interval_seconds: 15
 # The time zone of the "at HH:MM" in each alert (the unit's TZ), as Mission Control's mission_control_timezone.
 family_map_alerts_timezone: America/New_York
+
+# --- Accounts: families, invite links, approvals (Noah 2026-12-12: "invite codes ... I can approve them"; §18.9) ---
+# Off: phones are family_map_phones (above). On: the accounts service owns phone logins and the friends database,
+# family_map_phones and family_map_friends must be empty, and people join through invite links you approve on the
+# web map at /admin/.
+family_map_accounts_enabled: false
+# The URL phones post to, as OwnTracks will use it: https://<ai-box tailnet name>:8451/pub (host_vars).
+family_map_accounts_public_url: ""
+family_map_accounts_ipv4: 172.29.17.5
+family_map_accounts_public_port: 8090
+family_map_accounts_admin_port: 8091
+family_map_accounts_mem: 96m
+family_map_friends_sync_bin: /usr/local/libexec/family-map-friends-sync
