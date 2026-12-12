@@ -1,0 +1,14 @@
+---
+# Secret files per service: name under the conf dir -> value. Optional ones are left out when unset, and the
+# unit templates add a LoadCredential line only for the files listed here.
+home_iot_manager_secrets: >-
+  {{ [{'name': 'api-token', 'value': home_iot_api_token},
+      {'name': 'mqtt-username', 'value': home_iot_mqtt_username},
+      {'name': 'mqtt-password', 'value': home_iot_mqtt_password}]
+     + ([{'name': 'tapo-email', 'value': home_iot_tapo_email},
+         {'name': 'tapo-password', 'value': home_iot_tapo_password}]
+        if (home_iot_tapo_email | default('') | length > 0) else []) }}
+home_iot_voice_secrets: >-
+  {{ [{'name': 'iot-api-token', 'value': home_iot_api_token},
+      {'name': 'device-tokens.json', 'value': home_iot_device_tokens | to_json}]
+     + ([{'name': 'navidrome-password', 'value': home_iot_navidrome_password}] if home_iot_music else []) }}

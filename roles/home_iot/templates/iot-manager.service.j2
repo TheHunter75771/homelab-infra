@@ -1,0 +1,55 @@
+# {{ ansible_managed }} (role home_iot, docs/CONTRACTS.md §17). Source: Home-AI iot-manager/deploy/iot-manager.service.
+[Unit]
+Description=Home AI IoT device manager
+After=network-online.target mosquitto.service docker.service
+Wants=network-online.target
+
+[Service]
+User={{ home_iot_manager_user }}
+Group={{ home_iot_manager_user }}
+WorkingDirectory={{ home_iot_app_dir }}/iot-manager
+ExecStart=/usr/bin/node src/main.ts
+Restart=on-failure
+RestartSec=5
+
+Environment=IOT_BIND=127.0.0.1
+Environment=IOT_PORT={{ home_iot_manager_port }}
+Environment=IOT_POLL_MS={{ home_iot_poll_ms }}
+Environment=IOT_DEVICES_FILE=%d/devices_json
+Environment=MQTT_URL={{ home_iot_mqtt_url }}
+LoadCredential=devices_json:{{ home_iot_manager_conf_dir }}/devices.json
+{% for s in home_iot_manager_secrets %}
+LoadCredential={{ s.name | replace('-', '_') }}:{{ home_iot_manager_conf_dir }}/{{ s.name }}
+{% endfor %}
+Environment=IOT_API_TOKEN_FILE=%d/api_token
+Environment=MQTT_USERNAME_FILE=%d/mqtt_username
+Environment=MQTT_PASSWORD_FILE=%d/mqtt_password
+{% if home_iot_manager_secrets | selectattr('name', 'equalto', 'tapo-email') | list %}
+Environment=TAPO_EMAIL_FILE=%d/tapo_email
+Environment=TAPO_PASSWORD_FILE=%d/tapo_password
+{% endif %}
+
+MemoryMax=512M
+TasksMax=64
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

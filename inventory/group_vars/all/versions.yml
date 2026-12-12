@@ -40,6 +40,11 @@ python_packages:
   # role calendar_view asserts the majors, CI installs these exact versions.
   icalendar: "6.3.1"
   recurring_ical_events: "3.8.0"
+  # §17 jarvis-voice on ai-box (role home_iot, files/requirements.lock holds every hashed pin). Preflight checks that
+  # Home-AI's voice-service/requirements.txt names these same versions. aiohttp is the shared pin above.
+  faster_whisper: "1.2.1"
+  piper_tts: "1.9.0"
+  numpy: "2.5.5"
 # Docker apt packages (role docker, docker_install: true). Exact Debian versions from download.docker.com
 # (resolute/stable). They matched the mediaserver's installed set on 2026-10-26; the mediaserver's own Docker is
 # not pinned or held, so a manual upgrade there breaks the match. ai-box installs name=version and holds them.
@@ -56,3 +61,16 @@ ollama_release:
   assets:
     ollama-linux-amd64.tar.zst: "7bedab90dd122661be78798e9f0edf37fccf0cccf2699d2c58ea1a3afdc04b6d"
     ollama-linux-amd64-rocm.tar.zst: "0e45493c905b781108cdce1986dfcdb629b29c829f326ded12fc4abde1299d8e"
+# §17 speech models for jarvis-voice (role home_iot), Hugging Face repos pinned to a commit. Home-AI's
+# scripts/fetch-models.sh downloads exactly these on the controller and records each file's sha256 in
+# scripts/models.sha256 (first download); role home_iot checks both and copies the files to ai-box.
+speech_models:
+  whisper:
+    repo: Systran/faster-whisper-base.en
+    revision: 3d3d5dee26484f91867d81cb899cfcf72b96be6c
+    files: [config.json, model.bin, tokenizer.json, vocabulary.txt]
+  piper:
+    repo: rhasspy/piper-voices
+    revision: 856d185c267ad13c45e707792c8c6fbf5fac01d9
+    path: en/en_US/lessac/medium
+    files: [en_US-lessac-medium.onnx, en_US-lessac-medium.onnx.json]

@@ -1,0 +1,13 @@
+{{ ({
+  'listen_host': lan_ip,
+  'listen_port': home_iot_voice_port | int,
+  'public_base_url': 'http://' ~ lan_ip ~ ':' ~ home_iot_voice_port,
+  'manager_url': 'http://127.0.0.1:' ~ home_iot_manager_port,
+  'timezone': home_iot_timezone,
+  'clip_ttl_s': 600,
+  'max_utterance_s': 25,
+  'stt': home_iot_stt | combine({'model': home_iot_models_dir ~ '/faster-whisper-base.en'}),
+  'tts': {'voice_model': home_iot_models_dir ~ '/' ~ speech_models.piper.files[0]},
+  'brain': {'kind': 'ollama', 'url': home_iot_brain_url, 'model': home_iot_brain_model, 'timeout_s': 90},
+  'alarms': {'state_file': '/var/lib/jarvis-voice/alarms.json', 'ramp_s': 120, 'missed_grace_s': 600},
+} | combine({'music': home_iot_music | combine({'queue_size': 25, 'bitrate': 192})} if home_iot_music else {})) | to_nice_json }}

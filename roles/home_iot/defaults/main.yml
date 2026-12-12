@@ -1,0 +1,69 @@
+---
+# Role home_iot (docs/CONTRACTS.md §17): Noah's room stack from the Home-AI repo on ai-box, beside Home Assistant.
+#   iot-manager   Node daemon, 127.0.0.1:8099 (REST + SSE), talks to the bulbs, the plug and Mosquitto
+#   jarvis-voice  Python service, lan_ip:8093, speech in from room nodes, replies out through the manager
+# Mosquitto and Home Assistant are NOT managed here (their role is local-only on ai-box). This role only checks
+# that Mosquitto listens where the manager and the nodes need it (preflight).
+
+# --- Inventory (host_vars, git-ignored) ---
+# lan_ip, lan_iface, tailnet_ip: ai-box's own (already set for other roles).
+# home_iot_lan_clients: LAN addresses (one IPv4 each, the fixed DHCP leases) allowed to reach Mosquitto 1883 and the
+#   voice service 8093: every room node, plus gaming_pc_lan_ip while the tower stands in as a fake node for testing.
+#   group_vars/ai_servers turns this list into firewall_allow_rules. Empty: no LAN rule, nothing from the LAN.
+home_iot_lan_clients: []
+
+# --- Vault (inventory/host_vars/ai-box/vault.yml) ---
+# home_iot_api_token        the manager's bearer token, 24+ chars (openssl rand -hex 24)
+# home_iot_mqtt_password    Mosquitto password of user home_iot_mqtt_username (Noah creates it, docs/runbooks/home-iot.md)
+# home_iot_device_tokens    {"room-audio-1": "<openssl rand -hex 24>"}: one token per node, the same one goes on the node
+# home_iot_devices          the devices.json "devices" list (Feit bulbs with Tuya local keys, the Tapo plug); [] = MQTT only
+# home_iot_tapo_email / home_iot_tapo_password   TP-Link account, only when a Tapo device is listed
+
+# --- Source (the controller's checkout of the Home-AI repo; nothing is fetched from GitHub on ai-box) ---
+home_iot_src: "{{ (playbook_dir ~ '/../../Home-AI') | realpath }}"
+home_iot_repo_dir: "{{ (role_path ~ '/../..') | realpath }}"
+home_iot_build_dir: "{{ home_iot_repo_dir }}/.build/home-iot"
+
+# --- Layout on ai-box ---
+home_iot_app_dir: /opt/home-ai               # iot-manager/ and voice-service/ only, root-owned, read-only to services
+home_iot_venv: /opt/jarvis-voice-venv
+home_iot_models_dir: /opt/jarvis-voice-models   # not secret; root-owned, world-readable
+home_iot_manager_user: iot
+home_iot_voice_user: jvoice
+home_iot_manager_conf_dir: /etc/iot-manager
+home_iot_voice_conf_dir: /etc/jarvis-voice
+
+# --- Node.js (Ubuntu archive; npm stays off the host, dependencies are built on the controller) ---
+home_iot_packages: [nodejs, python3-venv, rsync]
+home_iot_node_major: 22
+home_iot_node_min_minor: 18                  # 22.18 runs TypeScript directly (type stripping on by default)
+
+# --- Runtime ---
+home_iot_manager_port: 8099
+home_iot_voice_port: 8093
+home_iot_mqtt_url: mqtt://127.0.0.1:1883
+home_iot_mqtt_username: iot-manager
+home_iot_poll_ms: 30000
+home_iot_timezone: "{{ timezone }}"
+# Questions (not room commands) go to the GPU broker's `assistant` alias, published on tailnet_ip (role ai_stack).
+home_iot_brain_url: "http://{{ tailnet_ip }}:{{ ai_stack_broker_port | default(11434) }}"
+home_iot_brain_model: assistant
+# Music through Navidrome on the media server. null = off. To turn it on:
+#   {navidrome_url: "http://<mediaserver tailnet ip>:4533", username: jarvis}  and vault home_iot_navidrome_password
+home_iot_music: null
+home_iot_stt:
+  compute_type: int8
+  cpu_threads: 2
+  language: en
+  beam_size: 1
+home_iot_voice_memory_max: 2G
+
+# Restart the services when the code or config changes. false: converge only, the operator restarts.
+home_iot_restart: true
+# Read-only checks at the end (health, MQTT connected, a typed "what time is it" round trip when a node is online).
+home_iot_verify: true
+
+# One dotted-quad IPv4 address (no prefix). ansible.utils is not a dependency of this repo.
+home_iot_ipv4_re: '^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$'
+# Where fetch-models.sh put the models on the controller (scripts/dev-up.sh uses .dev/models in the checkout).
+home_iot_models_src: "{{ home_iot_src }}/.dev/models"

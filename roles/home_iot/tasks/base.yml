@@ -1,0 +1,46 @@
+---
+- name: Base | Node.js, python3-venv and rsync from the Ubuntu archive
+  ansible.builtin.apt:
+    name: "{{ home_iot_packages }}"
+    state: present
+    install_recommends: false
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Base | Node.js version
+  ansible.builtin.command:
+    argv: [/usr/bin/node, --version]
+  register: home_iot_node_version
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Base | Node.js is 22.18 or newer (the manager runs TypeScript directly)
+  ansible.builtin.assert:
+    that:
+      - home_iot_node_version.stdout is match('^v[0-9]+[.][0-9]+[.][0-9]+$')
+      - home_iot_node_version.stdout[1:] is version(home_iot_node_major ~ '.' ~ home_iot_node_min_minor, '>=')
+    fail_msg: >-
+      Need Node.js {{ home_iot_node_major }}.{{ home_iot_node_min_minor }} or newer from the Ubuntu archive, got
+      {{ home_iot_node_version.stdout | default('none') }}.
+    quiet: true
+  when: not ansible_check_mode
+
+- name: Base | python3 is 3.14 (files/requirements.lock holds cp314 wheels)
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -c, "import sys; print('%d.%d' % sys.version_info[:2])"]
+  register: home_iot_py_version
+  changed_when: false
+  failed_when: home_iot_py_version.stdout != '3.14'
+  check_mode: false
+
+- name: Base | service accounts (no login, no home of their own)
+  ansible.builtin.user:
+    name: "{{ item.name }}"
+    system: true
+    shell: /usr/sbin/nologin
+    home: "{{ item.home }}"
+    create_home: false
+  loop:
+    - { name: "{{ home_iot_manager_user }}", home: "{{ home_iot_app_dir }}" }
+    - { name: "{{ home_iot_voice_user }}", home: /var/lib/jarvis-voice }

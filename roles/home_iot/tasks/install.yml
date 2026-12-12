@@ -1,0 +1,120 @@
+---
+# Code: only iot-manager/ and voice-service/ go to ai-box, root-owned and read-only to the services.
+- name: Install | code directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ home_iot_app_dir }}"
+    - "{{ home_iot_app_dir }}/iot-manager"
+    - "{{ home_iot_app_dir }}/voice-service"
+    - "{{ home_iot_models_dir }}"
+    - "{{ home_iot_models_dir }}/faster-whisper-base.en"
+
+- name: Install | iot-manager code
+  ansible.posix.synchronize:
+    src: "{{ home_iot_src }}/iot-manager/"
+    dest: "{{ home_iot_app_dir }}/iot-manager/"
+    delete: true
+    checksum: true
+    times: false
+    owner: false
+    group: false
+    perms: true
+    rsync_path: "{{ ansible_become_exe | default('sudo') }} -n rsync"
+    rsync_opts: [--exclude=node_modules/, --exclude=.git/, --exclude=/test/, --exclude=devices.json, "--chmod=D0755,F0644"]
+  notify: Restart iot-manager
+
+- name: Install | iot-manager production dependencies (built on the controller)
+  ansible.posix.synchronize:
+    src: "{{ home_iot_build_dir }}/iot-manager/node_modules/"
+    dest: "{{ home_iot_app_dir }}/iot-manager/node_modules/"
+    delete: true
+    checksum: true
+    times: false
+    owner: false
+    group: false
+    perms: true
+    rsync_path: "{{ ansible_become_exe | default('sudo') }} -n rsync"
+    rsync_opts: ["--chmod=D0755,F0644"]
+  notify: Restart iot-manager
+
+- name: Install | voice-service code
+  ansible.posix.synchronize:
+    src: "{{ home_iot_src }}/voice-service/"
+    dest: "{{ home_iot_app_dir }}/voice-service/"
+    delete: true
+    checksum: true
+    times: false
+    owner: false
+    group: false
+    perms: true
+    rsync_path: "{{ ansible_become_exe | default('sudo') }} -n rsync"
+    rsync_opts:
+      [--exclude=.venv/, --exclude=__pycache__/, --exclude=.pytest_cache/, --exclude=/tests/, --exclude=state/,
+       --exclude=models/, --exclude=config.json, --exclude=tokens.json, "--chmod=D0755,F0644"]
+  notify: Restart jarvis-voice
+
+# The venv: exactly files/requirements.lock (hashed, wheels only, no dependency resolution).
+- name: Install | the hashed lock on the host
+  ansible.builtin.copy:
+    src: requirements.lock
+    dest: "{{ home_iot_app_dir }}/voice-requirements.lock"
+    owner: root
+    group: root
+    mode: "0644"
+  register: home_iot_lock
+
+- name: Install | venv exists
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -m, venv, "{{ home_iot_venv }}"]
+    creates: "{{ home_iot_venv }}/bin/python"
+  register: home_iot_venv_made
+
+- name: Install | the lock the venv was last built from
+  ansible.builtin.slurp:
+    src: "{{ home_iot_venv }}/.lock-stamp"
+  register: home_iot_venv_stamp
+  failed_when: false
+
+- name: Install | venv packages from the lock
+  ansible.builtin.command:
+    argv:
+      - "{{ home_iot_venv }}/bin/python"
+      - -m
+      - pip
+      - install
+      - --disable-pip-version-check
+      - --no-input
+      - --require-hashes
+      - --only-binary=:all:
+      - --no-deps
+      - -r
+      - "{{ home_iot_app_dir }}/voice-requirements.lock"
+  when: home_iot_venv_stamp.content | default('') | b64decode | trim != home_iot_lock.checksum | default('none')
+  changed_when: true
+  notify: Restart jarvis-voice
+
+# Written only after pip succeeded: a half-finished install is retried on the next run.
+- name: Install | venv stamp (the lock's sha1 it was built from)
+  ansible.builtin.copy:
+    content: "{{ home_iot_lock.checksum | default('') }}\n"
+    dest: "{{ home_iot_venv }}/.lock-stamp"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install | speech models (from the controller, checksummed in build.yml)
+  ansible.builtin.copy:
+    src: "{{ home_iot_models_src }}/{{ item.split('|')[1] }}"
+    dest: "{{ home_iot_models_dir }}/{{ item.split('|')[1] }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ home_iot_model_files }}"
+  loop_control:
+    label: "{{ item.split('|')[1] }}"
+  notify: Restart jarvis-voice

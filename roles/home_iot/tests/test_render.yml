@@ -1,0 +1,99 @@
+---
+# Offline render test for role home_iot (no root, nothing applied): the unit files and the voice config are
+# rendered with documentation-range identifiers and fake secrets, then checked.
+#   ansible-playbook -i localhost, -c local roles/home_iot/tests/test_render.yml </dev/null 2>&1 | cat
+- name: Render home_iot templates
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - ../defaults/main.yml
+    - ../vars/main.yml
+    - ../../../inventory/group_vars/all/main.yml
+    - ../../../inventory/group_vars/all/versions.yml
+  vars:
+    home_iot_repo_dir: "{{ playbook_dir }}/../../.."
+    tpl_dir: "{{ playbook_dir | dirname }}/templates"
+    out: "{{ lookup('env', 'TMPDIR') | default('/tmp', true) }}/home_iot_render"
+    lan_ip: 192.0.2.10
+    tailnet_ip: 100.64.0.10
+    home_iot_api_token: "{{ 'a' * 48 }}"
+    home_iot_mqtt_password: "{{ 'b' * 24 }}"
+    home_iot_device_tokens: {room-audio-1: "{{ 'c' * 48 }}"}
+    home_iot_devices: []
+  tasks:
+    - name: Output directory
+      ansible.builtin.file:
+        path: "{{ out }}"
+        state: directory
+        mode: "0700"
+
+    - name: Render (no Tapo, no music)
+      ansible.builtin.template:
+        src: "{{ tpl_dir }}/{{ item }}.j2"
+        dest: "{{ out }}/{{ item }}"
+        mode: "0600"
+      loop: [iot-manager.service, jarvis-voice.service, jarvis-voice-config.json]
+
+    - name: Read back
+      ansible.builtin.set_fact:
+        mgr: "{{ lookup('ansible.builtin.file', out ~ '/iot-manager.service') }}"
+        voice: "{{ lookup('ansible.builtin.file', out ~ '/jarvis-voice.service') }}"
+        cfg: "{{ lookup('ansible.builtin.file', out ~ '/jarvis-voice-config.json') | from_json }}"
+
+    - name: The units carry only the credentials that exist, and the voice unit can import its package
+      ansible.builtin.assert:
+        that:
+          - "'LoadCredential=api_token:/etc/iot-manager/api-token' in mgr"
+          - "'LoadCredential=mqtt_password:/etc/iot-manager/mqtt-password' in mgr"
+          - "'LoadCredential=devices_json:/etc/iot-manager/devices.json' in mgr"
+          - "'tapo' not in mgr"
+          - "'Environment=IOT_BIND=127.0.0.1' in mgr"
+          - "'LoadCredential=iot_api_token:/etc/jarvis-voice/iot-api-token' in voice"
+          - "'LoadCredential=device_tokens:/etc/jarvis-voice/device-tokens.json' in voice"
+          - "'navidrome' not in voice"
+          - "'-s -P -B -m jarvis_voice' in voice"
+          - "' -I ' not in voice"
+          - "'HF_HUB_OFFLINE=1' in voice"
+          - "'a' * 48 not in mgr ~ voice"
+
+    - name: The voice config listens on the LAN, uses the local models and no music
+      ansible.builtin.assert:
+        that:
+          - cfg.listen_host == '192.0.2.10'
+          - cfg.public_base_url == 'http://192.0.2.10:8093'
+          - cfg.manager_url == 'http://127.0.0.1:8099'
+          - cfg.stt.model == '/opt/jarvis-voice-models/faster-whisper-base.en'
+          - cfg.tts.voice_model == '/opt/jarvis-voice-models/en_US-lessac-medium.onnx'
+          - cfg.brain.url == 'http://100.64.0.10:11434'
+          - "'music' not in cfg"
+          - "'device_tokens_file' not in cfg"
+
+    - name: Render with Tapo and music on
+      ansible.builtin.template:
+        src: "{{ tpl_dir }}/{{ item }}.j2"
+        dest: "{{ out }}/full-{{ item }}"
+        mode: "0600"
+      loop: [iot-manager.service, jarvis-voice.service, jarvis-voice-config.json]
+      vars:
+        home_iot_tapo_email: tapo@example.invalid
+        home_iot_tapo_password: "{{ 'd' * 16 }}"
+        home_iot_music: {navidrome_url: "http://100.64.0.30:4533", username: jarvis}
+        home_iot_navidrome_password: "{{ 'e' * 16 }}"
+
+    - name: Optional credentials and music appear only when set
+      ansible.builtin.assert:
+        that:
+          - "'LoadCredential=tapo_email:/etc/iot-manager/tapo-email' in full_mgr"
+          - "'Environment=TAPO_PASSWORD_FILE=%d/tapo_password' in full_mgr"
+          - "'LoadCredential=navidrome_password:/etc/jarvis-voice/navidrome-password' in full_voice"
+          - full_cfg.music.username == 'jarvis'
+          - full_cfg.music.queue_size == 25
+      vars:
+        full_mgr: "{{ lookup('ansible.builtin.file', out ~ '/full-iot-manager.service') }}"
+        full_voice: "{{ lookup('ansible.builtin.file', out ~ '/full-jarvis-voice.service') }}"
+        full_cfg: "{{ lookup('ansible.builtin.file', out ~ '/full-jarvis-voice-config.json') | from_json }}"
+
+    - name: Clean up
+      ansible.builtin.file:
+        path: "{{ out }}"
+        state: absent
