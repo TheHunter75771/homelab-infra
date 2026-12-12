@@ -129,7 +129,8 @@
       With family_map_alerts_enabled, family_map_alert_users must list declared phones (each person agreed), once
       each; family_map_alert_names maps some of them to 1-24 printable characters (no double spaces or spaces at
       the ends); the URL is Mission Control on
-      loopback (http://127.0.0.1:<port>/api/notify); max age 60-86400 s, interval 2-300 s.
+      loopback (http://127.0.0.1:<port>/api/notify); max age 60-86400 s, interval 2-300 s; the time zone an
+      Area/City name such as America/New_York.
     quiet: true
   when: family_map_alerts_enabled | bool
 

@@ -103,7 +103,7 @@ def message(user, names, event, place, tst):
     who = names.get(user) or user.capitalize()
     verb = "arrived at" if event == "enter" else "left"
     title = clean_text("%s %s %s" % (who, verb, place), MAX_TITLE)
-    # The body carries the event's own time (host time zone). It also keeps Mission Control's dedupe (same sender,
+    # The body carries the event's own time (the unit's TZ, family_map_alerts_timezone). It also keeps Mission Control's dedupe (same sender,
     # tag, title and body within 30 minutes) from swallowing a real second arrival at the same place.
     body = time.strftime("at %H:%M", time.localtime(tst))
     # One tag per person: a newer alert about the same person replaces the older one on the phone.
