@@ -7,6 +7,7 @@ import pathlib
 import re
 import tempfile
 import threading
+import time
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -150,6 +151,20 @@ class MessageTest(unittest.TestCase):
         self.assertEqual((m["title"], m["tag"], m["url"]), ("Alice arrived at Home", "family-alice", "/"))
         self.assertRegex(m["body"], r"^at \d\d:\d\d$")
         self.assertEqual(alerts.message("bob", {"bob": "Dad"}, "leave", "Work", NOW)["title"], "Dad left Work")
+
+    def test_body_uses_the_units_time_zone(self):
+        old = os.environ.get("TZ")
+        try:
+            os.environ["TZ"] = "America/New_York"
+            time.tzset()
+            # 2026-12-12T03:40:00Z is 22:40 the evening before in New York (EST).
+            self.assertEqual(alerts.message("alice", {}, "enter", "Home", NOW)["body"], "at 22:40")
+        finally:
+            if old is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = old
+            time.tzset()
 
     def test_two_arrivals_differ_for_mission_controls_dedupe(self):
         a = alerts.message("alice", {}, "enter", "Home", NOW)

@@ -107,3 +107,5 @@ family_map_alerts_url: "http://127.0.0.1:8097/api/notify"
 # A transition older than this (an offline phone catching up) doesn't alert.
 family_map_alerts_max_age_seconds: 900
 family_map_alerts_interval_seconds: 15
+# The time zone of the "at HH:MM" in each alert (the unit's TZ), as Mission Control's mission_control_timezone.
+family_map_alerts_timezone: America/New_York

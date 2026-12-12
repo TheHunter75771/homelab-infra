@@ -54,6 +54,12 @@
   vars: { family_map_alert_names: { alice: "Ally " } }
 - name: alerts name with a zero-width space
   vars: { family_map_alert_names: { alice: "Al\u200bly" } }
+- name: alerts directory moved to /etc
+  vars: { family_map_alerts_dir: /etc }
+- name: alerts directory moved while alerts are off
+  vars: { family_map_alerts_dir: /etc, family_map_alerts_enabled: false }
+- name: alerts time zone not a zone name
+  vars: { family_map_alerts_timezone: "UTC; rm" }
 - name: alerts to a non-loopback URL
   vars: { family_map_alerts_url: "http://192.0.2.10:8097/api/notify" }
 - name: alerts token too short

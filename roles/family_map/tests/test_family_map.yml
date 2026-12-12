@@ -101,6 +101,7 @@
           - alerts_unit is search('ProtectSystem=strict')
           - alerts_unit is not search('ReadWritePaths')
           - alerts_unit is search('--max-age 900 --interval 15')
+          - alerts_unit is search('Environment=TZ=America/New_York\n')
           - family_map_alerts_config.url == 'http://127.0.0.1:8097/api/notify'
           - family_map_alerts_config.token_file == '/etc/family-map/alerts-token'
           - family_map_alerts_config.users == ['alice']

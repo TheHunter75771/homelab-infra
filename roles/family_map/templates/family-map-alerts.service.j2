@@ -9,6 +9,7 @@ After=docker.service network.target
 Type=simple
 User={{ family_map_uid }}
 Group={{ family_map_gid }}
+Environment=TZ={{ family_map_alerts_timezone }}
 ExecStartPre={{ family_map_alerts_bin }} --check --config {{ family_map_alerts_dir }}/alerts.json --store {{ family_map_store_dir }}
 ExecStart={{ family_map_alerts_bin }} --config {{ family_map_alerts_dir }}/alerts.json --store {{ family_map_store_dir }} --max-age {{ family_map_alerts_max_age_seconds }} --interval {{ family_map_alerts_interval_seconds }}
 Restart=on-failure
