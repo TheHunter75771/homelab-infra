@@ -3307,7 +3307,7 @@ after a month of gap-free family use (Phase 3 gate).
 ### 18.1 Modules
 | Module | Owns | Runs |
 |---|---|---|
-| **FM** family map | `roles/family_map/` | compose project `/srv/family-map` on ai-box: `recorder`, `frontend`, `proxy` (Caddy); host timer `family-map-prune.timer` |
+| **FM** family map | `roles/family_map/` | compose project `/srv/family-map` on ai-box: `recorder`, `frontend`, `proxy` (Caddy); host timer `family-map-prune.timer`; optional host service `family-map-alerts.service` (18.8) |
 | Lead | `playbooks/family-map.yml`, versions (three images pinned by digest), this section | |
 
 ### 18.2 Network and exposure (Phase 1: tailnet only, nothing public)
@@ -3388,9 +3388,30 @@ phone's latest point) is kept.
   other), and shows a one-time OwnTracks config link (`owntracks:///config?inline=...`) so setup is one tap. The join
   page is public, so it is rate limited, reveals nothing about existing members, and a code is useless without
   approval.
-- **Phase 4, alerts (Noah 2026-12-12: "i want the alerts"):** a Recorder Lua hook forwards arrive and leave events
-  (`transition` messages) to Noah's existing Web Push path; places are defined once and sent to phones in the
-  config link.
+- **Phase 4, alerts (Noah 2026-12-12: "i want the alerts"):** built early, see 18.8 (a host daemon, not a Lua hook:
+  the Recorder's network has no route out, by design). Still to come: places defined once and sent to phones in the
+  Phase 2b config link, instead of set by hand on each phone.
+
+### 18.8 Arrive and leave alerts (Noah 2026-12-12: "i want the alerts"; module FM)
+- Phones send `_type: transition` (`event` enter or leave, `desc` the place name) when they cross one of **their own**
+  places. The Recorder writes each to the phone's `.rec` file like any point.
+- `family-map-alerts.service` (host, uid 10210, `files/family_map_alerts.py`, stdlib only) polls the `.rec` files of
+  the **opted-in** users (`family_map_alert_users`, each person asked first) every 15 s and sends each new transition
+  to Mission Control's `POST /api/notify` on `127.0.0.1:8097` with its own sender token (`family-map`, 12.31), which
+  pushes "Alice arrived at Home" / "Alice left Home" to Noah's subscribed devices. Tag `family-<user>`: a newer alert
+  about the same person replaces the older one. Mission Control's dedupe, rate limit and quiet hours apply.
+- Only fresh events alert: the event's own time within 15 minutes of now and at most 5 minutes ahead. It starts at
+  the end of every existing file (no replay on restart), reads files that appear later from their start, re-anchors a
+  file the prune replaced, and alerts each (user, time, event, place) once.
+- Place names come from phones: control, format and line-break characters are removed and the name is cut to 40
+  characters before it reaches a push. The daemon logs only counts and HTTP outcomes, never a name or place.
+- Sandbox: read-only everywhere (`ProtectSystem=strict`, no write path), `IPAddressAllow=localhost` only, no
+  capabilities, `@system-service` syscalls, 64 MB. Its token is `/etc/family-map/alerts-token` root:10210 0640, from
+  the vault, `no_log`. Config `alerts.json` is exactly `{url, token_file, users, names}` and the daemon refuses
+  anything else (a loopback http URL only). `family_map_alerts_enabled: false` (default) stops the service and
+  removes the unit, script, config and token.
+- Limits: alerts go to Noah only (Mission Control's devices), not between family members; a place exists only on the
+  phone that defined it until the Phase 2b config link carries shared places.
 
 ### 18.7 Integrator checks (on ai-box)
 - `playbooks/family-map.yml` twice; the second run `changed=0`.
@@ -3404,4 +3425,7 @@ phone's latest point) is kept.
 - `tailscale serve status` shows :8451 and :8452 to the loopback ports; neither answers from the LAN; a family
   phone reaches :8451 and not :8452.
 - `systemctl start family-map-prune.service` succeeds on a store with a seeded two-month-old `.rec` file and removes it.
+- Alerts (when enabled): `systemctl is-active family-map-alerts`; a test phone with a place set and crossing it (or
+  a hand-posted transition with a fresh `tst` through the proxy) gives one push on Noah's phone and one
+  `notify: family-map ... accepted` line in Mission Control's journal; the alerts journal holds no place name.
 - An iPhone running OwnTracks in HTTP mode against `https://<ai-box tailnet name>:8451/pub` posts and shows its friend.

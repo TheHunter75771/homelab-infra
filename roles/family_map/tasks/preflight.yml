@@ -101,3 +101,38 @@
       A family map subnet overlaps existing Docker networks: {{ family_map_host_overlaps | join(', ') }}. Pick another /28
       (the subnet, its gateway and its container addresses).
     quiet: true
+
+# §18.8: alerts only for phones that exist and whose owner agreed; Mission Control on loopback only.
+- name: Preflight | alerts settings
+  ansible.builtin.assert:
+    that:
+      - family_map_alert_users is sequence and family_map_alert_users is not string
+      - family_map_alert_users | length > 0
+      - family_map_alert_users | difference(family_map_users) | length == 0
+      - family_map_alert_users | unique | length == family_map_alert_users | length
+      - family_map_alert_names is mapping
+      - family_map_alert_names.keys() | difference(family_map_alert_users) | length == 0
+      - family_map_alert_names.values() | reject('string') | list | length == 0
+      - family_map_alert_names.values() | reject('match', '^[^\x00-\x1f\x7f]{1,24}\Z') | list | length == 0
+      - family_map_alerts_url is match('^http://(127\.0\.0\.1|\[::1\]):[0-9]{1,5}/api/notify\Z')
+      - family_map_alerts_max_age_seconds | int >= 60 and family_map_alerts_max_age_seconds | int <= 86400
+      - family_map_alerts_interval_seconds | int >= 2 and family_map_alerts_interval_seconds | int <= 300
+      - family_map_alerts_dir is abs and family_map_alerts_bin is abs
+    fail_msg: >-
+      With family_map_alerts_enabled, family_map_alert_users must list declared phones (each person agreed), once
+      each; family_map_alert_names maps some of them to 1-24 printable characters; the URL is Mission Control on
+      loopback (http://127.0.0.1:<port>/api/notify); max age 60-86400 s, interval 2-300 s.
+    quiet: true
+  when: family_map_alerts_enabled | bool
+
+- name: Preflight | alerts token (vault)
+  ansible.builtin.assert:
+    that:
+      - family_map_alerts_token is string
+      - family_map_alerts_token is match('^[\x21-\x7e]{32,256}\Z')
+    fail_msg: >-
+      family_map_alerts_token must be 32-256 visible ASCII characters from the vault, the same value as
+      mission_control_notify_tokens['family-map'].
+    quiet: true
+  no_log: true
+  when: family_map_alerts_enabled | bool

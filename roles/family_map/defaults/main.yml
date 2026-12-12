@@ -89,3 +89,21 @@ family_map_docker_defaults_file: "{{ role_path }}/../docker/defaults/main.yml"
 family_map_owner: root
 family_map_unit_dir: /etc/systemd/system
 family_map_prune_bin: /usr/local/libexec/family-map-prune
+family_map_alerts_bin: /usr/local/libexec/family-map-alerts
+family_map_alerts_dir: /etc/family-map
+
+# --- Arrive and leave alerts (Noah 2026-12-12: "i want the alerts"; §18.8) ---
+# A host daemon reads the opted-in phones' new transition lines and sends each one to Mission Control's notify API,
+# which pushes it to Noah's subscribed devices. Off until a token exists and at least one person has agreed.
+family_map_alerts_enabled: false
+# Opt-in list: only these phones' arrive and leave events alert. Ask each person first.
+family_map_alert_users: []
+# Optional friendly names in the alert ("Dad arrived at Home"), {user: name}. Default: the user name, capitalised.
+family_map_alert_names: {}
+# VAULT ONLY: the sender token; the same value is mission_control_notify_tokens['family-map'] for ai-box.
+family_map_alerts_token: ""
+# Mission Control on loopback (role mission_control's listen port). Loopback http only.
+family_map_alerts_url: "http://127.0.0.1:8097/api/notify"
+# A transition older than this (an offline phone catching up) doesn't alert.
+family_map_alerts_max_age_seconds: 900
+family_map_alerts_interval_seconds: 15

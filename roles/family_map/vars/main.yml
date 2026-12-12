@@ -22,3 +22,9 @@ family_map_docker_pools: >-
 family_map_docker_avoid: >-
   {{ [docker_dns_bip | default('172.17.0.1/16')]
      + (docker_address_pools_avoid | default(family_map_docker_role_defaults.docker_address_pools_avoid | default([]))) }}
+# The alerts daemon's config (files/family_map_alerts.py load_config: exactly these keys).
+family_map_alerts_config:
+  url: "{{ family_map_alerts_url }}"
+  token_file: "{{ family_map_alerts_dir }}/alerts-token"
+  users: "{{ family_map_alert_users | sort }}"
+  names: "{{ family_map_alert_names }}"

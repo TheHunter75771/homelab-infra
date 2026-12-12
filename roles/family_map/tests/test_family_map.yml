@@ -20,6 +20,7 @@
         compose: "{{ lookup('template', '../templates/compose.yaml.j2') | from_yaml }}"
         nginx: "{{ lookup('template', '../templates/nginx.conf.j2') }}"
         unit: "{{ lookup('template', '../templates/family-map-prune.service.j2') }}"
+        alerts_unit: "{{ lookup('template', '../templates/family-map-alerts.service.j2') }}"
 
     - name: Write the Caddyfile for run.sh's caddy validate (when a caddy binary is available)
       ansible.builtin.copy:
@@ -91,3 +92,37 @@
           - unit is search('PrivateNetwork=yes')
           - unit is search('ReadWritePaths=-/srv/family-map/store/rec\n')
         quiet: true
+
+    - name: The alerts unit and config
+      ansible.builtin.assert:
+        that:
+          - alerts_unit is search('User=10210')
+          - alerts_unit is search('IPAddressDeny=any\nIPAddressAllow=localhost\n')
+          - alerts_unit is search('ProtectSystem=strict')
+          - alerts_unit is not search('ReadWritePaths')
+          - alerts_unit is search('--max-age 900 --interval 15')
+          - family_map_alerts_config.url == 'http://127.0.0.1:8097/api/notify'
+          - family_map_alerts_config.token_file == '/etc/family-map/alerts-token'
+          - family_map_alerts_config.users == ['alice']
+          - family_map_alerts_config.names.alice == 'Ally' and family_map_alerts_config.names | length == 1
+          - family_map_alerts_config.keys() | sort == ['names', 'token_file', 'url', 'users']
+        quiet: true
+
+    - name: The rendered alerts config passes the daemon's own check
+      ansible.builtin.copy:
+        content: "{{ family_map_alerts_config | combine({'token_file': test_tmp ~ '/alerts-token'}) | to_nice_json }}"
+        dest: "{{ test_tmp }}/alerts.json"
+        mode: "0600"
+
+    - name: Token for the daemon check
+      ansible.builtin.copy:
+        content: "{{ family_map_alerts_token }}\n"
+        dest: "{{ test_tmp }}/alerts-token"
+        mode: "0600"
+      no_log: true
+
+    - name: Daemon --check
+      ansible.builtin.command:
+        argv: [python3, "{{ playbook_dir }}/../files/family_map_alerts.py", --check, --config,
+               "{{ test_tmp }}/alerts.json", --store, "{{ test_tmp }}"]
+      changed_when: false

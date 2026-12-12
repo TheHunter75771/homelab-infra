@@ -106,6 +106,12 @@
   register: family_map_direct
   failed_when: family_map_direct.status | default(-1) != -1
 
+- name: Verify | the alerts service is running (when enabled)
+  ansible.builtin.command:
+    argv: [systemctl, is-active, family-map-alerts.service]
+  changed_when: false
+  when: family_map_alerts_enabled | bool
+
 - name: Verify | the retention timer is active
   ansible.builtin.command:
     argv: [systemctl, is-active, family-map-prune.timer]

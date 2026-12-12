@@ -1,6 +1,7 @@
 ---
 # Role family_map (docs/CONTRACTS.md §18). Order: checks -> layout (symlink-guarded) -> config files -> compose.yaml
-# (validated by docker compose) -> up --wait -> the friends database -> the retention timer -> read-only checks.
+# (validated by docker compose) -> up --wait -> the friends database -> the retention timer -> the alerts service
+# (when enabled) -> read-only checks.
 # A re-run is changed=0: files change only with their inputs, compose acts only on a real difference, and the
 # friends database is loaded only when its dump differs from the declared lines.
 
@@ -72,6 +73,9 @@
 
 - name: Retention timer
   ansible.builtin.import_tasks: prune.yml
+
+- name: Arrive and leave alerts
+  ansible.builtin.import_tasks: alerts.yml
 
 - name: Read-only checks after start
   ansible.builtin.include_tasks: verify.yml

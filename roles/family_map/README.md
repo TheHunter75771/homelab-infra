@@ -26,6 +26,8 @@ Phase 1 is tailnet only: nothing here is reachable from the internet.
    longer declared are deleted. Any stderr from the load fails the run, and a fresh dump must equal the declared lines.
    Skipped in check mode.
 6. **Retention:** `/usr/local/libexec/family-map-prune` plus `family-map-prune.service` and `.timer`.
+6b. **Alerts** (when `family_map_alerts_enabled`): `/usr/local/libexec/family-map-alerts`, `/etc/family-map/` (config
+   and token, root:10210 0640), `family-map-alerts.service` enabled and running. Off: all of it removed.
 7. **Checks:** field-limited `docker inspect` of every container (user, read-only root, capabilities, networks), the
    exact loopback publishes, that the host can't reach the Recorder, and the proxy's answers (healthz 200, `POST /pub` without a login 401, everything else on
    the phone port 404, the web map 401).
@@ -50,6 +52,25 @@ A second run is `changed=0`.
 - **Removing a phone** removes its login and friends entry; delete `store/{last,rec,cards}/<user>` by hand to drop
   its data before the prune does.
 - **Known limit:** a payload's `topic` member can change the label friends see, not where the point is filed.
+
+## Arrive and leave alerts (optional, §18.8)
+`family-map-alerts.service` watches the opted-in phones' new arrive and leave events and pushes "Alice arrived at
+Home" to your devices through Mission Control's notify API on loopback. Places are set in OwnTracks on each phone
+(Regions); the place name is what the alert says.
+
+To turn it on:
+1. Ask each person. Only list people who agreed.
+2. Make a token: `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`. Put it in the vault twice: as
+   `mission_control_notify_tokens['family-map']` (role mission_control) and as `family_map_alerts_token` here.
+3. Converge Mission Control first (`mission_control` on ai-box), then this role with:
+```yaml
+family_map_alerts_enabled: true
+family_map_alert_users: [<name>, ...]          # declared phones whose owners agreed
+family_map_alert_names: { <name>: <shown name> }  # optional, 1-24 characters
+family_map_alerts_token: "{{ vault_family_map_alerts_token }}"
+```
+Turning it off (`false`) stops the service and deletes its unit, script, config and token. Mission Control's quiet
+hours hold non-urgent alerts until they end.
 
 ## Host vars (git-ignored) and the vault
 ```yaml
@@ -76,5 +97,5 @@ and password. The phone needs the Tailscale app connected in Phase 1.
 
 ## Tests
 `roles/family_map/tests/run.sh` (offline, no root, no Docker): unit tests for the prune script and the plugins, the
-preflight on good inputs and 15 refusal cases, template checks, and with `caddy` on PATH the proxy check (including
+alerts daemon, the preflight on good inputs and 22 refusal cases, template checks, and with `caddy` on PATH the proxy check (including
 the optional Tailscale login gate).

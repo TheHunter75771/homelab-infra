@@ -42,3 +42,17 @@
   vars: { family_map_web_tailscale_login: 'a" }' }
 - name: same name for both networks
   vars: { family_map_pub_network: familymap }
+- name: alerts for someone who is not a phone
+  vars: { family_map_alert_users: [alice, mallory] }
+- name: alerts on with nobody opted in
+  vars: { family_map_alert_users: [] }
+- name: alerts name for someone not opted in
+  vars: { family_map_alert_names: { bob: Bobby } }
+- name: alerts name with a newline
+  vars: { family_map_alert_names: { alice: "Al\nice" } }
+- name: alerts to a non-loopback URL
+  vars: { family_map_alerts_url: "http://192.0.2.10:8097/api/notify" }
+- name: alerts token too short
+  vars: { family_map_alerts_token: short }
+- name: alerts token with a space
+  vars: { family_map_alerts_token: "test token not real 0123456789abcdef" }

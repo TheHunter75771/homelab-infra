@@ -2,3 +2,9 @@
 - name: Reload systemd for family map
   ansible.builtin.systemd_service:
     daemon_reload: true
+
+- name: Restart family map alerts
+  ansible.builtin.systemd_service:
+    name: family-map-alerts.service
+    state: restarted
+  when: family_map_alerts_enabled | bool
