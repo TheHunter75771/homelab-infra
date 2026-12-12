@@ -4,6 +4,7 @@
 The Recorder appends each point to <store>/rec/<user>/<device>/YYYY-MM.rec, one line per point, starting with an
 ISO-8601 UTC timestamp. This script:
   * never touches the current month's file (the Recorder appends to it), so history can run up to 31 days;
+  * also checks later months' files, which only a phone with its clock ahead creates;
   * also skips any file modified in the last hour: the Recorder files a point by the phone's own timestamp, so a
     phone that was offline appends to an older month's file when it reconnects;
   * checks size and mtime before and after reading, and leaves the file for the next run if it changed meanwhile;
@@ -90,9 +91,11 @@ def run(store, days, now):
             if not m or os.path.islink(path) or not os.path.isfile(path):
                 counts["skipped"] += 1
                 continue
-            if name >= current:
+            if name == current:
                 counts["kept"] += 1
                 continue
+            # A later month's file only exists when a phone's clock is ahead: every line is after the cutoff, so only
+            # the future ceiling can drop anything there.
             try:
                 counts[prune_file(path, cutoff, now)] += 1
             except OSError as exc:

@@ -3327,7 +3327,10 @@ after a month of gap-free family use (Phase 3 gate).
 - **Tailnet policy (private copy, Lead):** family phones (today `tag:family`, which may reach only ai-box:8080 per
   12.29) get one more grant, ai-box `tcp:8451`, and nothing else. `tcp:8452` is for `group:admins` only. Optional
   second factor on the web map: `family_map_web_tailscale_login` (host_vars) makes Caddy require serve's
-  `Tailscale-User-Login` header to equal Noah's login before the password, as Mission Control does.
+  `Tailscale-User-Login` header to equal Noah's login before the password, as Mission Control does. A process on
+  ai-box can forge that header on 127.0.0.1:8087, so it is a second factor only; the password stays required.
+- `--check` on a fresh ai-box fails at the config and prune-script steps (their directories don't exist yet); this is
+  accepted, as for the gaming PC. Check mode is meaningful once the first real run has happened.
 
 ### 18.3 Containers (all: read-only root, `cap_drop: [ALL]`, `no-new-privileges`, mem and pids limits, healthcheck, `homelab.watch`)
 - **recorder** (`images.owntracks_recorder`): uid/gid `10210`, store bind `/srv/family-map/store` (10210, 0700), tmpfs
@@ -3369,7 +3372,7 @@ after a month of gap-free family use (Phase 3 gate).
 therefore never touches the current month's file, skips any file modified in the last hour, compares size and mtime
 before reading and again before the atomic rename (a change means: leave it for tomorrow), deletes an older month's
 file whose lines are all past the cutoff, rewrites the rest, and drops lines stamped more than a day in the future
-(a wrong phone clock). History lives 30 to 31 days; a late upload can briefly outlive that by a day. `last/` (each
+(a wrong phone clock; it lands in a later month's file, which the script also checks). History lives 30 to 31 days; a late upload can briefly outlive that by a day. `last/` (each
 phone's latest point) is kept.
 
 ### 18.6 Later phases (design only; not built)
@@ -3393,7 +3396,8 @@ phone's latest point) is kept.
 - `playbooks/family-map.yml` twice; the second run `changed=0`.
 - The verify tasks pass: users, read-only roots, capabilities, the expected networks, exactly the two loopback
   publishes, no host route to the Recorder; `/healthz` 200, `POST /pub` without a login 401, `GET /pub` and
-  `/api/0/list` on the phone port 404, the web map 401.
+  `/api/0/list` on the phone port 404; the web map 401 (403 without the Tailscale login when
+  `family_map_web_tailscale_login` is set, then 401 with it).
 - `docker logs family-map-recorder` after a test post shows no coordinates.
 - With a test login: `POST /pub?u=other&d=x` with a location lands under the **login's** user and `phone`, not
   `other/x`; the reply lists only that phone's friends.

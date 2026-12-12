@@ -97,10 +97,17 @@ class PruneTest(unittest.TestCase):
         self.assertEqual(self.run_prune(), 0)
         self.assertTrue(p.exists())
 
-    def test_far_future_lines_dropped(self):
-        p = self.write("2026-11.rec", "2026-11-20T00:00:00Z", "2027-03-01T00:00:00Z")
+    def test_far_future_file_dropped(self):
+        # A phone with its clock months ahead: the Recorder files by the phone's timestamp, so 2027-03.rec.
+        p = self.write("2027-03.rec", "2027-03-01T00:00:00Z")
         self.assertEqual(self.run_prune(), 0)
-        self.assertEqual(p.read_text(), line("2026-11-20T00:00:00Z"))
+        self.assertFalse(p.exists())
+
+    def test_next_month_within_a_day_kept(self):
+        # A clock a few hours ahead around midnight on the 31st is normal, not an error.
+        p = self.write("2027-01.rec", "2026-12-13T01:00:00Z")
+        self.assertEqual(self.run_prune(), 0)
+        self.assertTrue(p.exists())
 
     def test_changed_during_read_left_for_next_run(self):
         p = self.write("2026-11.rec", "2026-11-01T00:00:00Z", "2026-11-20T00:00:00Z")

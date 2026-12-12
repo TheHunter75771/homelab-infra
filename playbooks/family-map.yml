@@ -1,6 +1,6 @@
 ---
 # Family map on ai-box (docs/CONTRACTS.md §18): OwnTracks Recorder + Frontend behind a Caddy login proxy, loopback
-# only. Phones and the web map reach it through `tailscale serve` (the :8446 and :8448 handlers are declared in
+# only. Phones and the web map reach it through `tailscale serve` (the :8451 and :8452 handlers are declared in
 # ai_control_serve_extra_handlers, host_vars, and applied by playbooks/ai-control.yml). Run as the operator account.
 - name: Family map (ai-box)
   hosts: ai_servers

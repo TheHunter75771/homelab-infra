@@ -73,7 +73,8 @@
     fail_msg: "Unexpected publishes: {{ family_map_ports.results | map(attribute='stdout') | list }}"
     quiet: true
 
-# The phone port answers 401 without a login, 404 for anything but POST /pub, and the web map asks for a login.
+# The phone port answers 401 without a login, 404 for anything but POST /pub, and the web map asks for a login
+# (403 first when family_map_web_tailscale_login is set and the request lacks that login).
 - name: Verify | the proxy refuses what it must
   ansible.builtin.uri:
     url: "{{ item.url }}"
@@ -81,12 +82,17 @@
     status_code: "{{ item.status }}"
     body_format: raw
     body: "{{ item.body | default(omit) }}"
+    headers: "{{ item.headers | default({}) }}"
   loop:
     - { url: "http://127.0.0.1:{{ family_map_phone_publish_port }}/healthz", method: GET, status: 200 }
     - { url: "http://127.0.0.1:{{ family_map_phone_publish_port }}/pub", method: POST, status: 401, body: "{}" }
     - { url: "http://127.0.0.1:{{ family_map_phone_publish_port }}/pub", method: GET, status: 404 }
     - { url: "http://127.0.0.1:{{ family_map_phone_publish_port }}/api/0/list", method: GET, status: 404 }
-    - { url: "http://127.0.0.1:{{ family_map_web_publish_port }}/", method: GET, status: 401 }
+    - { url: "http://127.0.0.1:{{ family_map_web_publish_port }}/", method: GET,
+        status: "{{ 403 if family_map_web_tailscale_login else 401 }}" }
+    # With the right Tailscale login (or none configured) the password is still asked for.
+    - { url: "http://127.0.0.1:{{ family_map_web_publish_port }}/", method: GET, status: 401,
+        headers: { Tailscale-User-Login: "{{ family_map_web_tailscale_login | default('', true) }}" } }
   retries: "{{ family_map_verify_retries }}"
   delay: "{{ family_map_verify_delay }}"
   register: family_map_http
