@@ -3484,6 +3484,26 @@ runs in both modes.
   four headers are on the API, `config.json` and a 404. `tests/test_family_map.yml` checks the rendered
   compose and Caddyfile in both modes; `refusal_cases.yml` refuses an unknown `family_map_web_ui`.
 
+### 18.11 Families, join and setup pages, map details (Noah 2026-12-13: "let me name familys/groups", "more features")
+- **Families:** each has a name and a colour (one of 8 fixed colours, stored as an index). The admin page creates,
+  renames and recolours them. Older state without a colour shows the first colour.
+- **families.json:** the admin listener answers `GET /admin/families.json` (admin key required, like every admin path)
+  with each family's id, name, colour and its members' user and chosen names. The web map site proxies only
+  `GET /families.json` to it, rewritten to that exact path, behind the web map's login, with the site's headers; the
+  Recorder's own headers and the accounts service's are dropped. With accounts off, Caddy answers
+  `{"families": []}`. Names are data: the map writes them with `textContent` only.
+- **Join page:** shows the family's colour and the members' initials and count, never their names (an invite link can
+  be passed on). A store button for the visitor's phone (App Store or Google Play, both when unknown, from the
+  User-Agent).
+- **Setup page:** iPhone or Android permission steps, a "check it works" step and what gets shared. A clear desktop
+  browser (Windows, Macintosh, X11, ChromeOS in the User-Agent) is told to open the page on the phone, and the
+  one-time setup link is not spent; `?here=1` shows it anyway (iPads asking for desktop sites say Macintosh).
+- **Web map:** family filter chips and grouping, each person's chosen name, a details card (updated, battery and
+  charging, accuracy, speed, altitude, address, coordinates with copy, a link to the spot on openstreetmap.org), and
+  a day timeline: stops (within 150 m for 5 min or more, named from the Recorder's `inregions` when present) and
+  trips (distance, time, top speed), a summary and play-back. Everything is computed in the browser from
+  `api/0/locations`.
+
 ### 18.7 Integrator checks (on ai-box)
 - `playbooks/family-map.yml` twice; the second run `changed=0`.
 - The verify tasks pass: users, read-only roots, capabilities, the expected networks, exactly the two loopback
@@ -3506,5 +3526,6 @@ runs in both modes.
   phone: invite, request, approve, tap the setup link, the phone posts and sees its family; `ocat --dump=friends`
   shows the family's lines; Caddy's log holds no invite code or token.
 - Web map (18.10): with the login, `https://<ai-box tailnet name>:8452/` shows everyone's last place; `api/0/list`
-  is 404; the browser console shows no CSP errors.
+  is 404; the browser console shows no CSP errors. With accounts on, `/families.json` lists the families (18.11)
+  and the people list is grouped by them.
 - An iPhone running OwnTracks in HTTP mode against `https://<ai-box tailnet name>:8451/pub` posts and shows its friend.

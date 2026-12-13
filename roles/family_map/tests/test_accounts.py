@@ -349,6 +349,87 @@ class AdminTest(Base):
         self.assertEqual(self.app.admin_post("approve", {"id": rid})[0], 404)
 
 
+class FamilyLookTest(Base):
+    """§18.9 + §18.10: family names and colours, families.json for the web map, the join and setup pages."""
+    IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148"
+    ANDROID = "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36"
+    DESKTOP = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36"
+
+    def test_rename_and_colour(self):
+        fid = self.family("Hunters")
+        self.assertEqual(self.app.admin_post("rename", {"family": fid, "name": "The Hunters", "color": "3"})[0], 303)
+        self.assertEqual((self.store.s["families"][fid]["name"], self.store.s["families"][fid]["color"]),
+                         ("The Hunters", 3))
+        for form in ({"family": fid, "name": "x", "color": "8"}, {"family": fid, "name": "x", "color": "-1"},
+                     {"family": fid, "name": "x", "color": "red"}, {"family": fid, "name": "\n", "color": "1"},
+                     {"family": "nope", "name": "x", "color": "1"}):
+            self.assertIn(self.app.admin_post("rename", form)[0], (400, 404), form)
+        self.assertEqual(self.store.s["families"][fid]["name"], "The Hunters")
+        self.assertEqual(self.app.admin_post("family", {"name": "Other", "color": "9"})[0], 400)
+
+    def test_old_family_without_colour_still_renders(self):
+        fid = self.family()
+        del self.store.s["families"][fid]["color"]
+        self.assertEqual(self.app.admin_get("/admin/")[0], 200)
+        self.assertEqual(json.loads(self.app.families_json()[1])["families"][0]["color"], acc.FAMILY_COLORS[0])
+
+    def test_families_json(self):
+        fid, _, _ = self.approve_flow(display="<b>Sam</b>")
+        self.app.admin_post("rename", {"family": fid, "name": "Hunters & co", "color": "2"})
+        st, body = self.app.families_json()
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(body), {"families": [{"id": fid, "name": "Hunters & co",
+                         "color": acc.FAMILY_COLORS[2], "members": [{"user": "sammy", "name": "<b>Sam</b>"}]}]})
+        self.assertNotIn("pw", body)
+
+    def test_family_names_escaped_everywhere(self):
+        fid = self.family("<script>x</script>")
+        code = self.invite(fid)
+        for body in (self.app.admin_get("/admin/")[1], self.app.join_get(code)[1]):
+            self.assertNotIn("<script>x", body)
+            self.assertIn("&lt;script&gt;x", body)
+
+    def test_join_shows_initials_not_names(self):
+        fid, _, _ = self.approve_flow(user="kayanna", display="Kayanna")
+        body = self.app.join_get(self.invite(fid))[1]
+        self.assertIn(">KA<", body)
+        self.assertIn("1 person is already here", body)
+        self.assertNotIn("Kayanna", body)
+
+    def test_store_links_follow_the_phone(self):
+        code = self.invite(self.family())
+        ios, android, other = (self.app.join_get(code, ua)[1] for ua in (self.IPHONE, self.ANDROID, self.DESKTOP))
+        self.assertIn(acc.APP_STORE, ios)
+        self.assertNotIn(acc.PLAY_STORE, ios)
+        self.assertIn(acc.PLAY_STORE, android)
+        self.assertNotIn(acc.APP_STORE, android)
+        self.assertIn(acc.APP_STORE, other)
+        self.assertIn(acc.PLAY_STORE, other)
+
+    def test_desktop_does_not_spend_the_setup_link(self):
+        fid = self.family()
+        st, _, loc = self.join(self.invite(fid))
+        rid = list(self.store.s["requests"])[0]
+        self.app.admin_post("approve", {"id": rid})
+        token = loc.rsplit("/", 1)[1]
+        st, body = self.app.status(token, self.DESKTOP)
+        self.assertIn("Open this on your phone", body)
+        self.assertNotIn("owntracks://", body)
+        self.assertIn("deliver", self.store.s["requests"][rid])
+        st, body = self.app.status(token, self.IPHONE)
+        self.assertIn("owntracks://", body)
+        self.assertIn("Always Allow", body)
+        self.assertNotIn("Unrestricted", body)
+        self.assertIn("What gets shared", body)
+
+    def test_desktop_can_insist(self):
+        fid = self.family()
+        st, _, loc = self.join(self.invite(fid))
+        self.app.admin_post("approve", {"id": list(self.store.s["requests"])[0]})
+        st, body = self.app.status(loc.rsplit("/", 1)[1], self.DESKTOP, True)
+        self.assertIn("owntracks://", body)
+
+
 class HttpTest(Base):
     """The two listeners over real HTTP: the public one never serves admin paths, the admin one never public ones."""
 
@@ -378,6 +459,24 @@ class HttpTest(Base):
         self.assertEqual(self.req(adm, "GET", "/auth", headers=ADMIN_HDR)[0], 404)
         self.assertEqual(self.req(adm, "GET", "/join/" + "A" * 22, headers=ADMIN_HDR)[0], 404)
         self.assertEqual(self.req(adm, "GET", "/admin/", headers=ADMIN_HDR)[0], 200)
+
+    def test_families_json_over_http(self):
+        self.approve_flow()
+        pub, adm = self.serve(False), self.serve(True)
+        st, hdr, body = self.req(adm, "GET", "/admin/families.json", headers=ADMIN_HDR)
+        self.assertEqual((st, hdr["Content-Type"]), (200, "application/json"))
+        self.assertEqual(json.loads(body)["families"][0]["members"][0]["user"], "sammy")
+        self.assertEqual(self.req(adm, "GET", "/admin/families.json")[0], 403)
+        self.assertEqual(self.req(pub, "GET", "/admin/families.json")[0], 404)
+
+    def test_status_reads_user_agent_and_here(self):
+        fid = self.family()
+        st, _, loc = self.join(self.invite(fid))
+        self.app.admin_post("approve", {"id": list(self.store.s["requests"])[0]})
+        pub = self.serve(False)
+        desk = {"User-Agent": FamilyLookTest.DESKTOP}
+        self.assertNotIn("owntracks://", self.req(pub, "GET", loc, headers=desk)[2])
+        self.assertIn("owntracks://", self.req(pub, "GET", loc + "?here=1", headers=desk)[2])
 
     def test_admin_needs_the_key(self):
         adm = self.serve(True)

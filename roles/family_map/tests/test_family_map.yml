@@ -163,6 +163,8 @@
           - acc_caddyfile is search('reverse_proxy 172\.29\.17\.5:8091')
           - acc_caddyfile is not search('reverse_proxy @accounts')
           - acc_caddyfile is search('multi_regexp')
+          - acc_caddyfile is search('rewrite \* /admin/families\.json')
+          - caddyfile is search('respond @fam `\{"families"')
           - "'127.0.0.1:8088:8088' in acc_compose.services.proxy.ports"
           - acc_compose.services.proxy.ports | length == 3
           - "'/run/family-map/admin.key' in acc_compose.services.accounts.command"

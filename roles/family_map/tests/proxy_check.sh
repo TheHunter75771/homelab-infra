@@ -42,7 +42,9 @@ for raw in '/api/0/list/../last' '/api/0/list/..%2flast' '/view/../api/0/last' '
 done
 got="$(curl -s -u admin:s3cret 'http://127.0.0.1:19087/api/0/locations?user=a&from=2026-01-01T00:00:00')"
 case "$got" in '{"path": "/api/0/locations?user=a&from=2026-01-01T00:00:00", '*) ;; *) fail "api/0/locations not proxied: $got" ;; esac
-for u in /api/0/last /config.json /nope; do
+[ "$(curl -s -u admin:s3cret http://127.0.0.1:19087/families.json)" = '{"families": []}' ] || fail "families.json without accounts"
+[ "$(code http://127.0.0.1:19087/families.json)" = 401 ] || fail "families.json without login not 401"
+for u in /api/0/last /config.json /families.json /nope; do
   h="$(curl -s -D - -o /dev/null -u admin:s3cret "http://127.0.0.1:19087$u" | tr -d '\r' | tr '[:upper:]' '[:lower:]')"
   case "$h" in *"cache-control: no-store"*"x-content-type-options: nosniff"*|*"x-content-type-options: nosniff"*"cache-control: no-store"*) ;; *) fail "headers missing on $u" ;; esac
   echo "$h" | grep -q "^content-security-policy: default-src 'none'" || fail "CSP missing on $u"

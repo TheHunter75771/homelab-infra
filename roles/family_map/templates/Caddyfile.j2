@@ -152,6 +152,26 @@
 		}
 		@cfg path /config.json
 		respond @cfg `{"adminPort": {{ family_map_serve_admin_port if family_map_accounts_enabled else 'null' }}}` 200
+		# Family names, colours and members' names for the map (§18.10), from the accounts admin listener.
+		@fam {
+			method GET
+			path /families.json
+		}
+{% if family_map_accounts_enabled %}
+		handle @fam {
+			rewrite * /admin/families.json
+			request_header X-FM-Admin {file./run/family-map/admin.key}
+			reverse_proxy {{ family_map_accounts_ipv4 }}:{{ family_map_accounts_admin_port }} {
+				header_down -Cache-Control
+				header_down -X-Content-Type-Options
+				header_down -Referrer-Policy
+				header_down -Content-Security-Policy
+				header_down -X-Frame-Options
+			}
+		}
+{% else %}
+		respond @fam `{"families": []}` 200
+{% endif %}
 		root * /srv/web
 		file_server
 {% else %}

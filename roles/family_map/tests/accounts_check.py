@@ -58,7 +58,7 @@ conf = re.sub(r"^:8087 \{", ":19087 {", conf, flags=re.M)
 conf = re.sub(r"^:8088 \{", ":19088 {", conf, flags=re.M)
 key = tmp / "admin.key"
 key.write_text(os.urandom(32).hex())
-if conf.count("{file./run/family-map/admin.key}") != 1:
+if conf.count("{file./run/family-map/admin.key}") != 2:   # the admin site and the map's families.json
     fail("the admin key placeholder")
 conf = conf.replace("{file./run/family-map/admin.key}", "{file.%s}" % key)
 conf = conf.replace("$2a$14$ABCDEFGHIJKLMNOPQRSTUuabcdefghijklmnopqrstuvwxyz01234", hash_)
@@ -138,6 +138,21 @@ try:
         fail("wrong password not 401")
     if "already opened" not in req(19086, "GET", "/join/s/" + token)[2]:
         fail("setup link worked twice")
+    # §18.10: the web map gets family names and members through its own site, with the admin login only.
+    st, hdr, out = req(19087, "GET", "/families.json", headers={"Authorization": ADMIN})
+    fam = json.loads(out)["families"] if st == 200 else None
+    if not fam or fam[0]["name"] != "Fam" or fam[0]["members"] != [{"user": "sammy", "name": "Sam"}]:
+        fail("families.json on the map site: %s %s" % (st, out[:200]))
+    if hdr.get("Content-Security-Policy", "").count("default-src") != 1 or hdr.get("Cache-Control") != "no-store":
+        fail("families.json headers: %r" % hdr)
+    if req(19087, "GET", "/families.json")[0] != 401:
+        fail("families.json without the login")
+    if req(19086, "GET", "/families.json")[0] != 404:
+        fail("families.json on the phone site")
+    if req(19087, "GET", "/admin/families.json", headers={"Authorization": ADMIN})[0] != 404:
+        fail("the admin path reachable on the map site")
+    if req(19087, "POST", "/families.json", {"x": "1"}, {"Authorization": ADMIN})[0] != 404:
+        fail("POST families.json")
     friends = (data / "friends.wanted").read_text()
     if friends != 'sammy-phone ["sammy/phone"]\n':
         fail("friends file: %r" % friends)

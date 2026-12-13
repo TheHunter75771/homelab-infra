@@ -9,7 +9,8 @@ Two listeners, both on the family map's internal network and reached only throug
       POST /join/<code>          files a join request; answers with a private status link.
       GET  /join/s/<token>       the request's status; once approved, the one-tap OwnTracks setup link, shown once.
   * admin (--admin-port): the web map site, behind the admin login, under /admin/.
-      families, invites, pending requests (approve / deny), members (remove, new setup link).
+      families (name, colour, rename), invites, pending requests (approve / deny), members (remove, new setup
+      link). GET /admin/families.json: each family's name, colour and members' names, for the web map (18.10).
 State: one JSON file, written atomically. Passwords are stored only as scrypt hashes; a new password is kept in
 plain text only until its setup link is first opened (at most 7 days). The friends file (one line per member,
 `ocat --load=friends` format: everyone sees themselves and their own family) is rewritten on every member change;
@@ -56,6 +57,10 @@ HASH_SLOTS = 2               # scrypt takes 16 MB: at most this many at once
 HASH_WAITERS = 8             # logins allowed to wait for a slot (well under MAX_CONN); more get 429 at once
 HASH_WAIT = 2                # seconds a waiting login waits for a slot before 429
 BODY_DEADLINE = 5            # seconds for a whole form body to arrive
+# Family colours (index stored per family). The web map and the admin page use the same list.
+FAMILY_COLORS = ("#e8452c", "#3b4fd8", "#2a9d8f", "#d1495b", "#7b2cbf", "#f4a261", "#0f8b8d", "#c05299")
+APP_STORE = "https://apps.apple.com/app/owntracks/id692424691"
+PLAY_STORE = "https://play.google.com/store/apps/details?id=org.owntracks.android"
 SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1, "dklen": 32, "maxmem": 64 * 1024 * 1024}
 
 
@@ -267,6 +272,28 @@ color:#cfd8ff}
 .two{display:flex;gap:10px}.two>div{flex:1}
 details{margin-top:8px}summary{cursor:pointer;color:#4fc1c6;font-weight:600;padding:6px 0}
 a{color:#4fc1c6}:focus-visible{outline:3px solid #4fc1c6;outline-offset:2px}
+.famhd{display:flex;align-items:center;gap:8px;color:#aab6e0;font-size:14px;font-weight:600}
+.fdot{width:12px;height:12px;border-radius:50%%}
+.faces{display:flex;align-items:center;margin:2px 0 14px}.faces .av{width:34px;height:34px;font-size:12px;
+border:2px solid #0b1433;margin-right:-8px}.faces .av.more{background:#24336b}.faces .muted{margin-left:16px}
+h2.c{font-size:17px;margin:0 0 6px}h3{font-size:15px;margin:14px 0 4px}
+.os{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 0;
+border-top:1px solid #24336b}.os:first-of-type{border-top:0}.btn.store{margin:0;min-height:44px;font-size:15px;
+background:#eef2ff;color:#0b1433}
+ol.todo{margin:6px 0 4px;padding-left:22px}ol.todo li{margin:6px 0;color:#cfd8ff}
+ul.facts{margin:6px 0 8px;padding-left:20px}ul.facts li{margin:6px 0;color:#cfd8ff}
+.pulse{width:44px;height:44px;margin:0 auto 10px;border-radius:50%%;background:#f7e463;opacity:.9;
+animation:p 1.6s ease-in-out infinite}@keyframes p{0%%,100%%{transform:scale(.8);opacity:.5}50%%{transform:scale(1);
+opacity:1}}@media(prefers-reduced-motion:reduce){.pulse{animation:none}}
+.btn.ghost{background:#24336b;color:#eef2ff}
+.famtop{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+fieldset.sw{border:0;padding:0;margin:14px 0 0;display:flex;gap:8px;flex-wrap:wrap}
+fieldset.sw legend{font-weight:600;font-size:15px;margin-bottom:6px;padding:0}
+.swc{width:34px;height:34px;border-radius:50%%;margin:0;cursor:pointer;position:relative;border:3px solid transparent}
+.swc:has(input:checked){border-color:#eef2ff;box-shadow:0 0 0 2px #0b1433 inset}
+.swc input{position:absolute;opacity:0;width:100%%;height:100%%;margin:0;cursor:pointer}
+.swc:has(input:focus-visible){outline:3px solid #4fc1c6;outline-offset:2px}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 @media(max-width:480px){h1{font-size:26px}button{width:100%%;margin-right:0}button.sm{width:auto}.form-inline-sm button{width:auto}}
 </style></head><body><header class="top"><svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
 <circle cx="16" cy="16" r="15" fill="#131f4a"/><path d="M16 6a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7z"
@@ -289,6 +316,82 @@ def steps(at):
 
 def initials(name):
     return tid_for(name)
+
+
+def family_color(f):
+    c = f.get("color", 0)
+    return FAMILY_COLORS[c] if isinstance(c, int) and 0 <= c < len(FAMILY_COLORS) else FAMILY_COLORS[0]
+
+
+def swatches(prefix, current):
+    """Colour radio buttons for a family form."""
+    cur = current if isinstance(current, int) and 0 <= current < len(FAMILY_COLORS) else 0
+    return ("<fieldset class='sw'><legend>Colour on the map</legend>%s</fieldset>" % "".join(
+        "<label class='swc' for='%s-%d' style='background:%s'><input type='radio' id='%s-%d' name='color' value='%d'%s>"
+        "<span class='vh'>Colour %d</span></label>" % (prefix, i, c, prefix, i, i, " checked" if i == cur else "", i + 1)
+        for i, c in enumerate(FAMILY_COLORS)))
+
+
+def form_color(form):
+    try:
+        c = int(form.get("color", "0"))
+    except ValueError:
+        return None
+    return c if 0 <= c < len(FAMILY_COLORS) else None
+
+
+def device_kind(ua):
+    """'ios', 'android', 'desktop', or None when the browser didn't say (then nothing is held back)."""
+    if not ua:
+        return None
+    if "iPhone" in ua or "iPad" in ua or "iPod" in ua:
+        return "ios"
+    if "Android" in ua:
+        return "android"
+    if "Mobi" in ua:
+        return None
+    # Only a clear desktop browser counts (an iPad asking for desktop sites says Macintosh: it can still insist).
+    if any(t in ua for t in ("Windows NT", "Macintosh", "X11", "CrOS")):
+        return "desktop"
+    return None
+
+
+def install_steps(kind):
+    """The 'get the app' card, for the visitor's kind of phone (both when we can't tell)."""
+    ios = ("<div class='os'><b>iPhone</b><a class='btn store' href='%s' rel='noreferrer'>Get OwnTracks on the App "
+           "Store</a></div>" % APP_STORE)
+    android = ("<div class='os'><b>Android</b><a class='btn store' href='%s' rel='noreferrer'>Get OwnTracks on "
+               "Google Play</a></div>" % PLAY_STORE)
+    both = ios + android if kind not in ("ios", "android") else ios if kind == "ios" else android
+    return ("<div class='card'><h2 class='c'>Get the app first</h2><p class='muted'>OwnTracks is free, has no ads "
+            "and no account. Install it now; you'll set it up with one tap after you're approved.</p>%s</div>" % both)
+
+
+def permission_steps(kind):
+    ios = ("<li>Tap <b>Load</b> when OwnTracks asks to load the settings.</li>"
+           "<li>Location: choose <b>Allow While Using App</b>, then <b>Change to Always Allow</b> when asked.</li>"
+           "<li>In Settings, OwnTracks: keep <b>Precise Location</b> on and <b>Background App Refresh</b> on.</li>"
+           "<li>Open OwnTracks once a day or so; iPhone may pause apps you never open.</li>")
+    android = ("<li>Tap <b>Import</b> (or <b>Load</b>) when OwnTracks asks to load the settings.</li>"
+               "<li>Location: choose <b>While using the app</b>, then in the next screen <b>Allow all the time</b>."
+               "</li><li>Allow notifications (OwnTracks keeps one quiet notification so Android doesn't stop it).</li>"
+               "<li>Battery: set OwnTracks to <b>Unrestricted</b> (Settings, Apps, OwnTracks, Battery).</li>")
+    if kind == "ios":
+        lists = "<ol class='todo'>%s</ol>" % ios
+    elif kind == "android":
+        lists = "<ol class='todo'>%s</ol>" % android
+    else:
+        lists = ("<h3>iPhone</h3><ol class='todo'>%s</ol><h3>Android</h3><ol class='todo'>%s</ol>" % (ios, android))
+    return "<div class='card'><h2 class='c'>After you tap</h2>%s</div>" % lists
+
+
+def shared_card(family_name):
+    return ("<div class='card'><h2 class='c'>What gets shared</h2><ul class='facts'>"
+            "<li><b>Where your phone is</b>, while OwnTracks runs, with your battery level.</li>"
+            "<li><b>Who sees it:</b> the people in %s, and the family map's admin.</li>"
+            "<li><b>How long:</b> 30 days of history, then it's deleted for good.</li>"
+            "<li><b>Where it goes:</b> only your family's own server. No company, no ads, nothing sold.</li>"
+            "</ul><p class='hint'>You can stop any time: turn OwnTracks off or delete it.</p></div>" % E(family_name))
 
 
 E = html.escape
@@ -355,20 +458,34 @@ class App:
             self.store.save()
         return 200, user
 
-    def join_get(self, code):
+    def join_get(self, code, ua=None):
         with self.store.lock:
             self.store.expire()
             inv = self.store.s["invites"].get(code) if TOKEN_RE.match(code) else None
             fam = self.store.s["families"].get(inv["family"]) if inv else None
+            ini = self._family_initials(inv["family"]) if fam else []
         if not fam:
             return 404, page("Invite not found", "<div class='card hero'><div class='icon' aria-hidden='true'>🔗</div>"
                              "<h1>This invite link doesn't work</h1><p class='muted'>It may have expired or been used "
                              "up. Ask for a new one.</p></div>", "Invite")
-        return 200, page("Join " + fam["name"], self._join_form(code, fam["name"], "", "", ""), "Invite")
+        return 200, page("Join " + fam["name"], self._join_form(code, fam, ini, "", "", "", device_kind(ua)),
+                         "Invite")
 
-    def _join_form(self, code, fam, err, display, user):
+    def _family_initials(self, fid):
+        """Initials only (no names): an invite link can be passed on, so it doesn't list who is in the family."""
+        return sorted(initials(m["display"]) for m in self.store.s["members"].values() if m["family"] == fid)
+
+    def _join_form(self, code, fam, ini, err, display, user, kind=None):
+        color = family_color(fam)
+        faces = "".join("<span class='av' style='background:%s'>%s</span>" % (FAMILY_COLORS[i % len(FAMILY_COLORS)],
+                                                                          E(x)) for i, x in enumerate(ini[:6]))
+        more = "<span class='av more'>+%d</span>" % (len(ini) - 6) if len(ini) > 6 else ""
+        who = ("%d %s already here" % (len(ini), "person is" if len(ini) == 1 else "people are")) if ini else \
+            "You'll be one of the first here"
         return (steps(1)
-                + "<h1>Join %s</h1>" % E(fam)
+                + "<div class='famhd'><span class='fdot' style='background:%s'></span><span>You're invited to"
+                  "</span></div><h1>Join %s</h1>" % (color, E(fam["name"]))
+                + "<div class='faces'>%s%s<span class='muted'>%s</span></div>" % (faces, more, who)
                 + "<p class='muted'>See each other on a private map that runs on your family's own server. No ads, no "
                   "subscription, and your history is deleted after 30 days.</p>"
                 + ("<div class='err' role='alert'>%s</div>" % E(err) if err else "")
@@ -381,9 +498,12 @@ class App:
                   "autocomplete='off' spellcheck='false' pattern='[A-Za-z][A-Za-z0-9]{2,15}' value='%s'>" % E(user)
                 + "<p class='hint'>3 to 16 letters or digits, starting with a letter. It becomes your login.</p>"
                   "<button type='submit' class='full big'>Ask to join</button></form>"
-                  "<details class='card'><summary>Before you start</summary><p class='muted'>Install the free "
-                  "<b>OwnTracks</b> app (and <b>Tailscale</b>, if you were asked to). After you're approved, you get a "
-                  "button that sets OwnTracks up in one tap. You never type a server or a password.</p></details>")
+                + install_steps(kind)
+                + "<details class='card'><summary>How this works</summary><ol class='todo'><li>You ask to join "
+                  "here.</li><li>The family's admin approves you. You'll get a private page to check.</li><li>That "
+                  "page gives you a button that sets OwnTracks up in one tap. You never type a server or a password."
+                  "</li></ol><p class='hint'>If you were asked to install <b>Tailscale</b> too, do that first.</p>"
+                  "</details>")
 
     def join_post(self, code, form):
         display = clean_text(form.get("display", ""), 24)
@@ -405,8 +525,8 @@ class App:
             elif sum(1 for r in self.store.s["requests"].values() if r["status"] == "pending") >= PENDING_MAX:
                 err = "Too many requests are waiting. Try again later."
             if err:
-                return 200, page("Join " + fam["name"], self._join_form(code, fam["name"], err, display, user),
-                                 "Invite"), None
+                return 200, page("Join " + fam["name"], self._join_form(
+                    code, fam, self._family_initials(inv["family"]), err, display, user), "Invite"), None
             if not self.limits.join_allowed():
                 return 429, page("Slow down", "<div class='card hero'><h1>Too many requests</h1><p class='muted'>Try "
                                  "again in an hour.</p></div>", "Invite"), None
@@ -420,7 +540,7 @@ class App:
             self.store.save()
         return 303, None, "/join/s/" + token
 
-    def status(self, token):
+    def status(self, token, ua=None, here=False):
         if not TOKEN_RE.match(token):
             return 404, page("Not found", "<div class='card hero'><h1>Not found</h1></div>", "Your request")
         th = sha(token)
@@ -432,16 +552,32 @@ class App:
                                  "<h1>This link has expired</h1><p class='muted'>Ask for a new invite.</p></div>",
                                  "Your request")
             rid, r = found[0]
+            kind = device_kind(ua)
+            fam = self.store.s["families"].get(r["family"], {"name": "your family"})
             if r["status"] == "pending":
-                body = (steps(2) + "<div class='card hero'><div class='icon' aria-hidden='true'>⏳</div>"
-                        "<h1>Waiting for approval</h1><p>You asked to join as <b>%s</b>.</p></div>"
+                left = max(1, int((r["created"] + REQUEST_TTL - self.now()) // 86400))
+                body = (steps(2) + "<div class='card hero'><div class='pulse' aria-hidden='true'></div>"
+                        "<h1>Waiting for approval</h1><p>You asked to join <b>%s</b> as <b>%s</b>, %s.</p>"
+                        "<a class='btn ghost' href='/join/s/%s'>Check again</a></div>"
                         "<div class='card'><b>Keep this page.</b><p class='muted'>Bookmark it or add it to your home "
-                        "screen, and open it again later. It's the only way to get your setup button. Requests that "
-                        "aren't answered in 7 days expire.</p></div>" % E(r["username"]))
+                        "screen, and open it again later. It's the only way to get your setup button. This request "
+                        "expires in %d day%s if nobody answers it.</p></div>"
+                        % (E(fam["name"]), E(r["display"]), _ago(self.now() - r["created"]), E(token), left,
+                           "" if left == 1 else "s")
+                        + install_steps(kind))
                 return 200, page("Waiting", body, "Your request")
             if r["status"] == "denied":
                 return 200, page("Not approved", "<div class='card hero'><h1>Not approved</h1><p class='muted'>Your "
                                  "request wasn't approved. Ask whoever invited you if that's a mistake.</p></div>", "Your request")
+            if r.get("deliver") and kind == "desktop" and not here:
+                # The setup link works once: don't spend it on a computer that can't run OwnTracks.
+                body = (steps(3) + "<div class='card hero ok'><div class='icon' aria-hidden='true'>📱</div>"
+                        "<h1>You're approved. Open this on your phone</h1><p>This looks like a computer. The setup "
+                        "button only works on the phone that will share its location, and only once.</p>"
+                        "<p class='muted'>Send yourself this page's address, or open the same link from where you "
+                        "got it, on your phone.</p><a class='btn ghost' href='/join/s/%s?here=1'>It is my phone, "
+                        "show the button</a></div>" % E(token))
+                return 200, page("Open on your phone", body, "Your request")
             pw = r.pop("deliver", None)
             if pw is None:
                 return 200, page("Already used", steps(4) + "<div class='card hero'><div class='icon' "
@@ -456,13 +592,16 @@ class App:
             link = setup_link(self.public_url, r["username"], pw, m["display"])
             self.store.save()
         body = (steps(3) + "<div class='card hero ok'><div class='icon' aria-hidden='true'>🎉</div>"
-                "<h1>You're in, %s</h1><p>Open this page on the phone that will share its location, with OwnTracks "
-                "installed, and tap the button.</p><a class='btn full big' href='%s'>Set up OwnTracks</a>"
-                "<p class='hint'>It fills in everything: server, user name, password. It works once.</p></div>"
-                "<div class='card'><b>After you tap</b><p class='muted'>OwnTracks asks to load the settings: tap "
-                "<b>Load</b>. When iPhone asks about location, choose <b>Allow While Using</b>, then <b>Change to "
-                "Always Allow</b> so places work with the app closed.</p></div>"
-                % (E(m["display"]), E(link)))
+                "<h1>You're in, %s</h1><p>Welcome to <b>%s</b>. With OwnTracks installed, tap the button on this "
+                "phone.</p><a class='btn full big' href='%s'>Set up OwnTracks</a>"
+                "<p class='hint'>It fills in everything: server, user name, password. This page shows it once, so "
+                "tap it now.</p></div>"
+                % (E(m["display"]), E(fam["name"]), E(link))
+                + permission_steps(kind)
+                + "<div class='card'><h2 class='c'>Check it works</h2><p class='muted'>In OwnTracks, tap the upload "
+                  "button to send your location now. Within a minute your family shows up in the app's friends "
+                  "(Android: contacts) list.</p></div>"
+                + shared_card(fam["name"]))
         return 200, page("Set up", body, "Your request")
 
     # ---- admin site ----
@@ -492,18 +631,24 @@ class App:
             for fid, f in fams:
                 members = sorted((u, m) for u, m in s["members"].items() if m["family"] == fid)
                 invites = [(c, i) for c, i in s["invites"].items() if i["family"] == fid]
-                body.append("<div class='card'><b style='font-size:19px'>%s</b> <span class='pill'>%d member%s</span>"
-                            % (E(f["name"]), len(members), "" if len(members) == 1 else "s"))
+                body.append("<div class='card fam' style='border-top:5px solid %s'><div class='famtop'><b "
+                            "style='font-size:19px'>%s</b> <span class='pill'>%d member%s</span></div>"
+                            % (family_color(f), E(f["name"]), len(members), "" if len(members) == 1 else "s"))
+                body.append("<details><summary>Rename or change colour</summary><form method='post' "
+                            "action='/admin/rename'><input type='hidden' name='family' value='%s'><label "
+                            "for='n-%s'>Name</label><input id='n-%s' name='name' maxlength='32' required value='%s'>"
+                            "%s<button class='sm'>Save</button></form></details>"
+                            % (E(fid), E(fid), E(fid), E(f["name"]), swatches("c-" + fid, f.get("color", 0))))
                 if not members:
                     body.append("<p class='muted'>Nobody yet. Make an invite link below.</p>")
                 for n, (u, m) in enumerate(members):
-                    body.append("<div class='row'><span class='av%s'>%s</span><div class='grow'>%s<br>"
+                    body.append("<div class='row'><span class='av' style='background:%s'>%s</span><div class='grow'>%s<br>"
                                 "<code>%s</code></div><div>"
                                 "<form class='inline' method='post' action='/admin/relink'><input type='hidden' "
                                 "name='user' value='%s'><button class='sm ghost'>New setup link</button></form>"
                                 "<form class='inline' method='post' action='/admin/remove'><input type='hidden' "
                                 "name='user' value='%s'><button class='sm no'>Remove</button></form></div></div>"
-                                % ("" if n % 2 == 0 else " k", E(initials(m["display"])), E(m["display"]), E(u),
+                                % (FAMILY_COLORS[n % len(FAMILY_COLORS)], E(initials(m["display"])), E(m["display"]), E(u),
                                    E(u), E(u)))
                 body.append("<h3 style='font-size:15px;margin:16px 0 4px'>Invite links</h3>")
                 if not invites:
@@ -523,9 +668,21 @@ class App:
                             % (E(fid), E(fid), E(fid), INVITE_DAYS_MAX, E(fid), E(fid), INVITE_USES_MAX))
             body.append("</div><h2>New family</h2><form method='post' action='/admin/family' class='card'>"
                         "<label for='fname'>Name</label><input id='fname' name='name' maxlength='32' required "
-                        "placeholder='e.g. Grandparents'><p class='hint'>Families don't see each other.</p>"
-                        "<button>Create family</button></form>")
+                        "placeholder='e.g. Grandparents'>%s<p class='hint'>Families don't see each other. Name them "
+                        "anything: The Hunters, Grandparents, Road trip.</p>"
+                        "<button>Create family</button></form>" % swatches("c-new", len(fams) % len(FAMILY_COLORS)))
         return 200, page("Family map accounts", "".join(body), "Admin", wide=True)
+
+    def families_json(self):
+        """For the web map (behind the same admin login): each family's name, colour and members' names."""
+        with self.store.lock:
+            s = self.store.s
+            out = []
+            for fid, f in sorted(s["families"].items(), key=lambda kv: kv[1]["name"].lower()):
+                out.append({"id": fid, "name": f["name"], "color": family_color(f),
+                            "members": [{"user": u, "name": m["display"]}
+                                        for u, m in sorted(s["members"].items()) if m["family"] == fid]})
+        return 200, json.dumps({"families": out}, separators=(",", ":"))
 
     def public_base(self):
         u = urllib.parse.urlsplit(self.public_url)
@@ -537,10 +694,18 @@ class App:
         with self.store.lock:
             s = self.store.s
             if action == "family":
-                name = clean_text(form.get("name", ""), 32)
-                if not name or len(s["families"]) >= 50:
+                name, color = clean_text(form.get("name", ""), 32), form_color(form)
+                if not name or color is None or len(s["families"]) >= 50:
                     return 400, page("Bad request", "<h1>Give the family a name</h1>"), None
-                s["families"][secrets.token_hex(6)] = {"name": name, "created": now}
+                s["families"][secrets.token_hex(6)] = {"name": name, "color": color, "created": now}
+            elif action == "rename":
+                f = s["families"].get(form.get("family", ""))
+                name, color = clean_text(form.get("name", ""), 32), form_color(form)
+                if not f:
+                    return 404, page("Not found", "<h1>No such family</h1>"), None
+                if not name or color is None:
+                    return 400, page("Bad request", "<h1>Give the family a name</h1>"), None
+                f["name"], f["color"] = name, color
             elif action == "invite":
                 fid = form.get("family", "")
                 try:
@@ -628,7 +793,7 @@ def make_handler(app, admin):
         def log_message(self, *a):  # no request log: paths hold tokens
             pass
 
-        def _send(self, status, body=None, location=None, headers=()):
+        def _send(self, status, body=None, location=None, headers=(), ctype="text/html; charset=utf-8"):
             self.send_response(status)
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
@@ -643,7 +808,7 @@ def make_handler(app, admin):
                 self.send_header("Location", location)
             data = (body or "").encode()
             if body is not None:
-                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             if self.command != "HEAD":
@@ -689,18 +854,23 @@ def make_handler(app, admin):
             if admin:
                 if path in ("/admin", "/admin/"):
                     return self._send(*app.admin_get(path))
+                if path == "/admin/families.json":
+                    st, body = app.families_json()
+                    return self._send(st, body, ctype="application/json")
                 return self._send(404, page("Not found", "<h1>Not found</h1>"))
             if path == "/auth":
                 st, user = app.auth(self.headers.get("Authorization", ""))
                 return self._send(st, "" if st == 200 else None, headers=[("X-FM-User", user)] if user else ())
             if path == "/healthz":
                 return self._send(200, "")
+            ua = self.headers.get("User-Agent", "")[:400]
             m = re.fullmatch(r"/join/s/([^/]+)", path)
             if m:
-                return self._send(*app.status(m.group(1)))
+                here = urllib.parse.urlsplit(self.path).query == "here=1"
+                return self._send(*app.status(m.group(1), ua, here))
             m = re.fullmatch(r"/join/([^/]+)", path)
             if m:
-                return self._send(*app.join_get(m.group(1)))
+                return self._send(*app.join_get(m.group(1), ua))
             return self._send(404, page("Not found", "<h1>Not found</h1>"))
 
         def do_POST(self):
