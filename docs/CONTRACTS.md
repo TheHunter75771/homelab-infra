@@ -2527,6 +2527,7 @@ In chat, "research the APA 7 citation rules" → the AI calls `propose_research`
 - **Module changes assigned:**
   - H2 adds `mission_control: 128m` and `mission_control_briefing: 128m` to `ai_stack_mem_host_services`.
   - New Builder H13 (roles/ai_control) adds `ai_control_serve_extra_handlers` (default `[]`, appended after AI Control's 443 handler, preflight refusals) so ai-control.yml and mission-control.yml declare the same serve set.
+  - 2026-12-13 (Noah, decision card): `ai_control_serve_remote_backend_ports` (default `[]`, shared, passed to role tailscale_serve as `tailscale_serve_remote_backend_ports`) names extra-handler ports whose backend may be `http://<IPv4>:<port>` (no path) instead of 127.0.0.1. ai-box sets `[8448]` for the hand-added Open WebUI handler, whose container publishes only on the tailnet address. Every other handler still needs a loopback backend; the dashboard/AI Control origin can't be named.
 - **Lead answers to H12's open questions:**
   - (1) Egress is limited by address, not by port: accepted for v1. A 443-only cgroup nftables rule is queued for role firewall.
   - (2) The ACL for Noah's devices → ai-box:8443 and ai-box → edge-vps:443 is checked at the Integrator step; ERAU 200 was already seen from ai-box.

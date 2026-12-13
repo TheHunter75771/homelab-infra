@@ -1,5 +1,5 @@
 ---
-# One invalid case for test_serve_config.yml: case = {name, handlers, fails_on?}. The role's validation must
+# One invalid case for test_serve_config.yml: case = {name, handlers, remote?, fails_on?}. The role's validation must
 # fail on its preconditions assert (not anywhere else). With fails_on, the first failing condition must be
 # exactly that one, so the case can't pass for some other reason.
 - name: Validation fails for {{ case.name }}
@@ -10,6 +10,7 @@
         tasks_from: validate
       vars:
         tailscale_serve_handlers: "{{ case.handlers }}"
+        tailscale_serve_remote_backend_ports: "{{ case.remote | default([]) }}"
 
     - name: Validation accepted an invalid list
       ansible.builtin.fail:

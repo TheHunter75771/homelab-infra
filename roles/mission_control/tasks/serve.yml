@@ -10,5 +10,6 @@
     name: tailscale_serve
   vars:
     tailscale_serve_handlers: "{{ mission_control_serve_handlers }}"
+    tailscale_serve_remote_backend_ports: "{{ ai_control_serve_remote_backend_ports | default([]) }}"
     tailscale_serve_dashboard_port: "{{ mission_control_aictl_serve_port | int }}"
     tailscale_serve_dashboard_backend: "{{ mission_control_aictl_backend }}"

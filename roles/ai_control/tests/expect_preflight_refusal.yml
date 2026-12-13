@@ -16,6 +16,7 @@
         ai_control_container_allow: "{{ case.vars.get('ai_control_container_allow') }}"
         ai_stack_ollama_cpu_ip: "{{ case.vars.get('ai_stack_ollama_cpu_ip', '172.20.0.2') }}"
         ai_control_serve_extra_handlers: "{{ case.vars.get('ai_control_serve_extra_handlers', []) }}"
+        ai_control_serve_remote_backend_ports: "{{ case.vars.get('ai_control_serve_remote_backend_ports', []) }}"
         ai_control_guard_allow_users: "{{ case.vars.get('ai_control_guard_allow_users', ['root']) }}"
         ai_control_tailscale_iface: "{{ case.vars.get('ai_control_tailscale_iface', 'tailscale0') }}"
         ai_control_iface_check_argv: "{{ case.vars.get('ai_control_iface_check_argv', ['/usr/bin/true']) }}"

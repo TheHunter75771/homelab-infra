@@ -24,7 +24,15 @@
       - tailscale_serve_handlers | rejectattr('port', 'integer') | list | length == 0
       - tailscale_serve_keys | length == tailscale_serve_keys | unique | length
       - tailscale_serve_handlers | rejectattr('mount', 'match', '^/$|^(/[A-Za-z0-9._-]+)+$') | list | length == 0
-      - tailscale_serve_handlers | rejectattr('backend', 'match', '^http://127\.0\.0\.1:[0-9]+(/[A-Za-z0-9._-]+)*$') | list | length == 0
+      - tailscale_serve_remote_backend_ports is sequence and tailscale_serve_remote_backend_ports is not string
+      - tailscale_serve_remote_backend_ports | reject('integer') | list | length == 0
+      - tailscale_serve_dashboard_port | int not in tailscale_serve_remote_backend_ports
+      - >-
+        tailscale_serve_handlers | rejectattr('port', 'in', tailscale_serve_remote_backend_ports)
+        | rejectattr('backend', 'match', '^http://127\.0\.0\.1:[0-9]+(/[A-Za-z0-9._-]+)*$') | list | length == 0
+      - >-
+        tailscale_serve_handlers | selectattr('port', 'in', tailscale_serve_remote_backend_ports)
+        | rejectattr('backend', 'match', '^http://([0-9]{1,3}[.]){3}[0-9]{1,3}:[1-9][0-9]{0,4}\Z') | list | length == 0
       - tailscale_serve_dashboard_handlers | length == 1
       - tailscale_serve_dashboard_handlers[0].mount | default('') == '/'
       - tailscale_serve_dashboard_handlers[0].backend | default('') == tailscale_serve_dashboard_backend
@@ -35,7 +43,8 @@
     fail_msg: >-
       Tailscale must be logged in (state {{ tailscale_serve_backend_state }}), host_vars tailnet_fqdn must equal
       this node's tailnet name, and every handler needs an integer port, a unique port+mount, a mount like
-      /name and a backend on http://127.0.0.1:<port>[/path]. Port {{ tailscale_serve_dashboard_port }} must carry
+      /name and a backend on http://127.0.0.1:<port>[/path] (or, only on a port in tailscale_serve_remote_backend_ports,
+      http://<IPv4>:<port>). Port {{ tailscale_serve_dashboard_port }} must carry
       only `/` -> {{ tailscale_serve_dashboard_backend }}, and that backend may appear nowhere else
       (ADR 0015: the dashboard has its own origin).
     quiet: true

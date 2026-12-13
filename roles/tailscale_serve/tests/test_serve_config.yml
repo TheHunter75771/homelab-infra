@@ -21,6 +21,16 @@
         name: "{{ tailscale_serve_role }}"
         tasks_from: validate
 
+    - name: A named port may proxy to a non-loopback IPv4 (documentation address)
+      ansible.builtin.include_role:
+        name: "{{ tailscale_serve_role }}"
+        tasks_from: validate
+      vars:
+        tailscale_serve_handlers:
+          - { port: 443, mount: /, backend: "http://127.0.0.1:8085" }
+          - { port: 8448, mount: /, backend: "http://192.0.2.10:8080" }
+        tailscale_serve_remote_backend_ports: [8448]
+
     - name: Render the declared config
       ansible.builtin.include_role:
         name: "{{ tailscale_serve_role }}"
@@ -127,6 +137,24 @@
     - name: Validation rejects bad handler lists
       ansible.builtin.include_tasks: expect_invalid.yml
       loop:
+        - name: "a non-loopback backend on a port that isn't named"
+          handlers:
+            - { port: 443, mount: /, backend: "http://127.0.0.1:8085" }
+            - { port: 8448, mount: /, backend: "http://192.0.2.10:8080" }
+        - name: "a named remote port with a path"
+          remote: [8448]
+          handlers:
+            - { port: 443, mount: /, backend: "http://127.0.0.1:8085" }
+            - { port: 8448, mount: /, backend: "http://192.0.2.10:8080/x" }
+        - name: "a named remote port with a host name"
+          remote: [8448]
+          handlers:
+            - { port: 443, mount: /, backend: "http://127.0.0.1:8085" }
+            - { port: 8448, mount: /, backend: "http://example.test:8080" }
+        - name: "the dashboard port named as remote"
+          remote: [443]
+          handlers:
+            - { port: 443, mount: /, backend: "http://127.0.0.1:8085" }
         - name: "an app on the dashboard port (ADR 0015)"
           handlers:
             - { port: 443, mount: /, backend: "http://127.0.0.1:8085" }
