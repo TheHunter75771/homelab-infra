@@ -14,6 +14,14 @@ Mission Control's POST /api/notify on loopback (Bearer token), which pushes it t
   * The same (user, time, event, place) alerts once.
   * It never logs a place, a name or a coordinate: only counts and HTTP outcomes.
 Config: one JSON file, exactly {"url", "token_file", "users", "names"}; see the role README.
+
+With --rules (§18.12, the accounts service's rules.json: saved places and alert settings), it also reads the
+`_type: location` lines of the same users and alerts, server side:
+  * arrive and leave for the saved places (with a margin before "left", so a point at the edge doesn't flap);
+  * speeding above the set limit, once per drive (again only after 10 minutes below 3/4 of the limit);
+  * low battery at or below the set level, once, not while charging (again after charging or 10 points higher).
+The first point it sees of a person, and of a place that was just added, sets the state without alerting. Points
+too old or too new to alert still update the state, so a phone catching up doesn't alert on old news later.
 """
 import argparse
 import collections
@@ -38,6 +46,11 @@ FUTURE_S = 300
 MAX_PLACE = 40
 MAX_TITLE = 80                 # Mission Control's title limit
 DEDUPE = 4096
+RULES_MAX = 256 * 1024
+PLACES_MAX = 50
+ACC_MAX = 500                  # metres: a point vaguer than this says nothing about places
+REARM_S = 600
+KMH_PER_MPH = 1.609344
 TIMEOUT_S = 10
 RETRIES = 3
 
@@ -99,20 +112,170 @@ def parse_transition(line):
     return int(tst), event, place
 
 
+def _num(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+
+
+def parse_location(line):
+    """A .rec line -> a dict (tst, lat, lon, acc, vel km/h, batt %, charging) for a well-formed location, else None."""
+    parts = line.split("\t", 2)
+    if len(parts) != 3 or '"location"' not in parts[2]:
+        return None
+    try:
+        msg = json.loads(parts[2])
+    except ValueError:
+        return None
+    if not isinstance(msg, dict) or msg.get("_type") != "location":
+        return None
+    tst, lat, lon = _num(msg.get("tst")), _num(msg.get("lat")), _num(msg.get("lon"))
+    if tst is None or lat is None or lon is None or not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return None
+    acc, vel, batt = _num(msg.get("acc")), _num(msg.get("vel")), _num(msg.get("batt"))
+    return {"tst": int(tst), "lat": lat, "lon": lon, "acc": acc if acc is not None and acc >= 0 else None,
+            "vel": vel if vel is not None and 0 <= vel < 1000 else None,
+            "batt": batt if batt is not None and 0 <= batt <= 100 else None,
+            "charging": msg.get("bs") in (2, 3)}
+
+
+def metres(a_lat, a_lon, b_lat, b_lon):
+    r = math.pi / 180
+    h = (math.sin((b_lat - a_lat) * r / 2) ** 2
+         + math.cos(a_lat * r) * math.cos(b_lat * r) * math.sin((b_lon - a_lon) * r / 2) ** 2)
+    return 2 * 6371000 * math.asin(min(1.0, math.sqrt(h)))
+
+
+def parse_rules(text):
+    """rules.json -> (units, speed, battery, places, names). Raises ValueError on anything malformed."""
+    r = json.loads(text)
+    if not isinstance(r, dict) or r.get("v") != 1 or r.get("units") not in ("mph", "kmh"):
+        raise ValueError("rules")
+    speed, battery = r.get("speed"), r.get("battery")
+    if not (type(speed) is int and 0 <= speed <= 200 and type(battery) is int and 0 <= battery <= 50):
+        raise ValueError("rules")
+    places = r.get("places")
+    if not isinstance(places, list) or len(places) > PLACES_MAX:
+        raise ValueError("rules")
+    out = []
+    for p in places:
+        if not isinstance(p, dict) or not isinstance(p.get("id"), str) or not re.fullmatch(r"[a-f0-9]{12}", p["id"]):
+            raise ValueError("rules")
+        lat, lon, rad, name = _num(p.get("lat")), _num(p.get("lon")), p.get("r"), p.get("name")
+        if lat is None or lon is None or type(rad) is not int or not 50 <= rad <= 2000 or not isinstance(name, str):
+            raise ValueError("rules")
+        name = clean_text(name, MAX_PLACE)
+        if name:
+            out.append({"id": p["id"], "name": name, "lat": lat, "lon": lon, "r": rad})
+    names = r.get("names", {})
+    if not isinstance(names, dict):
+        raise ValueError("rules")
+    names = {u: clean_text(n, 24) for u, n in names.items()
+             if isinstance(u, str) and USER_RE.match(u) and isinstance(n, str) and clean_text(n, 24)}
+    return r["units"], speed, battery, out, names
+
+
+class Rules:
+    """Saved places and alert settings from rules.json, and each person's state against them."""
+
+    def __init__(self, path):
+        self.path = path
+        self.sig = None
+        self.units, self.speed, self.battery, self.places, self.names = "mph", 0, 0, [], {}
+        self.people = {}
+        self.counts = collections.Counter()
+
+    def reload(self):
+        """Re-read the file when it changed. A missing file means no rules; a bad one keeps the last good rules."""
+        try:
+            st = os.stat(self.path)
+        except FileNotFoundError:
+            if self.sig is not None:
+                self.sig, self.places, self.speed, self.battery, self.names = None, [], 0, 0, {}
+            return
+        except OSError:
+            return
+        sig = (st.st_ino, st.st_size, st.st_mtime_ns)
+        if sig == self.sig:
+            return
+        self.sig = sig
+        try:
+            if st.st_size > RULES_MAX:
+                raise ValueError("size")
+            with open(self.path, encoding="utf-8") as fh:
+                self.units, self.speed, self.battery, self.places, self.names = parse_rules(fh.read())
+        except (OSError, ValueError):
+            self.counts["bad_rules"] += 1
+            log("rules file unreadable or malformed; keeping the last good rules")
+            return
+        ids = {p["id"] for p in self.places}
+        for s in self.people.values():
+            s["in"] &= ids
+            s["known"] &= ids
+
+    def feed(self, user, p, live):
+        """One location point of `user` -> [(event, detail)] to alert (only when `live`)."""
+        s = self.people.get(user)
+        first = s is None
+        if first:
+            s = self.people[user] = {"tst": -1, "in": set(), "known": set(), "fast": False, "fast_tst": 0, "low": False}
+        if p["tst"] <= s["tst"]:
+            return []                     # older than what we already know: an offline phone's backlog, out of order
+        s["tst"] = p["tst"]
+        out, enters = [], []
+        if p["acc"] is None or p["acc"] <= ACC_MAX:
+            for pl in self.places:
+                d = metres(p["lat"], p["lon"], pl["lat"], pl["lon"])
+                inside, outside = d <= pl["r"], d > pl["r"] + max(25, pl["r"] * 0.2)
+                new = pl["id"] not in s["known"]
+                s["known"].add(pl["id"])
+                if inside and pl["id"] not in s["in"]:
+                    s["in"].add(pl["id"])
+                    if not new:
+                        enters.append(("enter", pl["name"]))
+                elif outside and pl["id"] in s["in"]:
+                    s["in"].discard(pl["id"])
+                    out.append(("leave", pl["name"]))
+        out += enters                     # left one place, then arrived at the next
+        if p["vel"] is not None and self.speed:
+            v = p["vel"] if self.units == "kmh" else p["vel"] / KMH_PER_MPH
+            if v >= self.speed * 0.75:
+                s["fast_tst"] = p["tst"]
+            if v >= self.speed and not s["fast"]:
+                s["fast"] = True
+                out.append(("speed", "%d %s" % (round(v), "km/h" if self.units == "kmh" else "mph")))
+            elif s["fast"] and p["tst"] - s["fast_tst"] >= REARM_S:
+                s["fast"] = False
+        if p["batt"] is not None:
+            if p["charging"] or (self.battery and p["batt"] >= self.battery + 10):
+                s["low"] = False
+            elif self.battery and p["batt"] <= self.battery and not s["low"]:
+                s["low"] = True
+                out.append(("battery", "%d%%" % p["batt"]))
+        return [] if first or not live else out
+
+
+VERBS = {"enter": "arrived at", "leave": "left"}
+
+
 def message(user, names, event, place, tst):
     who = names.get(user) or user.capitalize()
-    verb = "arrived at" if event == "enter" else "left"
-    title = clean_text("%s %s %s" % (who, verb, place), MAX_TITLE)
+    if event == "speed":
+        title, tag = "%s is going %s" % (who, place), "family-%s-speed" % user
+    elif event == "battery":
+        title, tag = "%s's phone is at %s" % (who, place), "family-%s-battery" % user
+    else:
+        title, tag = "%s %s %s" % (who, VERBS[event], place), "family-" + user
+    title = clean_text(title, MAX_TITLE)
     # The body carries the event's own time (the unit's TZ, family_map_alerts_timezone). It also keeps Mission Control's dedupe (same sender,
     # tag, title and body within 30 minutes) from swallowing a real second arrival at the same place.
     body = time.strftime("at %H:%M", time.localtime(tst))
-    # One tag per person: a newer alert about the same person replaces the older one on the phone.
-    return {"title": title, "body": body, "tag": "family-" + user, "url": "/"}
+    # One tag per person (and kind): a newer alert about the same person replaces the older one on the phone.
+    return {"title": title, "body": body, "tag": tag[:64], "url": "/"}
 
 
 class Watcher:
-    def __init__(self, store, users, max_age, now=time.time):
+    def __init__(self, store, users, max_age, now=time.time, rules=None):
         self.store = store
+        self.rules = rules
         self.users = users
         self.max_age = max_age
         self.now = now
@@ -143,7 +306,9 @@ class Watcher:
                         yield user, os.path.join(ddir, name)
 
     def poll(self):
-        """Returns the list of (user, event, place) to alert, oldest first."""
+        """Returns the list of (user, event, place or detail, tst) to alert, oldest first."""
+        if self.rules is not None:
+            self.rules.reload()
         out = []
         live = set()
         for user, path in self._paths():
@@ -183,10 +348,16 @@ class Watcher:
                 if len(raw) > MAX_LINE:
                     self.counts["overlong"] += 1
                     continue
-                t = parse_transition(raw.decode("utf-8", "replace"))
-                if t is None:
-                    continue
-                out.extend(self._fresh(user, *t))
+                line = raw.decode("utf-8", "replace")
+                t = parse_transition(line)
+                if t is not None:
+                    out.extend(self._fresh(user, *t))
+                elif self.rules is not None:
+                    p = parse_location(line)
+                    if p is not None:
+                        now = self.now()
+                        fresh = self.primed and now - self.max_age <= p["tst"] <= now + FUTURE_S
+                        out.extend((user, ev, detail, p["tst"]) for ev, detail in self.rules.feed(user, p, fresh))
         for gone in set(self.files) - live:
             del self.files[gone]
         self.primed = True
@@ -246,6 +417,7 @@ def main(argv=None):
     ap.add_argument("--store", required=True)
     ap.add_argument("--max-age", type=int, default=900, help="seconds (default 900)")
     ap.add_argument("--interval", type=int, default=15, help="poll seconds (default 15)")
+    ap.add_argument("--rules", help="the accounts service's rules.json (saved places, alert settings), §18.12")
     ap.add_argument("--check", action="store_true", help="validate the config and exit")
     a = ap.parse_args(argv)
     if not 60 <= a.max_age <= 86400 or not 2 <= a.interval <= 300:
@@ -260,19 +432,25 @@ def main(argv=None):
         return 0
     stop = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
-    w = Watcher(a.store, users, a.max_age)
+    if a.rules is not None and not os.path.isabs(a.rules):
+        ap.error("--rules must be an absolute path")
+    rules = Rules(a.rules) if a.rules else None
+    w = Watcher(a.store, users, a.max_age, rules=rules)
     w.poll()
     log("watching %d users" % len(users))
     sent = collections.Counter()
     last_report = time.monotonic()
     while not stop:
         for user, event, place, tst in w.poll():
-            sent[send(url, token, message(user, names, event, place, tst))] += 1
+            who = dict(rules.names, **names) if rules else names
+            sent[send(url, token, message(user, who, event, place, tst))] += 1
         if time.monotonic() - last_report > 3600:
-            c = dict(sent) | {k: v for k, v in w.counts.items()}
+            c = dict(sent) | {k: v for k, v in w.counts.items()} | (dict(rules.counts) if rules else {})
             log("last hour: " + (", ".join("%s %d" % kv for kv in sorted(c.items())) or "nothing"))
             sent.clear()
             w.counts.clear()
+            if rules:
+                rules.counts.clear()
             last_report = time.monotonic()
         for _ in range(a.interval):
             if stop:

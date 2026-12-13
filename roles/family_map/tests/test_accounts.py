@@ -445,6 +445,73 @@ class FamilyLookTest(Base):
         self.assertEqual(self.store.s["families"][fid]["color"], 5)
 
 
+class PlacesTest(Base):
+    """§18.12: saved places and alert settings, kept in accounts.json and mirrored to rules.json for the alerts."""
+
+    def rules(self):
+        return json.loads((self.dir / "rules.json").read_text())
+
+    def test_defaults_and_rules_file(self):
+        r = self.rules()
+        self.assertEqual((r["v"], r["units"], r["speed"], r["battery"], r["places"]), (1, "mph", 0, 15, []))
+        self.approve_flow(display="Sam")
+        self.assertEqual(self.rules()["names"], {"sammy": "Sam"})
+        self.assertNotIn("pw", (self.dir / "rules.json").read_text())
+
+    def test_save_edit_delete_place(self):
+        st, body, _ = self.app.admin_post("placesave", {"name": " Home ", "lat": "39.74", "lon": "-104.99", "r": "120",
+                                                        "icon": "home"}, True)
+        self.assertEqual(st, 200)
+        p = json.loads(body)["places"][0]
+        self.assertEqual((p["name"], p["lat"], p["lon"], p["r"], p["icon"]), ("Home", 39.74, -104.99, 120, "home"))
+        self.assertEqual(self.rules()["places"][0]["id"], p["id"])
+        st, body, _ = self.app.admin_post("placesave", {"id": p["id"], "name": "House", "lat": "39.74", "lon": "-104.99",
+                                                        "r": "300", "icon": "nope"}, True)
+        q = json.loads(body)["places"][0]
+        self.assertEqual((q["id"], q["name"], q["r"], q["icon"]), (p["id"], "House", 300, "pin"))
+        self.assertEqual(len(self.store.s["places"]), 1)
+        self.assertEqual(self.app.admin_post("placedel", {"id": p["id"]}, True)[0], 200)
+        self.assertEqual(self.rules()["places"], [])
+        st, body, _ = self.app.admin_post("placedel", {"id": p["id"]}, True)
+        self.assertEqual(st, 404)
+        self.assertIn("error", json.loads(body))
+
+    def test_bad_places_are_refused(self):
+        good = {"name": "Work", "lat": "40", "lon": "-105", "r": "100"}
+        for k, v in (("name", "  "), ("lat", "91"), ("lat", "nan"), ("lon", "inf"), ("lon", "x"), ("r", "49"),
+                     ("r", "2001"), ("r", "1e400")):
+            st, body, _ = self.app.admin_post("placesave", dict(good, **{k: v}), True)
+            self.assertEqual(st, 400, (k, v))
+        self.assertEqual(self.app.admin_post("placesave", dict(good, id="ffffffffffff"), True)[0], 404)
+        self.assertEqual(self.store.s["places"], {})
+        for n in range(acc.PLACES_MAX):
+            self.assertEqual(self.app.admin_post("placesave", dict(good, name="P%d" % n), True)[0], 200)
+        self.assertEqual(self.app.admin_post("placesave", good, True)[0], 400)
+
+    def test_settings(self):
+        st, body, _ = self.app.admin_post("settings", {"units": "kmh", "speed": "120", "battery": "20"}, True)
+        self.assertEqual((st, json.loads(body)["speed"]), (200, 120))
+        self.assertEqual((self.rules()["units"], self.rules()["battery"]), ("kmh", 20))
+        self.assertEqual(self.app.admin_post("settings", {"speed": "0"}, True)[0], 200)
+        self.assertEqual((self.rules()["speed"], self.rules()["units"]), (0, "kmh"))
+        for bad in ({"units": "knots"}, {"speed": "201"}, {"speed": "-1"}, {"battery": "51"}, {"battery": "x"}):
+            self.assertEqual(self.app.admin_post("settings", bad, True)[0], 400, bad)
+
+    def test_admin_page_forms_redirect_and_list(self):
+        st, _, loc = self.app.admin_post("placesave", {"name": "<b>Gym</b>", "lat": "40", "lon": "-105", "r": "80"})
+        self.assertEqual((st, loc), (303, "/admin/#places"))
+        body = self.app.admin_get("/admin/")[1]
+        self.assertIn("&lt;b&gt;Gym&lt;/b&gt;", body)
+        self.assertIn("160 m across", body)
+        st, body, _ = self.app.admin_post("settings", {"speed": "999"})
+        self.assertEqual(st, 400)
+        self.assertIn("0 to 200", body)
+
+    def test_places_json_keeps_names_out(self):
+        self.approve_flow()
+        self.assertNotIn("names", json.loads(self.app.places_json()[1]))
+
+
 class HttpTest(Base):
     """The two listeners over real HTTP: the public one never serves admin paths, the admin one never public ones."""
 
@@ -494,6 +561,19 @@ class HttpTest(Base):
         self.assertNotIn("owntracks://", self.req(pub, "GET", loc + "?here=1", headers=desk)[2])
         self.assertIn("owntracks://", self.req(pub, "POST", loc, {}, headers=desk)[2])
         self.assertIn("already opened", self.req(pub, "POST", loc, {}, headers=desk)[2])
+
+    def test_places_over_http(self):
+        adm = self.serve(True)
+        post = dict(ADMIN_HDR, **{"Sec-Fetch-Site": "same-origin", "Accept": "application/json"})
+        st, hdr, body = self.req(adm, "POST", "/admin/placesave", {"name": "Home", "lat": "40", "lon": "-105", "r": "100"},
+                                 post)
+        self.assertEqual((st, hdr["Content-Type"]), (200, "application/json"))
+        self.assertEqual(json.loads(body)["places"][0]["name"], "Home")
+        st, hdr, body = self.req(adm, "GET", "/admin/places.json", headers=ADMIN_HDR)
+        self.assertEqual((st, len(json.loads(body)["places"])), (200, 1))
+        self.assertEqual(self.req(adm, "GET", "/admin/places.json")[0], 403)
+        st, _, _ = self.req(adm, "POST", "/admin/settings", {"speed": "70"}, dict(post, **{"Sec-Fetch-Site": "same-site"}))
+        self.assertEqual(st, 403)                          # the map's POSTs come from its own origin, through Caddy
 
     def test_admin_needs_the_key(self):
         adm = self.serve(True)

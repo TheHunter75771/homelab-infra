@@ -58,7 +58,7 @@ conf = re.sub(r"^:8087 \{", ":19087 {", conf, flags=re.M)
 conf = re.sub(r"^:8088 \{", ":19088 {", conf, flags=re.M)
 key = tmp / "admin.key"
 key.write_text(os.urandom(32).hex())
-if conf.count("{file./run/family-map/admin.key}") != 2:   # the admin site and the map's families.json
+if conf.count("{file./run/family-map/admin.key}") != 6:   # the admin site; the map's families.json, places.json, 3 writes
     fail("the admin key placeholder")
 conf = conf.replace("{file./run/family-map/admin.key}", "{file.%s}" % key)
 conf = conf.replace("$2a$14$ABCDEFGHIJKLMNOPQRSTUuabcdefghijklmnopqrstuvwxyz01234", hash_)
@@ -155,6 +155,31 @@ try:
         fail("the admin path reachable on the map site")
     if req(19087, "POST", "/families.json", {"x": "1"}, {"Authorization": ADMIN})[0] != 404:
         fail("POST families.json")
+    # §18.12: the map reads places and may write only places and alert settings, from its own origin.
+    same = {"Authorization": ADMIN, "Sec-Fetch-Site": "same-origin", "Accept": "application/json"}
+    st, hdr, out = req(19087, "POST", "/places/save", {"name": "Home", "lat": "40", "lon": "-105", "r": "100"}, same)
+    if st != 200 or json.loads(out)["places"][0]["name"] != "Home" or "default-src" not in hdr.get("Content-Security-Policy", ""):
+        fail("places/save on the map site: %s %s" % (st, out[:200]))
+    pid = json.loads(out)["places"][0]["id"]
+    st, _, out = req(19087, "POST", "/places/settings", {"speed": "80"}, same)
+    if st != 200 or json.loads(out)["speed"] != 80:
+        fail("places/settings: %s %s" % (st, out[:200]))
+    st, _, out = req(19087, "GET", "/places.json", headers={"Authorization": ADMIN})
+    if st != 200 or len(json.loads(out)["places"]) != 1 or "names" in json.loads(out):
+        fail("places.json: %s %s" % (st, out[:200]))
+    if req(19087, "POST", "/places/save", {"name": "X", "lat": "1", "lon": "1", "r": "100"},
+           dict(same, **{"Sec-Fetch-Site": "cross-site"}))[0] != 403:
+        fail("a cross-site place write was not refused")
+    if req(19087, "POST", "/places/delete", {"id": pid}, {"Sec-Fetch-Site": "same-origin"})[0] != 401:
+        fail("a place write without the login")
+    for path in ("/places/approve", "/places/../admin/approve", "/places/family"):
+        if req(19087, "POST", path, {"id": "x"}, same)[0] != 404:
+            fail("the map site reached another admin action: " + path)
+    if req(19087, "POST", "/places/delete", {"id": pid}, same)[0] != 200:
+        fail("places/delete")
+    rules = json.loads((data / "rules.json").read_text())
+    if rules["places"] != [] or rules["speed"] != 80 or rules["names"] != {"sammy": "Sam"}:
+        fail("rules.json: %r" % rules)
     friends = (data / "friends.wanted").read_text()
     if friends != 'sammy-phone ["sammy/phone"]\n':
         fail("friends file: %r" % friends)

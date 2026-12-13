@@ -23,6 +23,7 @@ import hashlib
 import hmac
 import html
 import json
+import math
 import os
 import re
 import secrets
@@ -59,6 +60,12 @@ HASH_WAITERS = 8             # logins allowed to wait for a slot (well under MAX
 HASH_WAIT = 2                # seconds a waiting login waits for a slot before 429
 BODY_DEADLINE = 5            # seconds for a whole form body to arrive
 # Family colours (index stored per family). The web map and the admin page use the same list.
+PLACES_MAX = 50
+PLACE_R_MIN, PLACE_R_MAX = 50, 2000          # metres
+PLACE_ICONS = ("pin", "home", "work", "school", "shop", "gym", "heart", "star")
+UNITS = ("mph", "kmh")
+SPEED_MAX = 200                              # in the chosen unit; 0 = speeding alerts off
+BATTERY_MAX = 50                             # percent; 0 = low battery alerts off
 FAMILY_COLORS = ("#e8452c", "#3b4fd8", "#2a9d8f", "#d1495b", "#7b2cbf", "#b35c00", "#0f8b8d", "#c05299")
 APP_STORE = "https://apps.apple.com/app/owntracks/id692424691"
 PLAY_STORE = "https://play.google.com/store/apps/details?id=org.owntracks.android"
@@ -130,9 +137,14 @@ class Store:
                 self.s = json.load(fh)
         except FileNotFoundError:
             self.s = {}
-        for k in ("families", "invites", "requests", "members", "logins"):
+        for k in ("families", "invites", "requests", "members", "logins", "places"):
             self.s.setdefault(k, {})
+        self.s.setdefault("settings", {})
+        for k, v in DEFAULT_SETTINGS.items():
+            self.s["settings"].setdefault(k, v)
+        self.rules_path = os.path.join(os.path.dirname(path) or ".", "rules.json")
         self.write_friends()
+        self.write_rules()
 
     def save(self):
         _atomic_write(self.path, json.dumps(self.s, indent=1, sort_keys=True))
@@ -154,6 +166,25 @@ class Store:
         except FileNotFoundError:
             pass
         _atomic_write(self.friends_path, body)
+
+    def rules(self):
+        """What the alerts service needs (docs/CONTRACTS.md §18.12): the saved places, the alert settings and each
+        member's chosen name. No passwords, no invites, no requests."""
+        st = self.s["settings"]
+        return {"v": 1, "units": st["units"], "speed": st["speed"], "battery": st["battery"],
+                "places": [dict(id=k, **{f: p[f] for f in ("name", "lat", "lon", "r", "icon")})
+                           for k, p in sorted(self.s["places"].items(), key=lambda kv: kv[1]["name"].lower())],
+                "names": {u: m["display"] for u, m in sorted(self.s["members"].items())}}
+
+    def write_rules(self):
+        body = json.dumps(self.rules(), ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
+        try:
+            with open(self.rules_path, encoding="utf-8") as fh:
+                if fh.read() == body:
+                    return
+        except FileNotFoundError:
+            pass
+        _atomic_write(self.rules_path, body)
 
     def expire(self):
         now = self.now()
@@ -183,6 +214,48 @@ class Store:
     def name_taken(self, user):
         return user in self.s["members"] or any(
             r["username"] == user for r in self.s["requests"].values() if r["status"] == "pending")
+
+
+DEFAULT_SETTINGS = {"units": "mph", "speed": 0, "battery": 15}
+JSON_ACTIONS = ("placesave", "placedel", "settings")
+
+
+def parse_place(form):
+    """A place form -> (dict, None) or (None, error text)."""
+    name = clean_text(form.get("name", ""), 32)
+    if not name:
+        return None, "Give the place a name."
+    try:
+        lat, lon, r = float(form.get("lat", "")), float(form.get("lon", "")), int(float(form.get("r", "")))
+    except (ValueError, OverflowError):
+        return None, "Pick a spot on the map."
+    if not (math.isfinite(lat) and math.isfinite(lon) and -85 <= lat <= 85 and -180 <= lon <= 180):
+        return None, "Pick a spot on the map."
+    if not PLACE_R_MIN <= r <= PLACE_R_MAX:
+        return None, "The size must be %d to %d m." % (PLACE_R_MIN, PLACE_R_MAX)
+    icon = form.get("icon", "pin")
+    if icon not in PLACE_ICONS:
+        icon = "pin"
+    return {"name": name, "lat": round(lat, 6), "lon": round(lon, 6), "r": r, "icon": icon}, None
+
+
+def parse_settings(form, cur):
+    """An alert settings form -> (dict, None) or (None, error text). Missing fields keep their current value."""
+    out = dict(cur)
+    if "units" in form:
+        if form["units"] not in UNITS:
+            return None, "Pick mph or km/h."
+        out["units"] = form["units"]
+    for k, top in (("speed", SPEED_MAX), ("battery", BATTERY_MAX)):
+        if k in form:
+            try:
+                v = int(form[k] or "0")
+            except ValueError:
+                return None, "Use whole numbers."
+            if not 0 <= v <= top:
+                return None, "Use 0 to %d (0 turns it off)." % top
+            out[k] = v
+    return out, None
 
 
 def _atomic_write(path, text):
@@ -278,6 +351,7 @@ form.inline{display:inline}
 color:#fff;background:#3b4fd8}
 .av.y{background:var(--beacon)}
 .pill{display:inline-block;font-size:13px;font-weight:600;border-radius:99px;padding:2px 10px;background:var(--wash);color:var(--sub)}
+.unit{display:inline-flex;align-items:center;gap:6px;margin-right:16px;font-weight:600}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%%,320px),1fr));gap:16px}
 .two{display:flex;gap:10px}.two>div{flex:1}
 details{margin-top:8px}summary{cursor:pointer;color:var(--ink);font-weight:600;padding:6px 0}
@@ -729,7 +803,38 @@ class App:
                         "placeholder='e.g. Grandparents'>%s<p class='hint'>Families don't see each other. Name them "
                         "anything: The Hunters, Grandparents, Road trip.</p>"
                         "<button>Create family</button></form>" % swatches("c-new", len(fams) % len(FAMILY_COLORS)))
+            body.append(self._places_admin())
         return 200, page("Family map accounts", "".join(body), "Admin", wide=True)
+
+    def _places_admin(self):
+        """The places and alert settings on the admin page (§18.12). Places are drawn on the web map; here they can be
+        checked and deleted."""
+        s = self.store.s
+        st = s["settings"]
+        unit = "mph" if st["units"] == "mph" else "km/h"
+        out = ["<h2 id='places'>Places and alerts</h2><div class='grid'><div class='card'><div class='famtop'><b "
+               "style='font-size:19px'>Saved places</b> <span class='pill'>%d</span></div>" % len(s["places"])]
+        if not s["places"]:
+            out.append("<p class='muted'>None yet. On the map, open <b>Places</b> and tap <b>Add a place</b>.</p>")
+        for pid, p in sorted(s["places"].items(), key=lambda kv: kv[1]["name"].lower()):
+            out.append("<div class='row'><div class='grow'><b>%s</b><br><span class='muted'>%d m across</span></div>"
+                       "<form class='inline' method='post' action='/admin/placedel'><input type='hidden' name='id' "
+                       "value='%s'><button class='sm no'>Delete</button></form></div>"
+                       % (E(p["name"]), p["r"] * 2, E(pid)))
+        out.append("<p class='hint'>You get an alert when someone who has alerts on arrives at or leaves a place."
+                   "</p></div>")
+        out.append("<form method='post' action='/admin/settings' class='card'><div class='famtop'><b "
+                   "style='font-size:19px'>Alerts</b></div>"
+                   "<fieldset class='sw'><legend>Speed in</legend>%s</fieldset>"
+                   "<label for='speed'>Speeding alert above (%s)</label><input id='speed' name='speed' type='number' "
+                   "min='0' max='%d' value='%d'><p class='hint'>0 turns it off. One alert per drive.</p>"
+                   "<label for='battery'>Low battery alert at (%%)</label><input id='battery' name='battery' "
+                   "type='number' min='0' max='%d' value='%d'><p class='hint'>0 turns it off. Not while charging."
+                   "</p><button>Save alerts</button></form></div>"
+                   % ("".join("<label class='unit'><input type='radio' name='units' value='%s'%s> %s</label>"
+                              % (u, " checked" if st["units"] == u else "", "mph" if u == "mph" else "km/h")
+                              for u in UNITS), unit, SPEED_MAX, st["speed"], BATTERY_MAX, st["battery"]))
+        return "".join(out)
 
     def families_json(self):
         """For the web map (behind the same admin login): each family's name, colour and members' names."""
@@ -746,9 +851,26 @@ class App:
         u = urllib.parse.urlsplit(self.public_url)
         return "%s://%s" % (u.scheme, u.netloc)
 
-    def admin_post(self, action, form):
-        """Returns (status, html or None, redirect or None)."""
+    def places_json(self):
+        """For the web map (same admin login): saved places and alert settings (§18.12)."""
+        with self.store.lock:
+            r = self.store.rules()
+        r.pop("names")
+        return 200, json.dumps(r, ensure_ascii=False, separators=(",", ":"))
+
+    def admin_post(self, action, form, want_json=False):
+        """Returns (status, html or None, redirect or None). The place and settings actions answer the web map with
+        JSON (status, places.json or {"error"}, None) when it asks for JSON."""
         now = self.now()
+        if action in JSON_ACTIONS:
+            st, err = self._places_post(action, form)
+            if want_json:
+                return (200, self.places_json()[1], None) if st == 200 else \
+                    (st, json.dumps({"error": err}), None)
+            if st != 200:
+                return st, page("Not saved", "<div class='card hero'><h1>%s</h1><a class='btn' href='/admin/'>Back"
+                                "</a></div>" % E(err), "Admin"), None
+            return 303, None, "/admin/#places"
         with self.store.lock:
             s = self.store.s
             if action == "family":
@@ -825,7 +947,33 @@ class App:
             else:
                 return 404, page("Not found", "<h1>Not found</h1>"), None
             self.store.save()
+            self.store.write_rules()
         return 303, None, "/admin/"
+
+    def _places_post(self, action, form):
+        with self.store.lock:
+            s = self.store.s
+            if action == "placesave":
+                pid = form.get("id", "")
+                if pid and pid not in s["places"]:
+                    return 404, "That place was deleted."
+                place, err = parse_place(form)
+                if err:
+                    return 400, err
+                if not pid and len(s["places"]) >= PLACES_MAX:
+                    return 400, "You have %d places. Delete one first." % PLACES_MAX
+                s["places"][pid or secrets.token_hex(6)] = place
+            elif action == "placedel":
+                if s["places"].pop(form.get("id", ""), None) is None:
+                    return 404, "That place was already deleted."
+            else:
+                st, err = parse_settings(form, s["settings"])
+                if err:
+                    return 400, err
+                s["settings"] = st
+            self.store.save()
+            self.store.write_rules()
+        return 200, None
 
     def _uncache(self, user):
         with self.store.lock:
@@ -916,6 +1064,9 @@ def make_handler(app, admin):
                 if path == "/admin/families.json":
                     st, body = app.families_json()
                     return self._send(st, body, ctype="application/json")
+                if path == "/admin/places.json":
+                    st, body = app.places_json()
+                    return self._send(st, body, ctype="application/json")
                 return self._send(404, page("Not found", "<h1>Not found</h1>"))
             if path == "/auth":
                 st, user = app.auth(self.headers.get("Authorization", ""))
@@ -942,8 +1093,10 @@ def make_handler(app, admin):
                 m = re.fullmatch(r"/admin/([a-z]+)", path)
                 if not m:
                     return self._send(404, page("Not found", "<h1>Not found</h1>"))
-                st, body, loc = app.admin_post(m.group(1), form)
-                return self._send(st, body, loc)
+                want_json = self.headers.get("Accept", "") == "application/json"
+                st, body, loc = app.admin_post(m.group(1), form, want_json)
+                return self._send(st, body, loc, ctype="application/json" if want_json and m.group(1) in JSON_ACTIONS
+                                  else "text/html; charset=utf-8")
             m = re.fullmatch(r"/join/s/([^/]+)", path)
             if m:
                 return self._send(*app.status(m.group(1), self.headers.get("User-Agent", "")[:400], True))

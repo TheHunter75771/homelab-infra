@@ -145,6 +145,138 @@ class WatcherTest(unittest.TestCase):
         self.assertEqual(self.w.poll(), [])
 
 
+def lline(tst, lat=40.0, lon=-105.0, **kw):
+    msg = dict({"_type": "location", "tst": tst, "lat": lat, "lon": lon, "acc": 10}, **kw)
+    return "2026-12-12T03:40:00Z\t%-18s\t%s\n" % ("*", json.dumps(msg))
+
+
+HOME = {"id": "a" * 12, "name": "Home", "lat": 40.0, "lon": -105.0, "r": 100, "icon": "home"}
+AWAY = (40.01, -105.0)          # about 1.1 km north
+
+
+class RulesTest(unittest.TestCase):
+    """§18.12: saved places, speeding and low battery from location points."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = pathlib.Path(self.tmp.name)
+        (self.store / "rec" / "alice" / "phone").mkdir(parents=True)
+        self.rules_path = self.store / "rules.json"
+        self.write_rules()
+        self.rules = alerts.Rules(str(self.rules_path))
+        self.w = alerts.Watcher(str(self.store), ["alice"], 900, now=lambda: NOW, rules=self.rules)
+        self.w.poll()
+        self.t = NOW - 300
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write_rules(self, places=(HOME,), units="mph", speed=70, battery=15, names=None):
+        body = {"v": 1, "units": units, "speed": speed, "battery": battery, "places": list(places),
+                "names": names or {"alice": "Ally"}}
+        self.rules_path.write_text(json.dumps(body))
+        st = self.rules_path.stat()
+        os.utime(self.rules_path, ns=(st.st_atime_ns, st.st_mtime_ns + 10 ** 9))
+
+    def point(self, *a, **kw):
+        self.t += 30
+        with open(self.store / "rec" / "alice" / "phone" / "2026-12.rec", "a") as fh:
+            fh.write(lline(self.t, *a, **kw))
+        return [(e, d) for _, e, d, _ in self.w.poll()]
+
+    def test_arrive_and_leave_with_margin(self):
+        self.assertEqual(self.point(*AWAY), [])                       # first point: state only
+        self.assertEqual(self.point(40.0005, -105.0), [("enter", "Home")])   # ~55 m from the centre
+        self.assertEqual(self.point(40.0005, -105.0), [])
+        self.assertEqual(self.point(40.0011, -105.0), [])             # ~122 m: past the edge, inside the margin
+        self.assertEqual(self.point(*AWAY), [("leave", "Home")])
+        self.assertEqual(self.rules.names, {"alice": "Ally"})
+
+    def test_first_point_and_new_place_do_not_alert(self):
+        self.assertEqual(self.point(40.0, -105.0), [])                # starts at home: no "arrived"
+        self.assertEqual(self.point(*AWAY), [("leave", "Home")])
+        work = dict(HOME, id="b" * 12, name="Work", lat=AWAY[0], lon=AWAY[1])
+        self.write_rules(places=(HOME, work))
+        self.assertEqual(self.point(*AWAY), [])                       # Work was just added while she was there
+        self.assertEqual(self.point(40.0, -105.0), [("leave", "Work"), ("enter", "Home")])
+
+    def test_vague_points_ignored_for_places(self):
+        self.point(*AWAY)
+        self.assertEqual(self.point(40.0, -105.0, acc=900), [])
+        self.assertEqual(self.point(40.0, -105.0, acc=40), [("enter", "Home")])
+
+    def test_deleted_place_forgotten(self):
+        self.point(*AWAY)
+        self.point(40.0, -105.0)
+        self.write_rules(places=())
+        self.assertEqual(self.point(*AWAY), [])
+
+    def test_speeding_once_per_drive(self):
+        self.t = NOW - 880
+        self.point(*AWAY, vel=40)
+        self.assertEqual(self.point(*AWAY, vel=120), [("speed", "75 mph")])
+        self.assertEqual(self.point(*AWAY, vel=130), [])
+        self.assertEqual(self.point(*AWAY, vel=0), [])                # a red light: not a new drive yet
+        self.assertEqual(self.point(*AWAY, vel=125), [])
+        self.t += 700
+        self.point(*AWAY, vel=0)
+        self.assertEqual(self.point(*AWAY, vel=125), [("speed", "78 mph")])
+
+    def test_speed_in_kmh_and_off(self):
+        self.write_rules(units="kmh", speed=100)
+        self.point(*AWAY, vel=40)
+        self.assertEqual(self.point(*AWAY, vel=104), [("speed", "104 km/h")])
+        self.write_rules(speed=0)
+        self.t += 700
+        self.point(*AWAY, vel=0)
+        self.assertEqual(self.point(*AWAY, vel=300), [])
+
+    def test_low_battery_once_not_while_charging(self):
+        self.point(*AWAY, batt=60, bs=1)
+        self.assertEqual(self.point(*AWAY, batt=15, bs=1), [("battery", "15%")])
+        self.assertEqual(self.point(*AWAY, batt=12, bs=1), [])
+        self.assertEqual(self.point(*AWAY, batt=11, bs=2), [])        # plugged in: re-armed, no alert
+        self.assertEqual(self.point(*AWAY, batt=10, bs=1), [("battery", "10%")])
+        self.assertEqual(self.point(*AWAY, batt=30, bs=1), [])
+        self.assertEqual(self.point(*AWAY, batt=14, bs=3), [])
+
+    def test_old_points_update_state_but_do_not_alert(self):
+        self.t = NOW - 7000
+        self.point(*AWAY)
+        self.t = NOW - 5000                                           # an offline phone catching up
+        self.assertEqual(self.point(40.0, -105.0), [])
+        self.t = NOW - 60
+        self.assertEqual(self.point(40.0, -105.0), [])                # already known to be home
+        self.t = NOW - 6000
+        self.assertEqual(self.point(*AWAY), [])                       # out of order: ignored
+
+    def test_bad_rules_keep_the_last_good(self):
+        self.point(*AWAY)
+        self.rules_path.write_text("{not json")
+        st = self.rules_path.stat()
+        os.utime(self.rules_path, ns=(st.st_atime_ns, st.st_mtime_ns + 2 * 10 ** 9))
+        self.assertEqual(self.point(40.0, -105.0), [("enter", "Home")])
+        self.assertEqual(self.rules.counts["bad_rules"], 1)
+        for bad in ({"v": 2}, {"v": 1, "units": "mph", "speed": 70, "battery": 15, "places": [dict(HOME, id="x")]},
+                    {"v": 1, "units": "mph", "speed": 70, "battery": 15, "places": [dict(HOME, r=10)]},
+                    {"v": 1, "units": "mph", "speed": True, "battery": 15, "places": []}):
+            with self.assertRaises(ValueError):
+                alerts.parse_rules(json.dumps(bad))
+
+    def test_missing_rules_means_none(self):
+        self.rules_path.unlink()
+        self.point(*AWAY, vel=200)
+        self.assertEqual(self.point(40.0, -105.0, vel=250, batt=1), [])
+
+    def test_hostile_location_lines(self):
+        for msg in ('{"_type":"location","tst":1e400,"lat":1,"lon":1}', '{"_type":"location","tst":1,"lat":"1","lon":1}',
+                    '{"_type":"location","tst":1,"lat":95,"lon":1}', '["location"]', '{"_type":"location"'):
+            self.assertIsNone(alerts.parse_location("x\t*\t" + msg), msg)
+        p = alerts.parse_location("x\t*\t" + json.dumps({"_type": "location", "tst": 5, "lat": 1, "lon": 1, "vel": -3,
+                                                          "batt": 400, "acc": "x", "bs": 2}))
+        self.assertEqual((p["vel"], p["batt"], p["acc"], p["charging"]), (None, None, None, True))
+
+
 class MessageTest(unittest.TestCase):
     def test_wording_and_tag(self):
         m = alerts.message("alice", {}, "enter", "Home", NOW)
@@ -189,6 +321,13 @@ class MessageTest(unittest.TestCase):
         spec2.loader.exec_module(plug)
         for s in ("Dad", "Ally ", " Ally", "Al  ly", "Al\u200bly", "\u202eMom", "Mom\x85", "M\u00e9m\u00e9", "x" * 24):
             self.assertEqual(plug._clean_text(s, 24), alerts.clean_text(s, 24), s)
+
+    def test_speed_and_battery_wording(self):
+        m = alerts.message("bob", {"bob": "Dad"}, "speed", "81 mph", NOW)
+        self.assertEqual((m["title"], m["tag"]), ("Dad is going 81 mph", "family-bob-speed"))
+        m = alerts.message("bob", {}, "battery", "9%", NOW)
+        self.assertEqual((m["title"], m["tag"]), ("Bob's phone is at 9%", "family-bob-battery"))
+        self.assertLessEqual(len(alerts.message("a" * 32, {}, "battery", "9%", NOW)["tag"]), 64)
 
     def test_hostile_place_cleaned(self):
         t = alerts.parse_transition(tline(NOW, desc="Ho‮me\nFAKE\x07" + "x" * 100).split("\n")[0])

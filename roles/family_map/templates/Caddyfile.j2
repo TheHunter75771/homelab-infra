@@ -169,8 +169,51 @@
 				header_down -X-Frame-Options
 			}
 		}
+		# §18.12: saved places and alert settings. The map reads them and may change only them (never accounts): each
+		# call is rewritten to one exact admin path. The admin listener also requires Sec-Fetch-Site: same-origin,
+		# which the browser sets only for the map's own pages.
+		@places {
+			method GET
+			path /places.json
+		}
+		handle @places {
+			rewrite * /admin/places.json
+			request_header X-FM-Admin {file./run/family-map/admin.key}
+			reverse_proxy {{ family_map_accounts_ipv4 }}:{{ family_map_accounts_admin_port }} {
+				header_down -Cache-Control
+				header_down -X-Content-Type-Options
+				header_down -Referrer-Policy
+				header_down -Content-Security-Policy
+				header_down -X-Frame-Options
+			}
+		}
+{% for src, dst in [('save', 'placesave'), ('delete', 'placedel'), ('settings', 'settings')] %}
+		@place_{{ src }} {
+			method POST
+			path /places/{{ src }}
+		}
+		handle @place_{{ src }} {
+			request_body {
+				max_size 4KB
+			}
+			rewrite * /admin/{{ dst }}
+			request_header X-FM-Admin {file./run/family-map/admin.key}
+			reverse_proxy {{ family_map_accounts_ipv4 }}:{{ family_map_accounts_admin_port }} {
+				header_down -Cache-Control
+				header_down -X-Content-Type-Options
+				header_down -Referrer-Policy
+				header_down -Content-Security-Policy
+				header_down -X-Frame-Options
+			}
+		}
+{% endfor %}
 {% else %}
 		respond @fam `{"families": []}` 200
+		@places {
+			method GET
+			path /places.json
+		}
+		respond @places `{"v": 1, "units": "mph", "speed": 0, "battery": 0, "places": []}` 200
 {% endif %}
 		root * /srv/web
 		file_server

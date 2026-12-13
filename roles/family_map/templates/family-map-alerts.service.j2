@@ -1,6 +1,7 @@
 # {{ ansible_managed }}
 # Family map arrive and leave alerts (docs/CONTRACTS.md §18.8): new transitions of the opted-in phones -> Mission
-# Control's notify API on loopback. Reads the store; writes nothing; reaches only localhost.
+# Control's notify API on loopback. Reads the store (and, with accounts on, the saved places and alert settings in
+# rules.json, §18.12); writes nothing; reaches only localhost.
 [Unit]
 Description=Family map: arrive and leave alerts to Mission Control
 After=docker.service network.target
@@ -11,7 +12,7 @@ User={{ family_map_uid }}
 Group={{ family_map_gid }}
 Environment=TZ={{ family_map_alerts_timezone }}
 ExecStartPre={{ family_map_alerts_bin }} --check --config {{ family_map_alerts_dir }}/alerts.json --store {{ family_map_store_dir }}
-ExecStart={{ family_map_alerts_bin }} --config {{ family_map_alerts_dir }}/alerts.json --store {{ family_map_store_dir }} --max-age {{ family_map_alerts_max_age_seconds }} --interval {{ family_map_alerts_interval_seconds }}
+ExecStart={{ family_map_alerts_bin }} --config {{ family_map_alerts_dir }}/alerts.json --store {{ family_map_store_dir }} --max-age {{ family_map_alerts_max_age_seconds }} --interval {{ family_map_alerts_interval_seconds }}{% if family_map_accounts_enabled %} --rules {{ family_map_accounts_dir }}/rules.json{% endif %}
 Restart=on-failure
 RestartSec=30
 NoNewPrivileges=yes
