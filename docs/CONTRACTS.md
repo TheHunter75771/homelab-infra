@@ -3659,6 +3659,7 @@ runs in both modes.
   family phone reaches :8454 and not :8452 or :8453. From Noah's phone: "Map link" on the admin page, open it, set a
   password, add to the Home Screen, turn on notifications; a second member's ping arrives as a notification and the
   journal of `family-map-push` shows counts only. `/m/last` shows only the member's family. With the unit's address
-  rules, loopback is refused and DNS works: `systemd-run --wait -p User=10210 -p IPAddressDeny=localhost
-  -p IPAddressAllow=127.0.0.53/32 curl -sS -m5 http://127.0.0.1:8097/` fails, and the same with
+  rules, loopback is refused and DNS works: `systemd-run --wait -p User=10210 -p IPAddressDeny=127.0.0.0/8
+  -p IPAddressDeny=::1/128 -p IPAddressAllow=127.0.0.53/32 curl -sS -m5 http://127.0.0.1:8097/` fails (systemd-run
+  takes ranges, not the unit file's `localhost`/`link-local`/`multicast` keywords; found on ai-box 2026-12-13), and the same with
   `https://web.push.apple.com/` gets an HTTP answer.

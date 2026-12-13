@@ -69,7 +69,7 @@
     - "{{ family_map_frontend_container }}"
     - "{{ family_map_proxy_container }}"
 
-- name: Verify | the publishes are exactly the loopback ports (two, three with accounts)
+- name: Verify | the publishes are exactly the loopback ports (two, three with accounts, four with the member site)
   ansible.builtin.assert:
     that:
       - family_map_ports.results[0].stdout == ''
@@ -78,7 +78,9 @@
         ([family_map_phone_port ~ '/tcp -> ' ~ family_map_publish_host ~ ':' ~ family_map_phone_publish_port,
           family_map_web_port ~ '/tcp -> ' ~ family_map_publish_host ~ ':' ~ family_map_web_publish_port]
          + ([family_map_admin_port ~ '/tcp -> ' ~ family_map_publish_host ~ ':' ~ family_map_admin_publish_port]
-            if family_map_accounts_enabled | bool else [])) | sort
+            if family_map_accounts_enabled | bool else [])
+         + ([family_map_member_port ~ '/tcp -> ' ~ family_map_publish_host ~ ':' ~ family_map_member_publish_port]
+            if family_map_members_enabled | bool else [])) | sort
     fail_msg: "Unexpected publishes: {{ family_map_ports.results | map(attribute='stdout') | list }}"
     quiet: true
 
