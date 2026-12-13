@@ -3438,10 +3438,12 @@ phone's latest point) is kept.
   member's password and makes a new one-time link; "Remove" ends the login at once.
 - **Limits:** no per-member failure count or lockout: passwords are made by the service (144 random bits), so
   guessing is hopeless, and a lockout would let a stranger shut a member out or tell members from non-members. A
-  login that has worked is cached (key: the header's sha256) while that member's password is unchanged, 7 days
-  from its last use, so phones skip scrypt. At most 2 scrypt checks run at once (16 MB each); a login that finds no
-  free slot gets 429 at once rather than holding a connection. At most 32 requests per listener; a form body must
-  arrive within 5 s, and Caddy buffers `/join` bodies (`request_buffers 4KB`) before passing them on. Unknown names
+  login that has worked is kept in the state file (key: the header's sha256, never the password) while that
+  member's password is unchanged, 7 days from its last use, so phones skip scrypt, also after a restart. At most 2
+  scrypt checks run at once (16 MB each); up to 8 more logins wait up to 2 s for a slot, and past that a login gets
+  429 at once rather than holding a connection. At most 32 requests per listener; a form body must arrive within
+  5 s, Caddy buffers `/join` bodies (`request_buffers 4KB`) before passing them on, and Caddy's `read_body` timeout
+  is 30 s. Unknown names
   are checked against a dummy hash, so the answer takes as long as for a member. 30 join requests per hour, 50
   pending, requests expire after 7 days. Admin POSTs need `Sec-Fetch-Site: same-origin`; one without it is refused.
   Caddy's own (error) log gets the same URI redaction as the access logs (global `log default` filter).

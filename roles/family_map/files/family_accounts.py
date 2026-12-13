@@ -51,7 +51,9 @@ JOIN_PER_HOUR = 30
 # and any lockout would let a stranger shut a member out or tell members from non-members.
 AUTH_CACHE_TTL = 7 * 86400   # since last use: a login that worked skips scrypt until its password changes
 AUTH_CACHE_MAX = 1000
-HASH_SLOTS = 2               # scrypt takes 16 MB: at most this many at once; a login that finds none free gets 429
+HASH_SLOTS = 2               # scrypt takes 16 MB: at most this many at once
+HASH_WAITERS = 8             # logins allowed to wait for a slot (well under MAX_CONN); more get 429 at once
+HASH_WAIT = 2                # seconds a waiting login waits for a slot before 429
 BODY_DEADLINE = 5            # seconds for a whole form body to arrive
 SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1, "dklen": 32, "maxmem": 64 * 1024 * 1024}
 
@@ -70,6 +72,7 @@ def hash_password(pw, salt=None):
 
 
 _HASH_SLOTS = threading.BoundedSemaphore(HASH_SLOTS)
+_HASH_WAITERS = threading.BoundedSemaphore(HASH_WAITERS)
 _DUMMY = None
 
 
@@ -120,7 +123,7 @@ class Store:
                 self.s = json.load(fh)
         except FileNotFoundError:
             self.s = {}
-        for k in ("families", "invites", "requests", "members"):
+        for k in ("families", "invites", "requests", "members", "logins"):
             self.s.setdefault(k, {})
         self.write_friends()
 
@@ -148,6 +151,11 @@ class Store:
     def expire(self):
         now = self.now()
         changed = False
+        for k, v in list(self.s["logins"].items()):
+            m = self.s["members"].get(v[0])
+            if v[2] <= now or not m or m["pw"] != v[1]:
+                del self.s["logins"][k]
+                changed = True
         for code, inv in list(self.s["invites"].items()):
             if inv["expires"] < now or inv["uses_left"] <= 0:
                 del self.s["invites"][code]
@@ -187,37 +195,17 @@ def _atomic_write(path, text):
 
 
 class Limits:
-    """The login cache and the join rate. A login that has worked is answered from the cache (no scrypt) while its
-    password is unchanged; each use extends it."""
+    """The join rate."""
 
     def __init__(self, now=time.time):
         self.now = now
         self.lock = threading.Lock()
         self.joins = []
-        self.cache = {}       # sha(header) -> (user, stored hash, until)
 
     def _trim(self, times, window):
         cut = self.now() - window
         while times and times[0] < cut:
             times.pop(0)
-
-    def cache_get(self, key):
-        with self.lock:
-            hit = self.cache.get(key)
-            if hit and hit[2] > self.now():
-                self.cache[key] = (hit[0], hit[1], self.now() + AUTH_CACHE_TTL)
-                return hit
-            return None
-
-    def cache_put(self, key, user, stored):
-        with self.lock:
-            now = self.now()
-            if len(self.cache) >= AUTH_CACHE_MAX:
-                for k in [k for k, v in self.cache.items() if v[2] <= now]:
-                    del self.cache[k]
-            if len(self.cache) >= AUTH_CACHE_MAX:
-                del self.cache[min(self.cache, key=lambda k: self.cache[k][2])]
-            self.cache[key] = (user, stored, now + AUTH_CACHE_TTL)
 
     def join_allowed(self):
         with self.lock:
@@ -273,12 +261,13 @@ class App:
         if not header or not header.startswith("Basic ") or len(header) > 512:
             return 401, None
         key = sha(header)
-        hit = self.limits.cache_get(key)
-        if hit:
-            with self.store.lock:
-                m = self.store.s["members"].get(hit[0])
-                if m and hmac.compare_digest(m["pw"], hit[1]):
-                    return 200, hit[0]
+        now = self.now()
+        with self.store.lock:   # logins that worked: kept in the state (sha256 of the header), so restarts keep them
+            hit = self.store.s["logins"].get(key)
+            m = self.store.s["members"].get(hit[0]) if hit else None
+            if m and hit[2] > now and hmac.compare_digest(m["pw"], hit[1]):
+                hit[2] = now + AUTH_CACHE_TTL   # saved with the next change or the hourly save
+                return 200, hit[0]
         try:
             user, pw = base64.b64decode(header[6:], validate=True).decode("utf-8").split(":", 1)
         except (ValueError, UnicodeDecodeError):
@@ -286,15 +275,29 @@ class App:
         with self.store.lock:
             m = self.store.s["members"].get(user) if USER_RE.match(user) else None
             stored = m["pw"] if m else None
-        if not _HASH_SLOTS.acquire(blocking=False):   # never hold a connection slot waiting for scrypt
+        # A few logins may wait briefly for a scrypt slot; past HASH_WAITERS, 429 at once, so a flood can't hold the
+        # listener's connection slots.
+        if not _HASH_WAITERS.acquire(blocking=False):
             return 429, None
         try:
-            ok = check_password(pw, stored if stored is not None else dummy_hash())
+            if not _HASH_SLOTS.acquire(timeout=HASH_WAIT):
+                return 429, None
+            try:
+                ok = check_password(pw, stored if stored is not None else dummy_hash())
+            finally:
+                _HASH_SLOTS.release()
         finally:
-            _HASH_SLOTS.release()
+            _HASH_WAITERS.release()
         if stored is None or not ok:
             return 401, None
-        self.limits.cache_put(key, user, stored)
+        with self.store.lock:
+            logins = self.store.s["logins"]
+            if len(logins) >= AUTH_CACHE_MAX:
+                self.store.expire()
+            if len(logins) >= AUTH_CACHE_MAX:
+                del logins[min(logins, key=lambda k: logins[k][2])]
+            logins[key] = [user, stored, now + AUTH_CACHE_TTL]
+            self.store.save()
         return 200, user
 
     def join_get(self, code):
@@ -511,10 +514,10 @@ class App:
         return 303, None, "/admin/"
 
     def _uncache(self, user):
-        with self.limits.lock:
-            for k, v in list(self.limits.cache.items()):
+        with self.store.lock:
+            for k, v in list(self.store.s["logins"].items()):
                 if v[0] == user:
-                    del self.limits.cache[k]
+                    del self.store.s["logins"][k]
 
 
 def _ago(sec):
@@ -690,6 +693,7 @@ def main(argv=None):
             time.sleep(3600)
             with store.lock:
                 store.expire()
+                store.save()   # keeps the logins' renewed lifetimes
     except KeyboardInterrupt:
         return 0
 

@@ -7,6 +7,10 @@
 	persist_config off
 	servers {
 		trusted_proxies static private_ranges
+		# A slow upload can't hold a request open forever (phone posts are a few KB).
+		timeouts {
+			read_body 30s
+		}
 	}
 	# Caddy's own log (errors such as a 502) also prints the request URI: the same redaction as the access logs.
 	log default {

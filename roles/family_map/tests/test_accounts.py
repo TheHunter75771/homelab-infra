@@ -175,6 +175,48 @@ class AuthTest(Base):
             self.assertEqual(self.app.auth(good), (200, "sammy"))
         self.assertEqual(calls, [])                             # still cached three TTLs later
 
+    def test_login_cache_survives_restart(self):
+        _, _, cfg = self.approve_flow()
+        good = "Basic " + base64.b64encode(("sammy:" + cfg["password"]).encode()).decode()
+        self.assertEqual(self.app.auth(good)[0], 200)
+        self.assertNotIn(cfg["password"], (self.dir / "accounts.json").read_text())
+        store2 = acc.Store(str(self.dir / "accounts.json"), str(self.dir / "friends.wanted"), now=self.clock)
+        app2 = acc.App(store2, URL, KEY, now=self.clock)
+        real = acc.check_password
+        acc.check_password = lambda *a: self.fail("scrypt after a restart for a known login")
+        self.addCleanup(setattr, acc, "check_password", real)
+        self.assertEqual(app2.auth(good), (200, "sammy"))
+        acc.check_password = real
+        app2.admin_post("relink", {"user": "sammy"})
+        self.assertEqual(app2.auth(good)[0], 401)
+        self.assertEqual(store2.s["logins"], {})
+
+    def test_waiters_capped_but_real_logins_wait(self):
+        _, _, cfg = self.approve_flow()
+        good = "Basic " + base64.b64encode(("sammy:" + cfg["password"]).encode()).decode()
+        real = acc.check_password
+        gate = threading.Event()
+
+        def held(pw, stored):
+            gate.wait(5)
+            return real(pw, stored)
+        acc.check_password = held
+        self.addCleanup(setattr, acc, "check_password", real)
+        ts = [threading.Thread(target=self.app.auth, args=("Basic " + base64.b64encode(b"g%d:x" % i).decode(),))
+              for i in range(acc.HASH_SLOTS)]
+        for t in ts:
+            t.start()
+        threading.Event().wait(0.2)                         # both scrypt slots busy
+        out = []
+        w = threading.Thread(target=lambda: out.append(self.app.auth(good)))
+        w.start()
+        threading.Event().wait(0.2)
+        gate.set()                                          # the attackers finish: the waiting member gets a slot
+        w.join(5)
+        for t in ts:
+            t.join(5)
+        self.assertEqual(out, [(200, "sammy")])
+
     def test_unknown_names_cost_a_hash_and_leave_no_state(self):
         calls = []
         real = acc.check_password
@@ -211,7 +253,7 @@ class AuthTest(Base):
         self.assertLessEqual(peak[0], acc.HASH_SLOTS)
         self.assertEqual(len(out), 24)
         self.assertEqual(set(out) - {401, 429}, set())
-        self.assertGreater(out.count(429), 0)               # no free slot: refused at once, not queued
+        self.assertGreater(out.count(429), 0)               # past the waiter cap: refused at once
 
     def test_garbage_headers(self):
         for h in ("", "Bearer x", "Basic !!!", "Basic " + base64.b64encode(b"nocolon").decode(),
