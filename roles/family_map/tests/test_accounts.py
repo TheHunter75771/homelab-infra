@@ -500,10 +500,17 @@ class PlacesTest(Base):
 
     def test_unit_change_keeps_the_real_speed(self):
         self.app.admin_post("settings", {"units": "mph", "speed": "70"}, True)
-        self.app.admin_post("settings", {"units": "kmh", "speed": "70", "battery": "15"}, True)   # the admin form as sent
+        # The admin form: the number is in the old unit (hidden speed_units), the unit radio changed.
+        self.app.admin_post("settings", {"units": "kmh", "speed": "70", "speed_units": "mph", "battery": "15"}, True)
         self.assertEqual(self.rules()["speed"], 113)
-        self.app.admin_post("settings", {"units": "mph", "speed": "100"}, True)                   # changed on purpose
-        self.assertEqual(self.rules()["speed"], 100)
+        # The map converts in the field first and says so: no second conversion.
+        self.app.admin_post("settings", {"units": "mph", "speed": "70", "speed_units": "mph"}, True)
+        self.assertEqual(self.rules()["speed"], 70)
+        # Retyping the same number in the new unit on purpose is kept.
+        self.app.admin_post("settings", {"units": "kmh", "speed": "70", "speed_units": "kmh"}, True)
+        self.assertEqual((self.rules()["units"], self.rules()["speed"]), ("kmh", 70))
+        self.assertEqual(self.app.admin_post("settings", {"speed_units": "knots"}, True)[0], 400)
+        self.assertIn("name='speed_units' value='kmh'", self.app.admin_get("/admin/")[1])
 
     def test_admin_page_forms_redirect_and_list(self):
         st, _, loc = self.app.admin_post("placesave", {"name": "<b>Gym</b>", "lat": "40", "lon": "-105", "r": "80"})

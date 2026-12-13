@@ -210,6 +210,23 @@ class RulesTest(unittest.TestCase):
         self.assertEqual(got, [])
         self.assertEqual(self.point(*AWAY, acc=100), [("leave", "Home")])
 
+    def test_one_wild_fix_does_not_flap_but_two_leave(self):
+        small = dict(HOME, r=50)
+        self.write_rules(places=(small,))
+        self.point(40.0, -105.0, acc=30)
+        got = []
+        for m in (110, 0, 110, 0):
+            got += self.point(40.0 + m / 111195.0, -105.0, acc=30)
+        self.assertEqual(got, [])
+        self.point(40.0 + 120 / 111195.0, -105.0, acc=10)
+        self.assertEqual(self.point(40.0 + 130 / 111195.0, -105.0, acc=10), [("leave", "Home")])
+
+    def test_arriving_elsewhere_leaves_the_last_place(self):
+        school = dict(HOME, id="c" * 12, name="School", lat=40.0054, lon=-105.0)          # ~600 m north
+        self.write_rules(places=(HOME, school))
+        self.point(40.0, -105.0)
+        self.assertEqual(self.point(40.0054, -105.0, acc=480), [("leave", "Home"), ("enter", "School")])
+
     def test_moved_place_starts_as_new(self):
         self.point(*AWAY)
         self.point(*AWAY)

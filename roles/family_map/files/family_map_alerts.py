@@ -18,8 +18,9 @@ Config: one JSON file, exactly {"url", "token_file", "users", "names"}; see the 
 With --rules (§18.12, the accounts service's rules.json: saved places and alert settings), it also reads the
 `_type: location` lines of the same users and alerts, server side:
   * arrive and leave for the saved places ("left" only when the point, less its accuracy, is past the radius plus a
-    margin, so a vague fix or a point at the edge doesn't flap);
-  * speeding above the set limit, once per drive (again only after 10 minutes below 3/4 of the limit);
+    margin: at once when far past it or inside another place, else on the second such point in a row);
+  * speeding above the set limit, once per drive (again only after 10 minutes with no point near the limit, so a
+    drive whose points are over 10 minutes apart can alert again);
   * low battery at or below the set level, once, not while charging (again after charging or 10 points higher).
 The first point it sees of a person, and of a place that was just added, sets the state without alerting. Points
 too old or too new to alert still update the state, so a phone catching up doesn't alert on old news later.
@@ -213,32 +214,54 @@ class Rules:
         for s in self.people.values():
             s["in"] &= ids                    # deleted, moved or resized places start again as new: no false alert
             s["known"] &= ids
+            s["outs"] = {k: v for k, v in s["outs"].items() if k in ids}
 
     def feed(self, user, p, live):
         """One location point of `user` -> [(event, detail)] to alert (only when `live`)."""
         s = self.people.get(user)
         first = s is None
         if first:
-            s = self.people[user] = {"tst": -1, "in": set(), "known": set(), "fast": False, "fast_tst": 0, "low": False}
+            s = self.people[user] = {"tst": -1, "in": set(), "known": set(), "fast": False, "fast_tst": 0, "low": False, "outs": {}}
         if p["tst"] <= s["tst"]:
             return []                     # older than what we already know: an offline phone's backlog, out of order
         s["tst"] = p["tst"]
         out, enters = [], []
         if p["acc"] is None or p["acc"] <= ACC_MAX:
+            acc, seen = p["acc"] or 0, []
             for pl in self.places:
-                d, acc = metres(p["lat"], p["lon"], pl["lat"], pl["lon"]), p["acc"] or 0
-                # Inside only when the point is; outside only when even the near edge of its accuracy circle is past
-                # the radius plus a margin. A vague indoor fix can't make someone "leave" a place they never left.
-                inside, outside = d <= pl["r"], d - acc > pl["r"] + max(25, pl["r"] * 0.2)
-                new = pl["id"] not in s["known"]
-                s["known"].add(pl["id"])
-                if inside and pl["id"] not in s["in"]:
-                    s["in"].add(pl["id"])
-                    if not new:
-                        enters.append(("enter", pl["name"]))
-                elif outside and pl["id"] in s["in"]:
-                    s["in"].discard(pl["id"])
+                d = metres(p["lat"], p["lon"], pl["lat"], pl["lon"])
+                seen.append((pl, d))
+            inside_any = any(d <= pl["r"] for pl, d in seen)
+            for pl, d in seen:
+                pid, new = pl["id"], pl["id"] not in s["known"]
+                s["known"].add(pid)
+                margin = pl["r"] + max(25, pl["r"] * 0.2)
+                if d <= pl["r"]:
+                    s["outs"].pop(pid, None)
+                    if pid not in s["in"]:
+                        s["in"].add(pid)
+                        if not new:
+                            enters.append(("enter", pl["name"]))
+                    continue
+                if pid not in s["in"]:
+                    continue
+                # Outside only when even the near edge of the point's accuracy circle is past the radius plus a margin
+                # (a vague indoor fix can't make someone leave). Far past it, or inside another place, "left" at once;
+                # just past it, only on the second such point in a row (one wild fix doesn't flap).
+                if d - acc > margin + max(250, pl["r"]) or (inside_any and d > margin):
+                    n = 2
+                elif d - acc > margin:
+                    n = s["outs"].get(pid, 0) + 1
+                else:
+                    n = 0
+                if n >= 2:
+                    s["in"].discard(pid)
+                    s["outs"].pop(pid, None)
                     out.append(("leave", pl["name"]))
+                elif n:
+                    s["outs"][pid] = n
+                else:
+                    s["outs"].pop(pid, None)
         out += enters                     # left one place, then arrived at the next
         if p["vel"] is not None and self.speed:
             v = p["vel"] if self.units == "kmh" else p["vel"] / KMH_PER_MPH

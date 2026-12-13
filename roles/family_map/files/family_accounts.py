@@ -256,8 +256,12 @@ def parse_settings(form, cur):
             if not 0 <= int(v) <= top:
                 return None, "Use 0 to %d (0 turns it off)." % top
             out[k] = int(v)
-    # A unit change with the limit left as it was keeps the same real speed (70 mph becomes 113 km/h, not 70 km/h).
-    if out["units"] != cur["units"] and out["speed"] == cur["speed"] and out["speed"]:
+    # The form says which unit its number is in (speed_units). When that isn't the unit being saved, the number is
+    # converted, so the real speed stays the same: 70 mph saved as km/h becomes 113, not 70.
+    su = form.get("speed_units", out["units"])
+    if su not in UNITS:
+        return None, "Pick mph or km/h."
+    if su != out["units"] and out["speed"]:
         f = 1.609344 if out["units"] == "kmh" else 1 / 1.609344
         out["speed"] = min(SPEED_MAX, round(out["speed"] * f))
     return out, None
@@ -831,14 +835,16 @@ class App:
         out.append("<form method='post' action='/admin/settings' class='card'><div class='famtop'><b "
                    "style='font-size:19px'>Alerts</b></div>"
                    "<fieldset class='sw'><legend>Speed in</legend>%s</fieldset>"
+                   "<input type='hidden' name='speed_units' value='%s'>"
                    "<label for='speed'>Speeding alert above (%s)</label><input id='speed' name='speed' type='number' "
-                   "min='0' max='%d' value='%d'><p class='hint'>0 turns it off. One alert per drive.</p>"
+                   "min='0' max='%d' value='%d'><p class='hint'>0 turns it off. One alert per drive. The number is in the unit shown above; it is "
+                   "converted if you change the unit.</p>"
                    "<label for='battery'>Low battery alert at (%%)</label><input id='battery' name='battery' "
                    "type='number' min='0' max='%d' value='%d'><p class='hint'>0 turns it off. Not while charging."
                    "</p><button>Save alerts</button></form></div>"
                    % ("".join("<label class='unit'><input type='radio' name='units' value='%s'%s> %s</label>"
                               % (u, " checked" if st["units"] == u else "", "mph" if u == "mph" else "km/h")
-                              for u in UNITS), unit, SPEED_MAX, st["speed"], BATTERY_MAX, st["battery"]))
+                              for u in UNITS), st["units"], unit, SPEED_MAX, st["speed"], BATTERY_MAX, st["battery"]))
         return "".join(out)
 
     def families_json(self):

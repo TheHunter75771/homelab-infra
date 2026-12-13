@@ -548,7 +548,7 @@
     e.preventDefault(); const f = $("alertsForm"), u = f.querySelector("input[name=units]:checked");
     $("aMsg").textContent = "Saving…";
     try {
-      applyPlaces(await post("places/settings", { units: u ? u.value : cfg.units, speed: $("aSpeed").value || "0", battery: $("aBatt").value || "0" }));
+      applyPlaces(await post("places/settings", { units: u ? u.value : cfg.units, speed: $("aSpeed").value || "0", speed_units: $("aSpeed").dataset.unit || cfg.units, battery: $("aBatt").value || "0" }));
       $("aMsg").textContent = ""; document.activeElement.blur(); refreshAll();
       toast(cfg.speed ? "Saved. Speeding alerts above " + cfg.speed + (cfg.units === "kmh" ? " km/h." : " mph.") : "Saved.");
     } catch (err) { $("aMsg").textContent = err.message; }
@@ -643,7 +643,8 @@
     $("a2hs").hidden = false;
     $("a2hsX").onclick = () => { $("a2hs").hidden = true; try { localStorage.setItem("fm-a2hs", "hide"); } catch (e) { /* fine */ } };
   })();
-  $("grab").onclick = () => setSheet(SHEET[(SHEET.indexOf($("app").dataset.sheet) + 1) % SHEET.length]);
+  // While a place is being edited the sheet only goes between half and peek (the crosshair needs the map).
+  $("grab").onclick = () => setSheet(state.edit && phone() ? ($("app").dataset.sheet === "half" ? "peek" : "half") : SHEET[(SHEET.indexOf($("app").dataset.sheet) + 1) % SHEET.length]);
 
   // ---------- admin link (config from the proxy) ----------
   getJSON("config.json").then((c) => { if (c && Number.isInteger(c.adminPort)) { const a = $("adminLink"); a.href = `https://${location.hostname}:${c.adminPort}/admin/`; a.hidden = false; } }).catch(() => {});
