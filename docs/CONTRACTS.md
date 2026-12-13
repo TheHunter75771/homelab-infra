@@ -3475,7 +3475,7 @@ runs in both modes.
   or as SVG attributes set through `setAttribute`; the page has no `innerHTML` with data. A strict CSP backs this up:
   `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https://tile.openstreetmap.org;
   connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`, plus `nosniff`,
-  `Referrer-Policy: no-referrer` and `Cache-Control: no-store`, on every reply of the site (files, 404s, `config.json`
+  `Referrer-Policy: no-referrer` and `Cache-Control: no-store`, on every reply after the login (files, 404s, `config.json`
   and the API; the proxy drops the Recorder's own copies of those headers).
 - **Tiles:** OpenStreetMap's tile server sees the viewer's IP and which tiles are viewed, the same as the stock
   frontend. No location data or credentials go to it (no referrer). The phones send nothing to OpenStreetMap.
