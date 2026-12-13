@@ -159,6 +159,7 @@
         id: str(f.id, 20), name: str(f.name, 32) || "Family", color: isColor(f.color) ? f.color : COLORS[0],
         members: (Array.isArray(f.members) ? f.members : []).map((m) => ({ user: str(m.user, 32), name: str(m.name, 24) })).filter((m) => m.user) }));
       fams.list = list; fams.byUser = new Map();
+      if (fams.filter !== "all" && !list.some((f) => f.id === fams.filter)) fams.filter = "all";
       for (const f of list) for (const m of f.members) fams.byUser.set(m.user, { fam: f, name: m.name });
     } catch (e) { /* the map works without families */ }
   }
@@ -214,7 +215,7 @@
     for (const f of chips) {
       const b = el("button", "fchip"); b.setAttribute("aria-pressed", fams.filter === f.id);
       if (f.color) { const d = el("i"); d.style.background = f.color; b.append(d); }
-      b.append(f.name); b.onclick = () => { fams.filter = f.id; drawFamilies(); drawPeople(); const s = shown(); if (s.length) fit(s); else render(); };
+      b.append(f.name); b.onclick = () => { fams.filter = f.id; if (state.sel && !shown().some((p) => p.key === state.sel)) { state.sel = null; drawDetail(); } drawFamilies(); drawPeople(); const s = shown(); if (s.length) fit(s); else render(); };
       box.append(b);
     }
   }
@@ -301,27 +302,7 @@
   }
   $("tPeople").onclick = () => tab("people"); $("tHist").onclick = () => tab("hist");
 
-  // Split a day into stops (stayed within 150 m for 5 min or more) and the trips between them.
-  function segment(pts) {
-    const segs = []; let i = 0;
-    while (i < pts.length) {
-      let j = i + 1;
-      while (j < pts.length && km(pts[i], pts[j]) < 0.15) j++;
-      if (pts[j - 1].tst - pts[i].tst >= 300) {
-        const regs = pts.slice(i, j).flatMap((q) => q.regions); 
-        segs.push({ kind: "stop", a: i, b: j - 1, place: regs[0] || "" }); i = j;
-      } else {
-        const last = segs[segs.length - 1];
-        if (last && last.kind === "move" && last.b === i - 1) last.b = i; else segs.push({ kind: "move", a: Math.max(0, i - 1), b: i });
-        i++;
-      }
-    }
-    for (const s of segs) {
-      s.t0 = pts[s.a].tst; s.t1 = pts[s.b].tst; s.dist = 0; s.top = 0;
-      for (let k = s.a + 1; k <= s.b; k++) { s.dist += km(pts[k - 1], pts[k]); const dt = pts[k].tst - pts[k - 1].tst; s.top = Math.max(s.top, pts[k].vel || (dt > 0 ? km(pts[k - 1], pts[k]) / dt * 3600 : 0)); }
-    }
-    return segs.filter((s) => s.kind === "stop" || s.dist > 0.05);
-  }
+  const segment = window.FMSegment.segment;   // segment.js
   async function showDay() {
     const p = state.people.find((q) => q.key === $("hWho").value), d = $("hDay").value;
     if (!p) { $("hMsg").textContent = "Pick a person first."; tab("hist"); return; }

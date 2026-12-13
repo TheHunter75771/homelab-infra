@@ -286,6 +286,7 @@ ul.facts{margin:6px 0 8px;padding-left:20px}ul.facts li{margin:6px 0;color:#cfd8
 animation:p 1.6s ease-in-out infinite}@keyframes p{0%%,100%%{transform:scale(.8);opacity:.5}50%%{transform:scale(1);
 opacity:1}}@media(prefers-reduced-motion:reduce){.pulse{animation:none}}
 .btn.ghost{background:#24336b;color:#eef2ff}
+.warn{background:#3a3210;border:1px solid #f7e463;border-radius:12px;padding:10px 12px;font-size:15px}
 .famtop{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 fieldset.sw{border:0;padding:0;margin:14px 0 0;display:flex;gap:8px;flex-wrap:wrap}
 fieldset.sw legend{font-weight:600;font-size:15px;margin-bottom:6px;padding:0}
@@ -540,7 +541,9 @@ class App:
             self.store.save()
         return 303, None, "/join/s/" + token
 
-    def status(self, token, ua=None, here=False):
+    def status(self, token, ua=None, reveal=False):
+        """GET shows the request's state; once approved, a button. Only the button's POST (reveal) spends the
+        one-time setup link, so a link preview, a crawler or a computer that opens the page doesn't."""
         if not TOKEN_RE.match(token):
             return 404, page("Not found", "<div class='card hero'><h1>Not found</h1></div>", "Your request")
         th = sha(token)
@@ -569,15 +572,16 @@ class App:
             if r["status"] == "denied":
                 return 200, page("Not approved", "<div class='card hero'><h1>Not approved</h1><p class='muted'>Your "
                                  "request wasn't approved. Ask whoever invited you if that's a mistake.</p></div>", "Your request")
-            if r.get("deliver") and kind == "desktop" and not here:
-                # The setup link works once: don't spend it on a computer that can't run OwnTracks.
-                body = (steps(3) + "<div class='card hero ok'><div class='icon' aria-hidden='true'>📱</div>"
-                        "<h1>You're approved. Open this on your phone</h1><p>This looks like a computer. The setup "
-                        "button only works on the phone that will share its location, and only once.</p>"
-                        "<p class='muted'>Send yourself this page's address, or open the same link from where you "
-                        "got it, on your phone.</p><a class='btn ghost' href='/join/s/%s?here=1'>It is my phone, "
-                        "show the button</a></div>" % E(token))
-                return 200, page("Open on your phone", body, "Your request")
+            if r.get("deliver") and not reveal:
+                warn = ("<p class='warn'>This looks like a computer. Press the button on the phone that will share "
+                        "its location: the setup button works once.</p>" if kind == "desktop" else "")
+                body = (steps(3) + "<div class='card hero ok'><div class='icon' aria-hidden='true'>✅</div>"
+                        "<h1>You're approved, %s</h1><p>Welcome to <b>%s</b>. On the phone that will share its "
+                        "location, with OwnTracks installed, press the button.</p>%s<form method='post' "
+                        "action='/join/s/%s'><button class='full big'>Show my setup button</button></form>"
+                        "<p class='hint'>For your security the setup button is shown once.</p></div>"
+                        % (E(r["display"]), E(fam["name"]), warn, E(token)) + install_steps(kind))
+                return 200, page("Approved", body, "Your request")
             pw = r.pop("deliver", None)
             if pw is None:
                 return 200, page("Already used", steps(4) + "<div class='card hero'><div class='icon' "
@@ -700,7 +704,8 @@ class App:
                 s["families"][secrets.token_hex(6)] = {"name": name, "color": color, "created": now}
             elif action == "rename":
                 f = s["families"].get(form.get("family", ""))
-                name, color = clean_text(form.get("name", ""), 32), form_color(form)
+                name = clean_text(form.get("name", ""), 32)
+                color = form_color(form) if "color" in form else (f or {}).get("color", 0)
                 if not f:
                     return 404, page("Not found", "<h1>No such family</h1>"), None
                 if not name or color is None:
@@ -866,8 +871,7 @@ def make_handler(app, admin):
             ua = self.headers.get("User-Agent", "")[:400]
             m = re.fullmatch(r"/join/s/([^/]+)", path)
             if m:
-                here = urllib.parse.urlsplit(self.path).query == "here=1"
-                return self._send(*app.status(m.group(1), ua, here))
+                return self._send(*app.status(m.group(1), ua))
             m = re.fullmatch(r"/join/([^/]+)", path)
             if m:
                 return self._send(*app.join_get(m.group(1), ua))
@@ -886,6 +890,9 @@ def make_handler(app, admin):
                     return self._send(404, page("Not found", "<h1>Not found</h1>"))
                 st, body, loc = app.admin_post(m.group(1), form)
                 return self._send(st, body, loc)
+            m = re.fullmatch(r"/join/s/([^/]+)", path)
+            if m:
+                return self._send(*app.status(m.group(1), self.headers.get("User-Agent", "")[:400], True))
             m = re.fullmatch(r"/join/([^/]+)", path)
             if m:
                 st, body, loc = app.join_post(m.group(1), form)

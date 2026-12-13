@@ -59,7 +59,7 @@ class Base(unittest.TestCase):
         self.assertEqual(st, 303)
         rid = [k for k, r in self.store.s["requests"].items() if r["username"] == user][0]
         self.assertEqual(self.app.admin_post("approve", {"id": rid})[0], 303)
-        st, body = self.app.status(loc.rsplit("/", 1)[1])
+        st, body = self.app.status(loc.rsplit("/", 1)[1], reveal=True)
         self.assertEqual(st, 200)
         link = re.search(r"href='(owntracks:///config\?inline=[^']+)'", body).group(1)
         cfg = json.loads(base64.b64decode(link.split("inline=", 1)[1]))
@@ -77,7 +77,7 @@ class JoinTest(Base):
 
     def test_setup_link_shown_once_and_password_not_kept(self):
         _, loc, cfg = self.approve_flow()
-        st, body = self.app.status(loc.rsplit("/", 1)[1])
+        st, body = self.app.status(loc.rsplit("/", 1)[1], reveal=True)
         self.assertIn("already opened", body)
         saved = (self.dir / "accounts.json").read_text()
         self.assertNotIn(cfg["password"], saved)
@@ -299,7 +299,7 @@ class AuthTest(Base):
         self.assertEqual(st, 200)
         self.assertEqual(self.app.auth(good)[0], 401)
         token = re.search(r"/join/s/([A-Za-z0-9_-]+)", body).group(1)
-        link = re.search(r"inline=([^']+)'", self.app.status(token)[1]).group(1)
+        link = re.search(r"inline=([^']+)'", self.app.status(token, reveal=True)[1]).group(1)
         new = json.loads(base64.b64decode(link))["password"]
         good2 = "Basic " + base64.b64encode(("sammy:" + new).encode()).decode()
         self.assertEqual(self.app.auth(good2)[0], 200)
@@ -406,28 +406,31 @@ class FamilyLookTest(Base):
         self.assertIn(acc.APP_STORE, other)
         self.assertIn(acc.PLAY_STORE, other)
 
-    def test_desktop_does_not_spend_the_setup_link(self):
+    def test_get_never_spends_the_setup_link(self):
         fid = self.family()
         st, _, loc = self.join(self.invite(fid))
         rid = list(self.store.s["requests"])[0]
         self.app.admin_post("approve", {"id": rid})
         token = loc.rsplit("/", 1)[1]
-        st, body = self.app.status(token, self.DESKTOP)
-        self.assertIn("Open this on your phone", body)
-        self.assertNotIn("owntracks://", body)
-        self.assertIn("deliver", self.store.s["requests"][rid])
-        st, body = self.app.status(token, self.IPHONE)
+        for ua in (self.DESKTOP, self.IPHONE, None, "WhatsApp/2.23", "TelegramBot (like TwitterBot)"):
+            st, body = self.app.status(token, ua)
+            self.assertIn("Show my setup button", body)
+            self.assertNotIn("owntracks://", body)
+            self.assertIn("deliver", self.store.s["requests"][rid])
+        self.assertIn("looks like a computer", self.app.status(token, self.DESKTOP)[1])
+        self.assertNotIn("looks like a computer", self.app.status(token, self.IPHONE)[1])
+        st, body = self.app.status(token, self.IPHONE, reveal=True)
         self.assertIn("owntracks://", body)
         self.assertIn("Always Allow", body)
         self.assertNotIn("Unrestricted", body)
         self.assertIn("What gets shared", body)
+        self.assertNotIn("deliver", self.store.s["requests"][rid])
 
-    def test_desktop_can_insist(self):
+    def test_rename_without_colour_keeps_it(self):
         fid = self.family()
-        st, _, loc = self.join(self.invite(fid))
-        self.app.admin_post("approve", {"id": list(self.store.s["requests"])[0]})
-        st, body = self.app.status(loc.rsplit("/", 1)[1], self.DESKTOP, True)
-        self.assertIn("owntracks://", body)
+        self.app.admin_post("rename", {"family": fid, "name": "A", "color": "5"})
+        self.assertEqual(self.app.admin_post("rename", {"family": fid, "name": "B"})[0], 303)
+        self.assertEqual(self.store.s["families"][fid]["color"], 5)
 
 
 class HttpTest(Base):
@@ -469,14 +472,16 @@ class HttpTest(Base):
         self.assertEqual(self.req(adm, "GET", "/admin/families.json")[0], 403)
         self.assertEqual(self.req(pub, "GET", "/admin/families.json")[0], 404)
 
-    def test_status_reads_user_agent_and_here(self):
+    def test_only_post_reveals_the_setup_link(self):
         fid = self.family()
         st, _, loc = self.join(self.invite(fid))
         self.app.admin_post("approve", {"id": list(self.store.s["requests"])[0]})
         pub = self.serve(False)
         desk = {"User-Agent": FamilyLookTest.DESKTOP}
         self.assertNotIn("owntracks://", self.req(pub, "GET", loc, headers=desk)[2])
-        self.assertIn("owntracks://", self.req(pub, "GET", loc + "?here=1", headers=desk)[2])
+        self.assertNotIn("owntracks://", self.req(pub, "GET", loc + "?here=1", headers=desk)[2])
+        self.assertIn("owntracks://", self.req(pub, "POST", loc, {}, headers=desk)[2])
+        self.assertIn("already opened", self.req(pub, "POST", loc, {}, headers=desk)[2])
 
     def test_admin_needs_the_key(self):
         adm = self.serve(True)

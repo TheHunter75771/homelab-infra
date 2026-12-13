@@ -3495,14 +3495,18 @@ runs in both modes.
 - **Join page:** shows the family's colour and the members' initials and count, never their names (an invite link can
   be passed on). A store button for the visitor's phone (App Store or Google Play, both when unknown, from the
   User-Agent).
-- **Setup page:** iPhone or Android permission steps, a "check it works" step and what gets shared. A clear desktop
-  browser (Windows, Macintosh, X11, ChromeOS in the User-Agent) is told to open the page on the phone, and the
-  one-time setup link is not spent; `?here=1` shows it anyway (iPads asking for desktop sites say Macintosh).
+- **Setup page:** iPhone or Android permission steps, a "check it works" step and what gets shared. Once approved,
+  `GET /join/s/<token>` only shows a "Show my setup button" form; the one-time setup link is shown, and spent, only
+  by that form's `POST` (Caddy already allows `POST /join/s/<token>`). So a messenger's link preview, a crawler or a
+  computer opening the page never uses it up. A clear desktop browser (Windows, Macintosh, X11, ChromeOS in the
+  User-Agent) also gets a warning to press it on the phone.
 - **Web map:** family filter chips and grouping, each person's chosen name, a details card (updated, battery and
   charging, accuracy, speed, altitude, address, coordinates with copy, a link to the spot on openstreetmap.org), and
-  a day timeline: stops (within 150 m for 5 min or more, named from the Recorder's `inregions` when present) and
-  trips (distance, time, top speed), a summary and play-back. Everything is computed in the browser from
-  `api/0/locations`.
+  a day timeline: stops (within 150 m of their first point for 5 min or more, one stray fix allowed, named from the
+  Recorder's `inregions` when present) and the trips between them (from the last point of one stop to the first of
+  the next: distance, time, top speed), a summary and play-back. Everything is computed in the browser from
+  `api/0/locations`; the stop and trip logic is `files/web/segment.js`, tested by `tests/test_segment.js` (run.sh
+  runs it when node is installed).
 
 ### 18.7 Integrator checks (on ai-box)
 - `playbooks/family-map.yml` twice; the second run `changed=0`.

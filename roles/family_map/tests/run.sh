@@ -10,6 +10,8 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
 (cd "$here" && "$repo/.venv/bin/python" -m unittest -q test_prune test_filters test_alerts test_accounts test_friends_sync)
+# The web map's stop and trip logic (files/web/segment.js), when node is installed.
+if command -v node >/dev/null 2>&1; then node "$here/test_segment.js"; fi
 tmp="$(mktemp -d --suffix=.family-map)"
 trap '[ -n "${KEEP:-}" ] || rm -rf "$tmp"' EXIT
 export FAMILY_MAP_TEST_NETWORKS="$tmp/networks"

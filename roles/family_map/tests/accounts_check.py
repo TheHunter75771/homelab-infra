@@ -121,7 +121,9 @@ try:
     rid = re.search(r"name='id' value='([a-f0-9]{12})'", admin("GET", "/admin/")[2]).group(1)
     if admin("POST", "/admin/approve", {"id": rid})[0] != 303:
         fail("approve")
-    body = req(19086, "GET", "/join/s/" + token)[2]
+    if "owntracks://" in req(19086, "GET", "/join/s/" + token)[2]:
+        fail("a GET of the status page showed the setup link")
+    body = req(19086, "POST", "/join/s/" + token, {})[2]
     cfg = json.loads(base64.b64decode(re.search(r"inline=([A-Za-z0-9+/=]+)", body).group(1)))
     if (cfg["username"], cfg["url"], cfg["mode"]) != ("sammy", "https://box.example.ts.net:8451/pub", 3):
         fail("setup link: %r" % {k: v for k, v in cfg.items() if k != "password"})
@@ -136,7 +138,7 @@ try:
     bad = "Basic " + base64.b64encode(b"sammy:nope").decode()
     if req(19086, "POST", "/pub", {"x": "1"}, {"Authorization": bad})[0] != 401:
         fail("wrong password not 401")
-    if "already opened" not in req(19086, "GET", "/join/s/" + token)[2]:
+    if "already opened" not in req(19086, "POST", "/join/s/" + token, {})[2]:
         fail("setup link worked twice")
     # §18.10: the web map gets family names and members through its own site, with the admin login only.
     st, hdr, out = req(19087, "GET", "/families.json", headers={"Authorization": ADMIN})
