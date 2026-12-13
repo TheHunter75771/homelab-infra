@@ -201,4 +201,3 @@
     argv: ["{{ family_map_push_python }}", "-I", "-c", "import pywebpush, py_vapid, cryptography"]
   changed_when: false
   when: family_map_members_enabled | bool
-
