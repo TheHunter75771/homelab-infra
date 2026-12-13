@@ -95,7 +95,7 @@
       if (sg.kind !== "stop") continue; n++;
       const c = pts[Math.round((sg.a + sg.b) / 2)];
       mk("circle", { cx: c.x, cy: c.y, r: 11, fill: "#fff", stroke: t.color, "stroke-width": 3 });
-      const tx = mk("text", { x: c.x, y: c.y + 4, "text-anchor": "middle", "font-size": 12, "font-weight": 800, fill: "#0b1433" }); tx.textContent = String(n);
+      const tx = mk("text", { x: c.x, y: c.y + 4, "text-anchor": "middle", "font-size": 12, "font-weight": 800, fill: "#0b1433", stroke: "none" }); tx.textContent = String(n);
     }
   }
 
@@ -304,7 +304,7 @@
     if (p.alt !== null) add("Altitude", Math.round(p.alt) + " m");
     if (p.addr) add("Address", p.addr);
     const coords = p.lat.toFixed(5) + ", " + p.lon.toFixed(5);
-    add("Coordinates", coords);
+    add("Coordinates", coords); grid.lastChild.classList.add("span2");
     const acts = el("div", "acts");
     const today = el("button", "go", "Today's timeline"); today.onclick = () => { $("hWho").value = p.key; $("hDay").value = localDay(new Date()); showDay(); };
     const copy = el("button", "ghost", "Copy coordinates");
