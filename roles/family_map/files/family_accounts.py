@@ -305,10 +305,25 @@ fieldset.sw legend{font-weight:600;font-size:15px;margin-bottom:6px;padding:0}
 .swc input{position:absolute;opacity:0;width:100%%;height:100%%;margin:0;cursor:pointer}
 .swc:has(input:focus-visible){outline:3px solid var(--beacon);outline-offset:4px}
 .vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+/* gold: the action to take, the step you're on, what's live (same meaning as on the map) */
+:root{--gold:#ffb340;--gold2:#ff7a2f;--gold-ink:#1d1104;--gold-grad:linear-gradient(135deg,var(--gold),var(--gold2));
+--gold-glow:0 4px 14px rgba(255,122,47,.3)}
+button:not(.no):not(.ghost):not(.sm),.btn:not(.ghost){background:var(--gold-grad);color:var(--gold-ink);box-shadow:var(--gold-glow)}
+button.sm:not(.no):not(.ghost){background:var(--ink);color:var(--solid)}
+button:hover,.btn:hover{filter:brightness(1.05)}
+button.ghost:hover,.btn.ghost:hover{border-color:var(--gold);filter:none}
+.steps li.on{border-color:var(--gold2)}
+.pulse{background:var(--gold-grad);animation-name:pg}@keyframes pg{0%%,100%%{box-shadow:0 0 0 0 rgba(255,179,64,.5)}
+70%%{box-shadow:0 0 0 18px transparent}}
+.card.hero{position:relative;overflow:hidden}.card.hero::before{content:"";position:absolute;left:0;right:0;top:0;height:5px;
+background:var(--gold-grad)}
+.card.fam:hover{box-shadow:var(--shadow),0 0 0 1.5px var(--gold)}
+:focus-visible{outline-color:var(--gold2)}.swc:has(input:focus-visible){outline-color:var(--gold2)}
 @media(max-width:480px){h1{font-size:28px}button{width:100%%;margin-right:0}button.sm{width:auto}}
 </style></head><body><header class="top %(cls)s"><svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
 <circle cx="16" cy="16" r="15" fill="#17202b"/><path d="M16 6a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7z"
-fill="#ff5b36"/><circle cx="16" cy="13" r="2.8" fill="#fff"/></svg><b>Family map</b><span>%(where)s</span></header>
+fill="url(#lg)"/><circle cx="16" cy="13" r="2.8" fill="#17202b"/><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1">
+<stop offset="0" stop-color="#ffc04d"/><stop offset="1" stop-color="#ff6a2b"/></linearGradient></defs></svg><b>Family map</b><span>%(where)s</span></header>
 <main class="%(cls)s">%(art)s%(body)s</main></body></html>"""
 
 # The join page's picture: a small street map with three people on it (inline SVG: the pages' CSP loads no images).
