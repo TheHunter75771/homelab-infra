@@ -758,6 +758,7 @@
   function openChat(chat) { MSG.chat = chat; tab("msgs"); if (phone() && $("app").dataset.sheet === "peek") setSheet("half"); $("mText").focus({ preventScroll: true }); }
   const day = (t) => new Date(t * 1000).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
   function drawChat() {
+    markSeen();   // the open conversation is read before its chip and the tab count are drawn
     const box = $("chats"); box.replaceChildren();
     for (const c of [{ user: "*", name: ME.family ? ME.family.name : "Family" }, ...mates()]) {
       const b = el("button", "fchip"); b.type = "button"; b.setAttribute("aria-pressed", MSG.chat === c.user); b.append(c.name);
@@ -776,7 +777,7 @@
     }
     ul.scrollTop = ul.scrollHeight;
     $("mText").placeholder = MSG.chat === "*" ? "Message " + (ME.family ? ME.family.name : "the family") : "Message " + nameOf(MSG.chat);
-    markSeen(); drawUnread(); drawPushBox();
+    drawUnread(); drawPushBox();
   }
   async function send(kind, text) {
     try { await postJSON("m/send", { to: MSG.chat, kind, text: text || "" }); await pollMsgs(); return true; }
