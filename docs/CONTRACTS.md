@@ -3578,12 +3578,15 @@ runs in both modes.
   hash. Map sign-ins have their own scrypt slot (1, with 4 waiters, then 429), so they can't take the phones' slots
   (18.9). Every POST must be JSON and carry `Sec-Fetch-Site: same-origin`. Removing a member ends their sessions,
   map links and push subscriptions at once, deletes the messages to and from them (a user name can be taken again
-  later, by someone in another family) and drops pushes still queued for their devices.
+  later, by someone in another family) and drops pushes still queued for their devices; this also happens while
+  the member site is off. Sessions, map links and subscriptions also record the member's join time and stop
+  matching once the name belongs to someone else.
 - **What a member sees:** only their own family. `/m/last` is the Recorder's `/api/0/last` with every row not of
   a family member's `phone` removed; `/m/locations` is answered only for a family member, device `phone`, `from`
   and `to` in `YYYY-MM-DDTHH:MM:SS` at most 26 hours apart (400 otherwise; the page asks for one local day), and
   the service builds the Recorder query itself and passes the answer through unparsed. At most 2 Recorder calls at
-  once and 4 MB per answer, so members can't run the container (which also checks phone logins) out of memory; `/m/families` is the member's
+  once, 2 MB per answer, and at most 4 answers held until written to the client (then 503), so members can't run
+  the container (which also checks phone logins) out of memory; `/m/families` is the member's
   family only; `/m/places` is the saved places and units, read only (no write path exists on this site: places and
   alert settings stay with the admin map). The accounts container reaches the Recorder on the internal network.
 - **Messages and pings:** `POST /m/send {to, kind, text}`: `to` is a family member (not oneself) or `"*"` (the

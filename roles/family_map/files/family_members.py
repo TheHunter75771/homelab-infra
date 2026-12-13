@@ -52,8 +52,10 @@ OUTBOX_MAX = 500
 PUSH_TTL = 3600
 FAILS_MAX = 10000                 # user names tracked for wrong passwords; when full of fresh entries, new names wait
 RANGE_MAX = 26 * 3600             # /m/locations: the page asks for one local day at most (25 h on clock-change days)
-RECORDER_MAX = 4 * 1024 * 1024    # bytes read from the Recorder per answer
+RECORDER_MAX = 2 * 1024 * 1024    # bytes read from the Recorder per answer
 _RECORDER_SLOTS = threading.BoundedSemaphore(2)
+# A location answer holds its slot until it is written to the client, so at most 4 x 2 MB are in memory at once.
+_ANSWER_SLOTS = threading.BoundedSemaphore(4)
 # Map sign-ins get their own scrypt slot, so a flood here can't hold the phones' (§18.9) slots.
 _LOGIN_SLOTS = threading.BoundedSemaphore(1)
 _LOGIN_WAITERS = threading.BoundedSemaphore(4)
@@ -84,8 +86,11 @@ def _b64u_len(s, n):
     return isinstance(s, str) and len(s) == (4 * n + 2) // 3 and B64U_RE.match(s) is not None
 
 
-class Raw(bytes):
-    """A JSON answer passed through as the Recorder sent it."""
+class Raw:
+    """A JSON answer passed through as the Recorder sent it; release() frees its answer slot once written."""
+
+    def __init__(self, data, release):
+        self.data, self.release = data, release
 
 
 class MemberApp:
@@ -117,6 +122,12 @@ class MemberApp:
         finally:
             _RECORDER_SLOTS.release()
 
+    def _same(self, user, created):
+        """True while `user` is still the member a session, link or subscription was made for: a user name can be
+        removed (also while this site is off) and taken again later by someone else."""
+        m = self.store.s["members"].get(user)
+        return m is not None and m.get("created") == created
+
     def mates(self, user):
         """The member's own family, themselves included."""
         m = self.store.s["members"].get(user)
@@ -140,7 +151,7 @@ class MemberApp:
         key, now = self.fa.sha(tok.value), self.now()
         with self.store.lock:
             sess = self.store.s["sessions"].get(key)
-            if not sess or sess[1] <= now or sess[0] not in self.store.s["members"]:
+            if not sess or sess[1] <= now or not self._same(sess[0], sess[2] if len(sess) > 2 else None):
                 return None, None
             if sess[1] - now < SESSION_TTL - SESSION_RENEW:
                 sess[1] = now + SESSION_TTL
@@ -162,7 +173,7 @@ class MemberApp:
         for _, k in mine[:max(0, len(mine) - SESSIONS_PER_USER + 1)]:
             del s["sessions"][k]
         tok = secrets.token_urlsafe(32)
-        s["sessions"][self.fa.sha(tok)] = [user, now + SESSION_TTL]
+        s["sessions"][self.fa.sha(tok)] = [user, now + SESSION_TTL, s["members"][user].get("created")]
         return self._cookie(tok)
 
     def drop_user(self, user):
@@ -209,22 +220,28 @@ class MemberApp:
         for k in [k for k, v in s["mapstart"].items() if v[0] == user]:
             del s["mapstart"][k]
         tok = secrets.token_urlsafe(24)
-        s["mapstart"][self.fa.sha(tok)] = [user, self.now() + START_TTL]
+        s["mapstart"][self.fa.sha(tok)] = [user, self.now() + START_TTL, s["members"][user].get("created")]
         return tok
 
     def expire(self):
         """Old sessions, map links and messages. Caller holds the lock; returns True when something changed."""
         s, now, changed = self.store.s, self.now(), False
-        for d, i in ((s["sessions"], 1), (s["mapstart"], 1)):
-            for k in [k for k, v in d.items() if v[i] <= now or v[0] not in s["members"]]:
+        for d in (s["sessions"], s["mapstart"]):
+            for k in [k for k, v in d.items() if v[1] <= now or not self._same(v[0], v[2] if len(v) > 2 else None)]:
                 del d[k]
                 changed = True
         keep = [m for m in s["messages"] if m["t"] > now - MSG_KEEP][-MSG_MAX:]
         if len(keep) != len(s["messages"]):
             s["messages"], changed = keep, True
-        for u in [u for u in s["subs"] if u not in s["members"]]:
-            del s["subs"][u]
-            changed = True
+        for u in list(s["subs"]):
+            keep = [x for x in s["subs"][u] if self._same(u, x.get("c"))]
+            if len(keep) != len(s["subs"][u]):
+                self._unqueue({x["endpoint"] for x in s["subs"][u]} - {x["endpoint"] for x in keep})
+                changed = True
+            if keep:
+                s["subs"][u] = keep
+            else:
+                del s["subs"][u]
         return changed | self.collect_gone()
 
     def collect_gone(self):
@@ -321,12 +338,12 @@ class MemberApp:
         key = self.fa.sha(tok)
         with self.store.lock:
             ent = self.store.s["mapstart"].get(key)
-            if not ent or ent[1] <= self.now() or ent[0] not in self.store.s["members"]:
+            if not ent or ent[1] <= self.now() or not self._same(ent[0], ent[2] if len(ent) > 2 else None):
                 return 404, {"error": "This map link has expired or was already used. Ask for a new one."}, None
         h = self.fa.hash_password(pw)
         with self.store.lock:
             ent = self.store.s["mapstart"].pop(key, None)     # used once, even if two tabs race
-            if not ent or ent[1] <= self.now() or ent[0] not in self.store.s["members"]:
+            if not ent or ent[1] <= self.now() or not self._same(ent[0], ent[2] if len(ent) > 2 else None):
                 return 404, {"error": "This map link has expired or was already used. Ask for a new one."}, None
             user = ent[0]
             self.store.s["members"][user]["mpw"] = h
@@ -414,14 +431,17 @@ class MemberApp:
             return 400, {"error": "Ask for one day at a time."}
         path = "/api/0/locations?" + urllib.parse.urlencode(
             {"user": who, "device": DEVICE, "from": frm, "to": to, "format": "json"})
+        if not _ANSWER_SLOTS.acquire(timeout=5):
+            return 503, {"error": "Busy. Try again in a moment."}
         try:
             st, raw = self.fetch(path)
         except OSError:
             st, raw = 0, b""
-        # Passed through as the Recorder sent it (no parse and re-serialise: a day is small, but memory is tight).
-        if st != 200 or len(raw) > RECORDER_MAX or not raw.lstrip()[:1] == b"{":
+        # Passed through as the Recorder sent it (no parse and re-serialise: memory is tight).
+        if st != 200 or len(raw) > RECORDER_MAX or raw[:64].lstrip()[:1] != b"{":
+            _ANSWER_SLOTS.release()
             return 502, {"error": "The map server didn't answer."}
-        return 200, Raw(raw)
+        return 200, Raw(raw, _ANSWER_SLOTS.release)
 
     def _visible(self, user, fam, msg):
         """Only messages of the member's own family (a user name freed by a removal can't read old ones)."""
@@ -488,6 +508,8 @@ class MemberApp:
         except OSError:
             return 0
         for sub in self.store.s["subs"].get(user, []):
+            if not self._same(user, sub.get("c")):
+                continue
             if backlog + n >= OUTBOX_MAX:
                 break
             item = {"v": 1, "t": int(self.now()), "ttl": PUSH_TTL, "endpoint": sub["endpoint"],
@@ -506,7 +528,8 @@ class MemberApp:
         with self.store.lock:
             subs = self.store.s["subs"].setdefault(user, [])
             subs[:] = [x for x in subs if x["endpoint"] != ep]
-            subs.append({"endpoint": ep, "p256dh": p, "auth": a, "t": int(self.now())})
+            subs.append({"endpoint": ep, "p256dh": p, "auth": a, "t": int(self.now()),
+                         "c": self.store.s["members"][user].get("created")})
             del subs[:-SUBS_PER_USER]
             for other, lst in self.store.s["subs"].items():      # one browser belongs to one member
                 if other != user:
@@ -534,7 +557,14 @@ def make_member_handler(app, fa):
 
         def _send(self, status, obj, cookie=None):
             cookie = cookie or getattr(self, "renew", None)
-            data = bytes(obj) if isinstance(obj, Raw) else json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
+            if isinstance(obj, Raw):
+                try:
+                    return self._write(status, obj.data, cookie)
+                finally:
+                    obj.release()
+            return self._write(status, json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode(), cookie)
+
+        def _write(self, status, data, cookie):
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Cache-Control", "no-store")

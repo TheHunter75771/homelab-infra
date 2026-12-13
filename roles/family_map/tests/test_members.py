@@ -198,6 +198,30 @@ class SignInTest(Base):
         self.assertEqual(self.m.messages("sammy", "")[1]["messages"], [])
         self.assertEqual(self.store.s["messages"], [])
 
+    def test_removed_while_site_off_then_name_reused(self):
+        c = self.signed_in("alex")
+        self.assertEqual(self.m.push("alex", {"endpoint": APPLE, "p256dh": P256, "auth": AUTH})[0], 200)
+        self.m.send("sammy", {"to": "alex", "kind": "msg", "text": "old"})
+        tok = self.link_token("alex")
+        self.app.members = None                                         # member site off
+        self.assertEqual(self.app.admin_post("remove", {"user": "alex"})[0], 303)
+        self.clock.t += 1
+        self.member("alex", "Other Alex", self.other)                   # the name is taken again
+        self.app.members = self.m
+        with self.store.lock:
+            self.m.expire()
+        self.assertIsNone(self.m.session_user(c))
+        self.assertEqual(self.m.start({"token": tok, "password": "correct horse battery"})[0], 404)
+        self.assertNotIn("alex", self.store.s["subs"])
+        self.assertEqual(self.m.messages("alex", "")[1]["messages"], [])
+
+    def test_stale_session_or_subscription_never_matches_a_new_member(self):
+        c = self.signed_in("alex")
+        self.assertEqual(self.m.push("alex", {"endpoint": APPLE, "p256dh": P256, "auth": AUTH})[0], 200)
+        self.store.s["members"]["alex"]["created"] += 1                 # same name, a different member
+        self.assertIsNone(self.m.session_user(c))
+        self.assertEqual(self.m.send("sammy", {"to": "alex", "kind": "ping"})[1]["pushed"], 0)
+
     def test_removal_drops_queued_pushes(self):
         self.assertEqual(self.m.push("alex", {"endpoint": APPLE, "p256dh": P256, "auth": AUTH})[0], 200)
         self.m.send("sammy", {"to": "alex", "kind": "ping"})
@@ -251,7 +275,10 @@ class DataTest(Base):
     def test_locations_only_for_family(self):
         q = "user=alex&device=phone&from=2026-12-13T05:00:00&to=2026-12-14T05:00:00&format=json"
         st, data = self.m.locations("sammy", q)
-        self.assertEqual((st, json.loads(data)), (200, {"data": [{"lat": 1, "lon": 2, "tst": 3}]}))
+        data.release()
+        self.assertEqual((st, json.loads(data.data)), (200, {"data": [{"lat": 1, "lon": 2, "tst": 3}]}))
+        for _ in range(6):                                              # slots come back after each answer
+            self.m.locations("sammy", q)[1].release()
         self.assertEqual(self.rec.calls[-1], "/api/0/locations?user=alex&device=phone&from=2026-12-13T05%3A00%3A00"
                                              "&to=2026-12-14T05%3A00%3A00&format=json")
         n = len(self.rec.calls)

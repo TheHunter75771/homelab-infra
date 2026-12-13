@@ -946,6 +946,13 @@ class App:
                 self._uncache(u)
                 if self.members:
                     self.members.drop_user(u)
+                else:   # the member site is off: its state is still kept (§18.13), so clear this user's part of it
+                    for k in ("sessions", "mapstart"):
+                        for key in [key for key, v in s.get(k, {}).items() if v[0] == u]:
+                            del s[k][key]
+                    s.get("subs", {}).pop(u, None)
+                    if "messages" in s:
+                        s["messages"] = [x for x in s["messages"] if x["from"] != u and x["to"] != u]
                 self.store.write_friends()
             elif action == "maplink":
                 u = form.get("user", "")
