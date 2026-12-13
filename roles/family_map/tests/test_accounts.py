@@ -406,6 +406,18 @@ class FamilyLookTest(Base):
         self.assertIn(acc.APP_STORE, other)
         self.assertIn(acc.PLAY_STORE, other)
 
+    def test_waiting_page_shows_home_screen_steps_by_phone(self):
+        code = self.invite(self.family())
+        self.assertIn("Home Screen", self.app.join_get(code, self.IPHONE)[1])
+        self.assertNotIn("Home Screen", self.app.join_get(code, self.DESKTOP)[1])
+        st, _, loc = self.join(code)
+        token = loc.rsplit("/", 1)[1]
+        ios, android, other = (self.app.status(token, ua)[1] for ua in (self.IPHONE, self.ANDROID, self.DESKTOP))
+        self.assertIn("Add to Home Screen", ios)
+        self.assertIn("Share", ios)
+        self.assertIn("Add to Home", android)
+        self.assertNotIn("Share</b> button", other)
+
     def test_get_never_spends_the_setup_link(self):
         fid = self.family()
         st, _, loc = self.join(self.invite(fid))

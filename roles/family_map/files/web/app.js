@@ -405,6 +405,16 @@
   $("styleBtn").onclick = () => setStyle(STYLES[(STYLES.findIndex((x) => x[0] === $("app").dataset.style) + 1) % STYLES.length][0]);
   const SHEET = ["peek", "half", "full"];
   setSheet("peek");
+  // iPhone and iPad Safari only (other browsers have their own install menus): a tip to add the map to the Home
+  // Screen, until it's hidden or the page already runs from there.
+  (function homeScreenTip() {
+    const ua = navigator.userAgent, ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+    const safari = /Safari\//.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS/.test(ua);
+    let hidden = false; try { hidden = localStorage.getItem("fm-a2hs") === "hide"; } catch (e) { /* storage off: show it */ }
+    if (!ios || !safari || navigator.standalone || hidden) return;
+    $("a2hs").hidden = false;
+    $("a2hsX").onclick = () => { $("a2hs").hidden = true; try { localStorage.setItem("fm-a2hs", "hide"); } catch (e) { /* fine */ } };
+  })();
   $("grab").onclick = () => setSheet(SHEET[(SHEET.indexOf($("app").dataset.sheet) + 1) % SHEET.length]);
 
   // ---------- admin link (config from the proxy) ----------

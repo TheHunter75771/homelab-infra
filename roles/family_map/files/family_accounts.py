@@ -227,7 +227,7 @@ class Limits:
 # family map's web view: light and dark from the phone's setting, ink buttons, an orange accent for state only.
 PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="referrer" content="no-referrer">
-<meta name="color-scheme" content="light dark"><meta name="theme-color" content="#f3f5f8" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#0f151d" media="(prefers-color-scheme: dark)">
+<meta name="color-scheme" content="light dark"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Family map"><meta name="theme-color" content="#f3f5f8" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#0f151d" media="(prefers-color-scheme: dark)">
 <title>%(title)s</title><style>
 :root{color-scheme:light dark;--ink:#17202b;--sub:#5d6675;--line:#e4e7ec;--solid:#fff;--wash:#f3f5f8;--beacon:#ff5b36;--beacon-ink:#c2381a;
 --ok:#1f9d55;--low:#d92d20;--shadow:0 1px 2px rgba(23,32,43,.06),0 10px 30px rgba(23,32,43,.08)}
@@ -397,6 +397,18 @@ def device_kind(ua):
     return None
 
 
+def keep_steps(kind):
+    """How to save the waiting page where the person will find it again: the Home Screen on an iPhone."""
+    if kind == "ios":
+        return ("<p><b>Add it to your Home Screen:</b></p><ol><li>Tap the <b>Share</b> button at the bottom of "
+                "Safari (the square with an arrow).</li><li>Scroll down and tap <b>Add to Home Screen</b>, then "
+                "<b>Add</b>.</li></ol><p class='muted'>Then open it from the Family map icon.</p>")
+    if kind == "android":
+        return ("<p><b>Add it to your Home Screen:</b> tap the <b>⋮</b> menu in Chrome, then <b>Add to Home "
+                "screen</b>.</p>")
+    return "<p class='muted'>Bookmark it, or open the link on your phone and add it to the Home Screen.</p>"
+
+
 def install_steps(kind):
     """The 'get the app' card, for the visitor's kind of phone (both when we can't tell)."""
     ios = ("<div class='os'><b>iPhone</b><a class='btn store' href='%s' rel='noreferrer'>Get OwnTracks on the App "
@@ -538,7 +550,9 @@ class App:
                   "<input id='username' name='username' maxlength='16' required autocapitalize='none' "
                   "autocomplete='off' spellcheck='false' pattern='[A-Za-z][A-Za-z0-9]{2,15}' value='%s'>" % E(user)
                 + "<p class='hint'>3 to 16 letters or digits, starting with a letter. It becomes your login.</p>"
-                  "<button type='submit' class='full big'>Ask to join</button></form>"
+                  "<button type='submit' class='full big'>Ask to join</button>"
+                  "<p class='hint'>Next you'll get a page to keep%s.</p></form>"
+                % (" on your Home Screen. It shows how" if kind == "ios" else "")
                 + install_steps(kind)
                 + "<details class='card'><summary>How this works</summary><ol class='todo'><li>You ask to join "
                   "here.</li><li>The family's admin approves you. You'll get a private page to check.</li><li>That "
@@ -602,11 +616,11 @@ class App:
                 body = (steps(2) + "<div class='card hero'><div class='pulse' aria-hidden='true'></div>"
                         "<h1>Waiting for approval</h1><p>You asked to join <b>%s</b> as <b>%s</b>, %s.</p>"
                         "<a class='btn ghost' href='/join/s/%s'>Check again</a></div>"
-                        "<div class='card'><b>Keep this page.</b><p class='muted'>Bookmark it or add it to your home "
-                        "screen, and open it again later. It's the only way to get your setup button. This request "
-                        "expires in %d day%s if nobody answers it.</p></div>"
+                        "<div class='card keep'><b>Keep this page.</b><p class='muted'>It's the only way to get your "
+                        "setup button, so open it again later. This request expires in %d day%s if nobody answers "
+                        "it.</p>%s</div>"
                         % (E(fam["name"]), E(r["display"]), _ago(self.now() - r["created"]), E(token), left,
-                           "" if left == 1 else "s")
+                           "" if left == 1 else "s", keep_steps(kind))
                         + install_steps(kind))
                 return 200, page("Waiting", body, "Your request")
             if r["status"] == "denied":

@@ -10,9 +10,21 @@
 <title>Family map</title>
 <link rel="stylesheet" href="app.css">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Family map">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 </head>
 <body>
 <main class="app" id="app">
+  <aside class="a2hs" id="a2hs" hidden aria-labelledby="a2hsT">
+    <img src="apple-touch-icon.png" alt="" width="44" height="44">
+    <div><b id="a2hsT">Put the map on your Home Screen</b>
+      <ol><li>Tap <span class="shr" aria-label="Share"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M8 7l4-4 4 4"/><path d="M6 11H5v10h14V11h-1"/></svg></span> <b>Share</b> at the bottom of Safari.</li>
+      <li>Scroll down and tap <b>Add to Home Screen</b>, then <b>Add</b>.</li></ol>
+      <p>It opens full screen, like an app.</p></div>
+    <button class="x" id="a2hsX" aria-label="Hide this tip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+  </aside>
   <section class="mapwrap" aria-label="Map">
     <div class="map" id="map" tabindex="0" aria-label="Map. Drag to move, plus and minus to zoom."></div>
     <p class="attrib">© <a href="https://www.openstreetmap.org/copyright" rel="noreferrer" target="_blank">OpenStreetMap</a> contributors</p>
