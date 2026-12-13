@@ -217,26 +217,78 @@ class Limits:
             return True
 
 
+# One stylesheet, no scripts, no outside fonts or images (the CSP allows inline styles only). The look matches the
+# family map's other pages: navy, a bright yellow action colour, teal links.
 PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark"><meta name="theme-color" content="#0b1433">
 <title>%(title)s</title><style>
-body{margin:0;background:#0b1433;color:#eef2ff;font:17px/1.5 system-ui,sans-serif}
-main{max-width:560px;margin:0 auto;padding:28px 18px}
-h1{font-size:30px;line-height:1.1;margin:0 0 14px}h2{font-size:21px;margin:26px 0 8px}
-label{display:block;margin:14px 0 4px;font-weight:600}
-input,select{font:inherit;font-size:16px;width:100%%;padding:11px;border-radius:10px;border:1px solid #33437f;
+*{box-sizing:border-box}
+body{margin:0;background:#0b1433;color:#eef2ff;font:17px/1.5 -apple-system,"Segoe UI",Roboto,system-ui,sans-serif;
+-webkit-text-size-adjust:100%%}
+.top{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid #1c2a5c;background:#070d24}
+.top b{font-size:17px;letter-spacing:.01em}.top span{color:#aab6e0;font-size:14px;margin-left:auto}
+.logo{width:30px;height:30px;flex:none}
+main{max-width:560px;margin:0 auto;padding:22px 18px 40px}
+main.wide{max-width:980px}
+h1{font-size:30px;line-height:1.12;margin:6px 0 12px;font-weight:800;letter-spacing:-.01em}
+h2{font-size:19px;margin:28px 0 10px;display:flex;align-items:center;gap:8px}
+h2 .n{background:#f7e463;color:#1b1a05;border-radius:99px;font-size:13px;padding:1px 9px}
+p{margin:0 0 12px}
+label{display:block;margin:16px 0 6px;font-weight:600;font-size:15px}
+input,select{font:inherit;font-size:17px;width:100%%;padding:13px 14px;border-radius:12px;border:1px solid #33437f;
 background:#131f4a;color:#eef2ff}
-button,.btn{display:inline-block;font:inherit;font-weight:700;min-height:44px;padding:10px 18px;margin:14px 8px 0 0;
-border:0;border-radius:10px;background:#f7e463;color:#1b1a05;text-decoration:none;cursor:pointer}
-button.no{background:#e8452c;color:#fff}.muted{color:#aab6e0;font-size:15px}
-.card{background:#131f4a;border:1px solid #24336b;border-radius:14px;padding:14px 16px;margin:10px 0}
-code{word-break:break-all;font-size:14px}form.inline{display:inline}
+input:focus{border-color:#4fc1c6;outline:none;box-shadow:0 0 0 3px rgba(79,193,198,.35)}
+button,.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;font:inherit;font-weight:700;
+min-height:48px;padding:12px 20px;margin:16px 8px 0 0;border:0;border-radius:12px;background:#f7e463;color:#1b1a05;
+text-decoration:none;cursor:pointer}
+.full{width:100%%;margin-right:0}.big{min-height:58px;font-size:19px}
+button.no{background:#e8452c;color:#fff}button.ghost{background:#24336b;color:#eef2ff}
+button.sm{min-height:36px;padding:6px 12px;font-size:14px;margin:6px 6px 0 0}
+.muted{color:#aab6e0;font-size:15px}.hint{color:#aab6e0;font-size:14px;margin-top:6px}
+.card{background:#131f4a;border:1px solid #24336b;border-radius:16px;padding:16px 18px;margin:12px 0}
+.hero{text-align:center;padding:26px 18px}.hero .icon{font-size:44px;line-height:1;margin-bottom:6px}
+.err{background:#3a1a2a;border:1px solid #e8452c;border-radius:12px;padding:12px 14px;margin:12px 0}
+.ok{border-color:#4fc1c6}
+code{word-break:break-all;font-size:14px;background:#0b1433;border:1px solid #24336b;border-radius:8px;padding:2px 7px}
+form.inline{display:inline}
+.steps{display:flex;gap:6px;margin:4px 0 18px;padding:0;list-style:none;counter-reset:s}
+.steps li{flex:1;font-size:12.5px;color:#aab6e0;counter-increment:s;padding-top:10px;border-top:4px solid #24336b}
+.steps li.on{color:#eef2ff;border-color:#f7e463}.steps li.done{border-color:#4fc1c6}
+.steps li::before{content:counter(s) ". ";font-weight:700}
+.row{display:flex;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #24336b;flex-wrap:wrap}
+.row:last-child{border-bottom:0}.row .grow{flex:1;min-width:140px}
+.av{flex:none;width:40px;height:40px;border-radius:50%%;display:grid;place-items:center;font-weight:800;font-size:14px;
+color:#fff;background:#3b4fd8}
+.av.k{background:#e8452c}.av.y{background:#f7e463;color:#1b1a05}.av.t{background:#4fc1c6;color:#05232a}
+.pill{display:inline-block;font-size:12.5px;font-weight:600;border-radius:99px;padding:2px 10px;background:#24336b;
+color:#cfd8ff}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%%,300px),1fr));gap:14px}
+.two{display:flex;gap:10px}.two>div{flex:1}
+details{margin-top:8px}summary{cursor:pointer;color:#4fc1c6;font-weight:600;padding:6px 0}
 a{color:#4fc1c6}:focus-visible{outline:3px solid #4fc1c6;outline-offset:2px}
-</style></head><body><main>%(body)s</main></body></html>"""
+@media(max-width:480px){h1{font-size:26px}button{width:100%%;margin-right:0}button.sm{width:auto}.form-inline-sm button{width:auto}}
+</style></head><body><header class="top"><svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+<circle cx="16" cy="16" r="15" fill="#131f4a"/><path d="M16 6a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7z"
+fill="#f7e463"/><circle cx="16" cy="13" r="2.8" fill="#0b1433"/></svg><b>Family map</b><span>%(where)s</span></header>
+<main class="%(cls)s">%(body)s</main></body></html>"""
+
+STEPS3 = ("Ask to join", "Approval", "Set up the app")
 
 
-def page(title, body):
-    return PAGE % {"title": html.escape(title), "body": body}
+def page(title, body, where="", wide=False):
+    return PAGE % {"title": html.escape(title), "body": body, "where": html.escape(where), "cls": "wide" if wide else ""}
+
+
+def steps(at):
+    """The three-step tracker on the join pages; `at` is the current step, 1-3 (4: all done)."""
+    return "<ol class='steps' aria-label='Progress'>%s</ol>" % "".join(
+        "<li class='%s'%s>%s</li>" % ("done" if i < at else "on" if i == at else "", " aria-current='step'" if i == at
+                                       else "", label) for i, label in enumerate(STEPS3, 1))
+
+
+def initials(name):
+    return tid_for(name)
 
 
 E = html.escape
@@ -309,23 +361,29 @@ class App:
             inv = self.store.s["invites"].get(code) if TOKEN_RE.match(code) else None
             fam = self.store.s["families"].get(inv["family"]) if inv else None
         if not fam:
-            return 404, page("Invite not found", "<h1>This invite link doesn't work</h1>"
-                             "<p>It may have expired or been used up. Ask for a new one.</p>")
-        return 200, page("Join " + fam["name"], self._join_form(code, fam["name"], "", "", ""))
+            return 404, page("Invite not found", "<div class='card hero'><div class='icon' aria-hidden='true'>🔗</div>"
+                             "<h1>This invite link doesn't work</h1><p class='muted'>It may have expired or been used "
+                             "up. Ask for a new one.</p></div>", "Invite")
+        return 200, page("Join " + fam["name"], self._join_form(code, fam["name"], "", "", ""), "Invite")
 
     def _join_form(self, code, fam, err, display, user):
-        return ("<h1>Join %s on the family map</h1>" % E(fam)
-                + ("<p class='card'>%s</p>" % E(err) if err else "")
-                + "<p class='muted'>Install the free OwnTracks app first. After you're approved, this page gives you "
-                  "a link that sets the app up in one tap.</p>"
-                + "<form method='post' action='/join/%s'>" % E(code)
-                + "<label for='display'>Your name, as your family sees it</label>"
-                  "<input id='display' name='display' maxlength='24' required value='%s'>" % E(display)
+        return (steps(1)
+                + "<h1>Join %s</h1>" % E(fam)
+                + "<p class='muted'>See each other on a private map that runs on your family's own server. No ads, no "
+                  "subscription, and your history is deleted after 30 days.</p>"
+                + ("<div class='err' role='alert'>%s</div>" % E(err) if err else "")
+                + "<form method='post' action='/join/%s' class='card'>" % E(code)
+                + "<label for='display'>Your name</label>"
+                  "<input id='display' name='display' maxlength='24' required autocomplete='given-name' "
+                  "value='%s'><p class='hint'>What your family sees on the map and in alerts.</p>" % E(display)
                 + "<label for='username'>Pick a user name</label>"
                   "<input id='username' name='username' maxlength='16' required autocapitalize='none' "
-                  "autocomplete='off' spellcheck='false' pattern='[a-z][a-z0-9]{2,15}' value='%s'>" % E(user)
-                + "<p class='muted'>3 to 16 lowercase letters or digits, starting with a letter.</p>"
-                  "<button type='submit'>Ask to join</button></form>")
+                  "autocomplete='off' spellcheck='false' pattern='[A-Za-z][A-Za-z0-9]{2,15}' value='%s'>" % E(user)
+                + "<p class='hint'>3 to 16 letters or digits, starting with a letter. It becomes your login.</p>"
+                  "<button type='submit' class='full big'>Ask to join</button></form>"
+                  "<details class='card'><summary>Before you start</summary><p class='muted'>Install the free "
+                  "<b>OwnTracks</b> app (and <b>Tailscale</b>, if you were asked to). After you're approved, you get a "
+                  "button that sets OwnTracks up in one tap. You never type a server or a password.</p></details>")
 
     def join_post(self, code, form):
         display = clean_text(form.get("display", ""), 24)
@@ -335,7 +393,8 @@ class App:
             inv = self.store.s["invites"].get(code) if TOKEN_RE.match(code) else None
             fam = self.store.s["families"].get(inv["family"]) if inv else None
             if not fam:
-                return 404, page("Invite not found", "<h1>This invite link doesn't work</h1>"), None
+                return 404, page("Invite not found", "<div class='card hero'><h1>This invite link doesn't work</h1>"
+                                 "<p class='muted'>Ask for a new one.</p></div>", "Invite"), None
             err = None
             if not display:
                 err = "Type your name."
@@ -346,9 +405,11 @@ class App:
             elif sum(1 for r in self.store.s["requests"].values() if r["status"] == "pending") >= PENDING_MAX:
                 err = "Too many requests are waiting. Try again later."
             if err:
-                return 200, page("Join " + fam["name"], self._join_form(code, fam["name"], err, display, user)), None
+                return 200, page("Join " + fam["name"], self._join_form(code, fam["name"], err, display, user),
+                                 "Invite"), None
             if not self.limits.join_allowed():
-                return 429, page("Slow down", "<h1>Too many requests</h1><p>Try again in an hour.</p>"), None
+                return 429, page("Slow down", "<div class='card hero'><h1>Too many requests</h1><p class='muted'>Try "
+                                 "again in an hour.</p></div>", "Invite"), None
             token = secrets.token_urlsafe(24)
             rid = secrets.token_hex(6)
             now = self.now()
@@ -361,35 +422,48 @@ class App:
 
     def status(self, token):
         if not TOKEN_RE.match(token):
-            return 404, page("Not found", "<h1>Not found</h1>")
+            return 404, page("Not found", "<div class='card hero'><h1>Not found</h1></div>", "Your request")
         th = sha(token)
         with self.store.lock:
             self.store.expire()
             found = [(rid, r) for rid, r in self.store.s["requests"].items() if hmac.compare_digest(r["token"], th)]
             if not found:
-                return 404, page("Not found", "<h1>This link has expired</h1><p>Ask for a new invite.</p>")
+                return 404, page("Not found", "<div class='card hero'><div class='icon' aria-hidden='true'>⌛</div>"
+                                 "<h1>This link has expired</h1><p class='muted'>Ask for a new invite.</p></div>",
+                                 "Your request")
             rid, r = found[0]
             if r["status"] == "pending":
-                body = ("<h1>Waiting for approval</h1><p>Your request to join as <b>%s</b> is waiting. Keep this "
-                        "page and open it again later; it's the only way to get your setup link.</p>" % E(r["username"]))
-                return 200, page("Waiting", body)
+                body = (steps(2) + "<div class='card hero'><div class='icon' aria-hidden='true'>⏳</div>"
+                        "<h1>Waiting for approval</h1><p>You asked to join as <b>%s</b>.</p></div>"
+                        "<div class='card'><b>Keep this page.</b><p class='muted'>Bookmark it or add it to your home "
+                        "screen, and open it again later. It's the only way to get your setup button. Requests that "
+                        "aren't answered in 7 days expire.</p></div>" % E(r["username"]))
+                return 200, page("Waiting", body, "Your request")
             if r["status"] == "denied":
-                return 200, page("Not approved", "<h1>Not approved</h1><p>Your request wasn't approved.</p>")
+                return 200, page("Not approved", "<div class='card hero'><h1>Not approved</h1><p class='muted'>Your "
+                                 "request wasn't approved. Ask whoever invited you if that's a mistake.</p></div>", "Your request")
             pw = r.pop("deliver", None)
             if pw is None:
-                return 200, page("Already used", "<h1>This setup link was already opened</h1>"
-                                 "<p>For your security it only works once. Ask for a new setup link.</p>")
+                return 200, page("Already used", steps(4) + "<div class='card hero'><div class='icon' "
+                                 "aria-hidden='true'>🔒</div><h1>This setup link was already opened</h1>"
+                                 "<p class='muted'>For your security it only works once. If your app isn't set up, "
+                                 "ask for a new setup link.</p></div>", "Your request")
             m = self.store.s["members"].get(r["username"])
             if m is None:
                 self.store.save()
-                return 404, page("Not found", "<h1>This account was removed</h1>")
+                return 404, page("Not found", "<div class='card hero'><h1>This account was removed</h1></div>",
+                                 "Your request")
             link = setup_link(self.public_url, r["username"], pw, m["display"])
             self.store.save()
-        body = ("<h1>You're in, %s</h1><p>Tap the button on this phone, with OwnTracks installed. It fills in "
-                "everything for you.</p><a class='btn' href='%s'>Set up OwnTracks</a>"
-                "<p class='muted'>This works once. If it doesn't open, ask for a new setup link.</p>"
+        body = (steps(3) + "<div class='card hero ok'><div class='icon' aria-hidden='true'>🎉</div>"
+                "<h1>You're in, %s</h1><p>Open this page on the phone that will share its location, with OwnTracks "
+                "installed, and tap the button.</p><a class='btn full big' href='%s'>Set up OwnTracks</a>"
+                "<p class='hint'>It fills in everything: server, user name, password. It works once.</p></div>"
+                "<div class='card'><b>After you tap</b><p class='muted'>OwnTracks asks to load the settings: tap "
+                "<b>Load</b>. When iPhone asks about location, choose <b>Allow While Using</b>, then <b>Change to "
+                "Always Allow</b> so places work with the app closed.</p></div>"
                 % (E(m["display"]), E(link)))
-        return 200, page("Set up", body)
+        return 200, page("Set up", body, "Your request")
 
     # ---- admin site ----
     def admin_get(self, path):
@@ -400,47 +474,58 @@ class App:
             pend = sorted(((rid, r) for rid, r in s["requests"].items() if r["status"] == "pending"),
                           key=lambda kv: kv[1]["created"])
             body = ["<h1>Family map accounts</h1>"]
-            body.append("<h2>Waiting for you (%d)</h2>" % len(pend))
+            body.append("<h2>Waiting for you <span class='n'>%d</span></h2>" % len(pend))
             if not pend:
-                body.append("<p class='muted'>No requests.</p>")
+                body.append("<div class='card'><p class='muted' style='margin:0'>No requests right now.</p></div>")
             for rid, r in pend:
                 fam = s["families"].get(r["family"], {}).get("name", "?")
-                body.append("<div class='card'><b>%s</b> wants to join <b>%s</b> as <code>%s</code>"
-                            "<br><span class='muted'>%s</span><br>"
+                body.append("<div class='card'><div class='row'><span class='av y'>%s</span><div class='grow'>"
+                            "<b>%s</b> wants to join <b>%s</b><br><span class='muted'>as <code>%s</code> · %s</span>"
+                            "</div></div>"
                             "<form class='inline' method='post' action='/admin/approve'><input type='hidden' "
                             "name='id' value='%s'><button>Approve</button></form>"
                             "<form class='inline' method='post' action='/admin/deny'><input type='hidden' "
                             "name='id' value='%s'><button class='no'>Deny</button></form></div>"
-                            % (E(r["display"]), E(fam), E(r["username"]), _ago(self.now() - r["created"]),
-                               E(rid), E(rid)))
-            body.append("<h2>Families</h2>")
+                            % (E(initials(r["display"])), E(r["display"]), E(fam), E(r["username"]),
+                               _ago(self.now() - r["created"]), E(rid), E(rid)))
+            body.append("<h2>Families</h2><div class='grid'>")
             for fid, f in fams:
                 members = sorted((u, m) for u, m in s["members"].items() if m["family"] == fid)
                 invites = [(c, i) for c, i in s["invites"].items() if i["family"] == fid]
-                body.append("<div class='card'><b>%s</b>" % E(f["name"]))
-                for u, m in members:
-                    body.append("<br>%s <code>%s</code> "
+                body.append("<div class='card'><b style='font-size:19px'>%s</b> <span class='pill'>%d member%s</span>"
+                            % (E(f["name"]), len(members), "" if len(members) == 1 else "s"))
+                if not members:
+                    body.append("<p class='muted'>Nobody yet. Make an invite link below.</p>")
+                for n, (u, m) in enumerate(members):
+                    body.append("<div class='row'><span class='av%s'>%s</span><div class='grow'>%s<br>"
+                                "<code>%s</code></div><div>"
                                 "<form class='inline' method='post' action='/admin/relink'><input type='hidden' "
-                                "name='user' value='%s'><button>New setup link</button></form>"
+                                "name='user' value='%s'><button class='sm ghost'>New setup link</button></form>"
                                 "<form class='inline' method='post' action='/admin/remove'><input type='hidden' "
-                                "name='user' value='%s'><button class='no'>Remove</button></form>"
-                                % (E(m["display"]), E(u), E(u), E(u)))
+                                "name='user' value='%s'><button class='sm no'>Remove</button></form></div></div>"
+                                % ("" if n % 2 == 0 else " k", E(initials(m["display"])), E(m["display"]), E(u),
+                                   E(u), E(u)))
+                body.append("<h3 style='font-size:15px;margin:16px 0 4px'>Invite links</h3>")
+                if not invites:
+                    body.append("<p class='muted'>None active.</p>")
                 for c, i in invites:
-                    body.append("<p>Invite link, %d use(s) left, until %s:<br><code>%s</code>"
-                                "<form class='inline' method='post' action='/admin/revoke'><input type='hidden' "
-                                "name='code' value='%s'><button class='no'>Revoke</button></form></p>"
-                                % (i["uses_left"], time.strftime("%b %d", time.localtime(i["expires"])),
-                                   E(self.public_base() + "/join/" + c), E(c)))
+                    body.append("<div class='row'><div class='grow'><code>%s</code><br><span class='muted'>%d use(s) "
+                                "left · until %s</span></div><form class='inline' method='post' "
+                                "action='/admin/revoke'><input type='hidden' name='code' value='%s'><button "
+                                "class='sm no'>Revoke</button></form></div>"
+                                % (E(self.public_base() + "/join/" + c), i["uses_left"],
+                                   time.strftime("%b %d", time.localtime(i["expires"])), E(c)))
                 body.append("<form method='post' action='/admin/invite'><input type='hidden' name='family' "
-                            "value='%s'><label for='d-%s'>Days valid</label><input id='d-%s' name='days' "
-                            "type='number' min='1' max='%d' value='7'><label for='u-%s'>Uses</label>"
-                            "<input id='u-%s' name='uses' type='number' min='1' max='%d' value='5'>"
-                            "<button>New invite link</button></form></div>"
+                            "value='%s'><div class='two'><div><label for='d-%s'>Days valid</label><input id='d-%s' "
+                            "name='days' type='number' min='1' max='%d' value='7'></div><div><label for='u-%s'>Uses"
+                            "</label><input id='u-%s' name='uses' type='number' min='1' max='%d' value='5'></div></div>"
+                            "<button class='full'>New invite link</button></form></div>"
                             % (E(fid), E(fid), E(fid), INVITE_DAYS_MAX, E(fid), E(fid), INVITE_USES_MAX))
-            body.append("<h2>New family</h2><form method='post' action='/admin/family'>"
-                        "<label for='fname'>Name</label><input id='fname' name='name' maxlength='32' required>"
-                        "<button>Create</button></form>")
-        return 200, page("Family map accounts", "".join(body))
+            body.append("</div><h2>New family</h2><form method='post' action='/admin/family' class='card'>"
+                        "<label for='fname'>Name</label><input id='fname' name='name' maxlength='32' required "
+                        "placeholder='e.g. Grandparents'><p class='hint'>Families don't see each other.</p>"
+                        "<button>Create family</button></form>")
+        return 200, page("Family map accounts", "".join(body), "Admin", wide=True)
 
     def public_base(self):
         u = urllib.parse.urlsplit(self.public_url)
@@ -508,9 +593,11 @@ class App:
                                                        "status": "approved", "token": sha(token), "deliver": pw}
                 self.store.save()
                 link = self.public_base() + "/join/s/" + token
-                return 200, page("New setup link", "<h1>New setup link for %s</h1><p>Send this to them. It works "
+                return 200, page("New setup link", "<div class='card hero ok'><h1>New setup link for %s</h1><p>Send "
+                                 "this to them. It works "
                                  "once, for 7 days. Their old login stopped working just now.</p><p><code>%s</code></p>"
-                                 "<a class='btn' href='/admin/'>Back</a>" % (E(m["display"]), E(link))), None
+                                 "<a class='btn' href='/admin/'>Back</a></div>" % (E(m["display"]), E(link)),
+                                 "Admin"), None
             else:
                 return 404, page("Not found", "<h1>Not found</h1>"), None
             self.store.save()
