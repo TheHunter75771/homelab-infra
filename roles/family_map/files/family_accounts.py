@@ -59,7 +59,7 @@ HASH_WAITERS = 8             # logins allowed to wait for a slot (well under MAX
 HASH_WAIT = 2                # seconds a waiting login waits for a slot before 429
 BODY_DEADLINE = 5            # seconds for a whole form body to arrive
 # Family colours (index stored per family). The web map and the admin page use the same list.
-FAMILY_COLORS = ("#e8452c", "#3b4fd8", "#2a9d8f", "#d1495b", "#7b2cbf", "#f4a261", "#0f8b8d", "#c05299")
+FAMILY_COLORS = ("#e8452c", "#3b4fd8", "#2a9d8f", "#d1495b", "#7b2cbf", "#b35c00", "#0f8b8d", "#c05299")
 APP_STORE = "https://apps.apple.com/app/owntracks/id692424691"
 PLAY_STORE = "https://play.google.com/store/apps/details?id=org.owntracks.android"
 SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1, "dklen": 32, "maxmem": 64 * 1024 * 1024}
@@ -224,14 +224,14 @@ class Limits:
 
 
 # One stylesheet, no scripts, no outside fonts or images (the CSP allows inline styles only). The look matches the
-# family map's other pages: navy, a bright yellow action colour, teal links.
+# family map's web view: light and dark from the phone's setting, ink buttons, an orange accent for state only.
 PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="referrer" content="no-referrer">
-<meta name="color-scheme" content="light dark"><meta name="theme-color" content="#f3f5f8">
+<meta name="color-scheme" content="light dark"><meta name="theme-color" content="#f3f5f8" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#0f151d" media="(prefers-color-scheme: dark)">
 <title>%(title)s</title><style>
-:root{color-scheme:light dark;--ink:#17202b;--sub:#5d6675;--line:#e4e7ec;--solid:#fff;--wash:#f3f5f8;--beacon:#ff5b36;
+:root{color-scheme:light dark;--ink:#17202b;--sub:#5d6675;--line:#e4e7ec;--solid:#fff;--wash:#f3f5f8;--beacon:#ff5b36;--beacon-ink:#c2381a;
 --ok:#1f9d55;--low:#d92d20;--shadow:0 1px 2px rgba(23,32,43,.06),0 10px 30px rgba(23,32,43,.08)}
-@media (prefers-color-scheme:dark){:root{--ink:#eef1f5;--sub:#a4adba;--line:#2a3441;--solid:#17202b;--wash:#0f151d;
+@media (prefers-color-scheme:dark){:root{--ink:#eef1f5;--sub:#a4adba;--line:#2a3441;--solid:#17202b;--wash:#0f151d;--low:#ff6b5e;--beacon-ink:#ff8a6b;
 --shadow:0 1px 2px rgba(0,0,0,.3),0 10px 30px rgba(0,0,0,.35)}}
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--wash);color:var(--ink);-webkit-text-size-adjust:100%%;-webkit-font-smoothing:antialiased;
@@ -245,7 +245,7 @@ main{max-width:560px;margin:0 auto;padding:18px 20px 48px}
 main.wide,.top.wide{max-width:1040px}
 h1{font-size:32px;line-height:1.08;margin:4px 0 12px;font-weight:750;letter-spacing:-.025em}
 h2{font-size:19px;margin:30px 0 10px;display:flex;align-items:center;gap:8px;letter-spacing:-.01em}
-h2 .n{background:var(--beacon);color:#fff;border-radius:99px;font-size:13px;padding:1px 9px}
+h2 .n{background:#c2381a;color:#fff;border-radius:99px;font-size:13px;padding:1px 9px}
 p{margin:0 0 12px}
 label{display:block;margin:16px 0 6px;font-weight:600;font-size:15px}
 input,select{font:inherit;font-size:17px;width:100%%;height:52px;padding:0 14px;border-radius:14px;border:1px solid var(--line);

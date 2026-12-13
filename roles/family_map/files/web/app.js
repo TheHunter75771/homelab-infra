@@ -6,7 +6,7 @@
   const $ = (id) => document.getElementById(id);
   const TILE = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
   const POLL = 15000, STALE = 60 * 60, KEEP_DAYS = 30;
-  const COLORS = ["#e8452c", "#3b4fd8", "#2a9d8f", "#d1495b", "#7b2cbf", "#f4a261", "#0f8b8d", "#c05299"];
+  const COLORS = ["#e8452c", "#3b4fd8", "#2a9d8f", "#d1495b", "#7b2cbf", "#b35c00", "#0f8b8d", "#c05299"];
   const state = { people: [], sel: null, z: 13, lat: 0, lon: 0, fitted: false, track: null, idx: 0, ok: false, last: 0 };
 
   // ---------- web mercator ----------
@@ -119,13 +119,25 @@
     const v = view(), at = ll(v.ox + sx, v.oy + sy, state.z), p = px(at.lat, at.lon, z), w = map.clientWidth, h = map.clientHeight;
     const c = ll(p.x - sx + w / 2, p.y - sy + h / 2, z); state.z = z; state.lat = c.lat; state.lon = c.lon; render();
   }
+  function phone() { return matchMedia("(max-width:820px)").matches; }
+  function setSheet(n) {
+    $("app").dataset.sheet = n;
+    $("grab").setAttribute("aria-expanded", String(n !== "peek"));
+    $("grab").setAttribute("aria-label", n === "full" ? "Show less of the list" : "Show more of the list");
+  }
   // The part of the map not covered by the floating bar, sheet and replay card.
   function insets() {
-    const app = $("app"), r = map.getBoundingClientRect(), sh = $("panel").getBoundingClientRect(), sc = $("scrub");
-    const phone = matchMedia("(max-width:820px)").matches;
+    const r = map.getBoundingClientRect(), sc = $("scrub"), sheet = $("app").dataset.sheet;
     const i = { l: 24, r: 70, t: 120, b: 40 };
-    if (phone) i.b = r.bottom - sh.top + 30; else i.l = sh.right - r.left + 40;
-    if (!sc.hidden) i.b = Math.max(i.b, r.bottom - sc.getBoundingClientRect().top + 30);
+    if (phone()) {
+      // Use the height the sheet is moving to, not the one it has mid-animation (same sizes as app.css).
+      const vh = window.innerHeight, sh = sheet === "full" ? vh - 66 : sheet === "half" ? vh * 0.58 : vh * 0.36;
+      i.b = sh + 30;
+      if (!sc.hidden && sheet !== "full") i.b = sh + 10 + sc.offsetHeight + 30;
+    } else {
+      i.l = $("panel").getBoundingClientRect().right - r.left + 40;
+      if (!sc.hidden) i.b = Math.max(i.b, r.bottom - sc.getBoundingClientRect().top + 30);
+    }
     return i;
   }
   function centerOn(lat, lon, z) {
@@ -267,7 +279,7 @@
   function select(key, center) {
     state.sel = key;
     const p = state.people.find((q) => q.key === key);
-    if (phone() && $("app").dataset.sheet !== "full") $("app").dataset.sheet = "half";
+    if (phone() && $("app").dataset.sheet !== "full") setSheet("half");
     drawPeople(); drawDetail(); tab("people");
     if (p && center) centerOn(p.lat, p.lon, Math.max(state.z, 15)); else render();
   }
@@ -341,7 +353,7 @@
       state.track = { pts, segs, color: p.color, tid: p.tid, name: p.name }; state.idx = pts.length - 1;
       $("scrub").hidden = false; $("scrubR").max = pts.length - 1; $("scrubR").value = state.idx;
       $("scrubWho").textContent = p.name + ", " + new Date(d + "T12:00:00").toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
-      drawSummary(); if (phone()) $("app").dataset.sheet = "peek";
+      drawSummary(); if (phone()) setSheet("peek");
       scrubTime(); fit(pts);
     } catch (e) { $("hMsg").textContent = "Couldn't load that day."; }
   }
@@ -360,7 +372,7 @@
       const tx = el("span", "tx");
       if (s.kind === "stop") { tx.append(el("b", "", s.place ? "At " + s.place : "Stopped"), el("span", "", hm(s.t0) + " to " + hm(s.t1) + ", " + dur(s.t1 - s.t0))); }
       else { tx.append(el("b", "", (s.top > 25 ? "Drove " : "Moved ") + s.dist.toFixed(1) + " km"), el("span", "", hm(s.t0) + " to " + hm(s.t1) + ", " + dur(s.t1 - s.t0) + ", top speed " + Math.round(s.top) + " km/h")); }
-      b.append(ic, tx); b.onclick = () => { state.idx = s.b; $("scrubR").value = s.b; scrubTime(); fit(t.pts.slice(s.a, s.b + 1)); markSeg(n); };
+      b.append(ic, tx); b.onclick = () => { state.idx = s.b; $("scrubR").value = s.b; scrubTime(); if (phone()) setSheet("peek"); fit(t.pts.slice(s.a, s.b + 1)); markSeg(n); };
       li.append(b); ul.append(li);
     });
   }
@@ -382,7 +394,6 @@
   $("closeHist").onclick = () => { stopPlay(); state.track = null; $("scrub").hidden = true; $("tlWrap").hidden = true; tab("people"); fit(shown()); };
 
   // ---------- map style and the phone sheet ----------
-  const phone = () => matchMedia("(max-width:820px)").matches;
   const STYLES = [["standard", "Map style: standard"], ["muted", "Map style: muted, so people stand out"], ["night", "Map style: night"]];
   function setStyle(name) {
     const i = Math.max(0, STYLES.findIndex((x) => x[0] === name));
@@ -393,8 +404,8 @@
   setStyle(saved || (matchMedia("(prefers-color-scheme: dark)").matches ? "night" : "standard"));
   $("styleBtn").onclick = () => setStyle(STYLES[(STYLES.findIndex((x) => x[0] === $("app").dataset.style) + 1) % STYLES.length][0]);
   const SHEET = ["peek", "half", "full"];
-  $("app").dataset.sheet = "peek";
-  $("grab").onclick = () => { const n = SHEET[(SHEET.indexOf($("app").dataset.sheet) + 1) % SHEET.length]; $("app").dataset.sheet = n; $("grab").setAttribute("aria-label", n === "full" ? "Show less of the list" : "Show more of the list"); };
+  setSheet("peek");
+  $("grab").onclick = () => setSheet(SHEET[(SHEET.indexOf($("app").dataset.sheet) + 1) % SHEET.length]);
 
   // ---------- admin link (config from the proxy) ----------
   getJSON("config.json").then((c) => { if (c && Number.isInteger(c.adminPort)) { const a = $("adminLink"); a.href = `https://${location.hostname}:${c.adminPort}/admin/`; a.hidden = false; } }).catch(() => {});
