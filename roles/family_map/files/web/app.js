@@ -159,11 +159,13 @@
     const c = ll(p.x - sx + w / 2, p.y - sy + h / 2, z); state.z = z; state.lat = c.lat; state.lon = c.lon; render();
   }
   function phone() { return matchMedia("(max-width:820px)").matches; }
+  // Sheet heights on a phone, the same sizes as app.css (mini shows only the handle and the tabs).
+  function sheetPx(n) { const vh = window.innerHeight; return n === "full" ? vh - 66 : n === "half" ? vh * 0.58 : n === "peek" ? vh * 0.36 : 112; }
   function setSheet(n) {
     if (state.edit && n === "full" && phone()) n = "half";   // the crosshair must stay on the visible map
     $("app").dataset.sheet = n;
     if (state.edit) { render(); setTimeout(render, 320); }  // the crosshair follows the sheet's edge
-    $("grab").setAttribute("aria-expanded", String(n !== "peek"));
+    $("grab").setAttribute("aria-expanded", String(n === "half" || n === "full"));
     $("grab").setAttribute("aria-label", n === "full" ? "Show less of the list" : "Show more of the list");
   }
   // The part of the map not covered by the floating bar, sheet and replay card.
@@ -173,7 +175,7 @@
     const i = { l: 70, r: 76, t: 150, b: 48 };
     if (phone()) {
       // Use the height the sheet is moving to, not the one it has mid-animation (same sizes as app.css).
-      const vh = window.innerHeight, sh = sheet === "full" ? vh - 66 : sheet === "half" ? vh * 0.58 : vh * 0.36;
+      const sh = sheetPx(sheet);
       i.b = sh + 48;
       if (!sc.hidden && sheet !== "full") i.b = sh + 30 + sc.offsetHeight + 30;
     } else {
@@ -433,6 +435,7 @@
   $("hDay").value = localDay(new Date()); dayBounds(); $("hDay").onfocus = dayBounds;
   function tab(which) {
     if (which !== "places" && state.edit) closeEditor();
+    if (phone() && $("app").dataset.sheet === "mini") setSheet("peek");   // a tab tapped while the list is tucked away opens it
     for (const [b, pane, n] of [["tPeople", "people", "people"], ["tHist", "hist", "hist"], ["tPlaces", "places", "places"], ["tMsg", "msgs", "msgs"]]) {
       $(b).setAttribute("aria-selected", which === n); $(pane).hidden = which !== n;
     }
@@ -652,7 +655,7 @@
   let saved = null; try { saved = localStorage.getItem("fm-style"); } catch (e) { /* private mode */ }
   setStyle(saved || (matchMedia("(prefers-color-scheme: dark)").matches ? "night" : "standard"));
   $("styleBtn").onclick = () => setStyle(STYLES[(STYLES.findIndex((x) => x[0] === $("app").dataset.style) + 1) % STYLES.length][0]);
-  const SHEET = ["peek", "half", "full"];
+  const SHEET = ["mini", "peek", "half", "full"];
   setSheet("peek");
   // iPhone and iPad Safari only (other browsers have their own install menus): a tip to add the map to the Home
   // Screen, until it's hidden or the page already runs from there.
@@ -665,6 +668,37 @@
     $("a2hsX").onclick = () => { $("a2hs").hidden = true; try { localStorage.setItem("fm-a2hs", "hide"); } catch (e) { /* fine */ } };
   })();
   // While a place is being edited the sheet only goes between half and peek (the crosshair needs the map).
+  // Drag the handle or the tabs up and down; on release the sheet settles at the nearest size, or the next one
+  // in the direction of a quick flick. A tap on the handle still steps through the sizes.
+  let dragged = false;
+  (function dragSheet() {
+    const sh = $("panel"); let d = null;
+    const start = (e) => { if (!phone() || e.button > 0) return; d = { id: e.pointerId, el: e.currentTarget, y: e.clientY, h: sh.getBoundingClientRect().height, py: e.clientY, pt: performance.now(), v: 0, moved: false }; };
+    const move = (e) => {
+      if (!d || e.pointerId !== d.id) return;
+      const dy = e.clientY - d.y;
+      if (!d.moved) { if (Math.abs(dy) < 6) return; d.moved = true; d.el.setPointerCapture(e.pointerId); sh.classList.add("dragging"); }
+      const sizes = (state.edit ? ["peek", "half"] : SHEET).map(sheetPx);
+      d.last = Math.max(Math.min(...sizes) - 20, Math.min(Math.max(...sizes) + 20, d.h - dy));
+      $("app").style.setProperty("--h", d.last + "px");
+      const now = performance.now(); d.v = (e.clientY - d.py) / Math.max(1, now - d.pt); d.py = e.clientY; d.pt = now;
+    };
+    const end = (e) => {
+      if (!d || e.pointerId !== d.id) return;
+      const g = d; d = null;
+      if (!g.moved) return;
+      dragged = true; setTimeout(() => { dragged = false; }, 80);
+      sh.classList.remove("dragging"); $("app").style.removeProperty("--h");
+      const aim = g.last - Math.max(-1.5, Math.min(1.5, g.v)) * 220;   // a flick carries further
+      const list = state.edit ? ["peek", "half"] : SHEET;
+      setSheet(list.reduce((a, b) => Math.abs(sheetPx(b) - aim) < Math.abs(sheetPx(a) - aim) ? b : a));
+    };
+    for (const el of [$("grab"), sh.querySelector(".tabs")]) {
+      el.addEventListener("pointerdown", start); el.addEventListener("pointermove", move);
+      el.addEventListener("pointerup", end); el.addEventListener("pointercancel", end);
+    }
+    sh.addEventListener("click", (e) => { if (dragged) { e.stopPropagation(); e.preventDefault(); } }, true);  // a drag is not a tap
+  })();
   $("grab").onclick = () => setSheet(state.edit && phone() ? ($("app").dataset.sheet === "half" ? "peek" : "half") : SHEET[(SHEET.indexOf($("app").dataset.sheet) + 1) % SHEET.length]);
 
   // ---------- member site: sign in, messages, pings, notifications (§18.13) ----------
@@ -757,7 +791,7 @@
       try { localStorage.setItem("fm-read-" + ME.user, JSON.stringify(MSG.seen)); } catch (e) { /* fine */ }
     }
   }
-  function openChat(chat) { MSG.chat = chat; tab("msgs"); if (phone() && $("app").dataset.sheet === "peek") setSheet("half"); $("mText").focus({ preventScroll: true }); }
+  function openChat(chat) { MSG.chat = chat; tab("msgs"); if (phone() && ["mini", "peek"].includes($("app").dataset.sheet)) setSheet("half"); $("mText").focus({ preventScroll: true }); }
   const day = (t) => new Date(t * 1000).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
   function drawChat() {
     markSeen();   // the open conversation is read before its chip and the tab count are drawn
