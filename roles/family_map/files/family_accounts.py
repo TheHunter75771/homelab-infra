@@ -399,7 +399,7 @@ class App:
             if not display:
                 err = "Type your name."
             elif not USER_RE.match(user) or user in RESERVED:
-                err = "That user name won't work. Use 3 to 16 lowercase letters or digits, starting with a letter."
+                err = "That user name won't work. Use 3 to 16 letters or digits, starting with a letter."
             elif self.store.name_taken(user):
                 err = "That user name is taken. Pick another."
             elif sum(1 for r in self.store.s["requests"].values() if r["status"] == "pending") >= PENDING_MAX:
