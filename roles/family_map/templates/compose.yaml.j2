@@ -35,8 +35,11 @@ services:
         target: /store
         bind:
           create_host_path: false
+    # /config is the image's other declared volume: tmpfs here, so no anonymous volume is made and compose has
+    # nothing to renew, which keeps a second run at changed=0.
     tmpfs:
       - /tmp:size={{ family_map_tmpfs_size }},uid={{ family_map_uid }},gid={{ family_map_gid }},mode=0700
+      - /config:size=1m,uid={{ family_map_uid }},gid={{ family_map_gid }},mode=0700
     networks:
       {{ family_map_network }}:
         ipv4_address: {{ family_map_recorder_ipv4 }}

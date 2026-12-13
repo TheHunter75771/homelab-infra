@@ -109,8 +109,6 @@
     state: present
     pull: missing
     remove_orphans: true
-    # The recorder image declares VOLUMEs the role doesn't mount (/config): fresh ones on every recreate, none kept.
-    renew_anon_volumes: true
     wait: true
     wait_timeout: "{{ family_map_compose_wait_timeout }}"
 

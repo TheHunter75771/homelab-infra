@@ -62,6 +62,7 @@
           - s.proxy.networks.keys() | sort == ['familymap', 'familymap-pub']
           - s.proxy.cpus is defined
           - s.proxy.tmpfs | select('match', '^/(data|config):') | list | length == 2
+          - s.recorder.tmpfs | select('match', '^/config:') | list | length == 1
         quiet: true
 
     - name: The Caddyfile pins the user to the login and exposes only POST /pub

@@ -3336,8 +3336,8 @@ after a month of gap-free family use (Phase 3 gate).
 - **recorder** (`images.owntracks_recorder`): uid/gid `10210`, store bind `/srv/family-map/store` (10210, 0700), tmpfs
   `/tmp`. Flags `--port 0` (no MQTT), `--http-host 0.0.0.0 --http-port 8083`, **`--norevgeo`** (no location ever leaves
   ai-box for an address lookup), **`--quiet`** (otherwise it prints every point to stdout, and the container log would
-  keep history outside the store and the 30-day prune). Healthcheck `GET /api/0/version`. Its image's anonymous
-  `/config` volume is renewed on each recreate (`renew_anon_volumes`).
+  keep history outside the store and the 30-day prune). Healthcheck `GET /api/0/version`. The image's declared
+  `/config` volume is a 1 MB tmpfs, so no anonymous volume exists and a second converge is changed=0.
 - **frontend** (`images.owntracks_frontend`): nginx as uid 101 with the role's own `nginx.conf` (the image's CMD writes
   `/etc/nginx/nginx.conf`, which a read-only root forbids): port 8080, `/api/` and `/ws/` to the Recorder, temp paths
   and pid in `/tmp`.
