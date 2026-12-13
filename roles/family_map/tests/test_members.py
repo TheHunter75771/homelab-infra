@@ -318,7 +318,7 @@ class DataTest(Base):
         self.assertEqual([x["user"] for x in f["families"][0]["members"]], ["alex", "sammy"])
         self.assertEqual(len(f["families"]), 1)
         st, p = self.m.places("sammy")
-        self.assertEqual((p["units"], p["readonly"]), ("mph", True))
+        self.assertEqual((p["units"], p["readonly"], p["settings"]), ("mph", False, False))
 
 
 class MessageTest(Base):
