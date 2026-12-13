@@ -3588,8 +3588,12 @@ runs in both modes.
   once, 2 MB per answer, and at most 4 answers held until written to the client (then 503), so members can't run
   the container (which also checks phone logins) out of memory; any Recorder failure, a cut-off answer included
   (shorter than its Content-Length), is 502 and frees its slot; `/m/families` is the member's
-  family only; `/m/places` is the saved places and units, read only (no write path exists on this site: places and
-  alert settings stay with the admin map). The accounts container reaches the Recorder on the internal network.
+  family only; `/m/places` is the saved places and units, read only (no write path exists on this site: places,
+  alert settings (speed, battery, units), family names and colours, invites and map links stay with Noah's admin
+  map and admin site; Noah 2026-12-13: "only I can set certain settings like speed notification thresholds").
+  members_check signs in as a member and POSTs to every such path, admin spellings included, as JSON and as a
+  form, each aimed at something real (a live invite, a saved place): every answer is 400 or more and
+  places.json, families.json and the admin page are unchanged. The member page shows places but offers no editor. The accounts container reaches the Recorder on the internal network.
 - **Messages and pings:** `POST /m/send {to, kind, text}`: `to` is a family member (not oneself) or `"*"` (the
   whole family); `kind` `msg` (text cleaned as names are, 1-300 characters) or `ping` (no text; shown as "X pinged
   you"). 60 sends an hour per member; a ping to the same person at most every 2 minutes. Kept 30 days, at most 3000

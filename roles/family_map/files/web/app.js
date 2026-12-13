@@ -79,8 +79,9 @@
       // Zoomed out (a small circle), only the icon, so labels don't pile up.
       lab.append(el("span", "zi", ICONS[pl.icon])); if (d >= 70) lab.append(el("span", "", pl.name)); else lab.classList.add("mini");
       if (n) lab.append(el("b", "zn", String(n)));
-      lab.setAttribute("aria-label", pl.name + (n ? ", " + n + " here now" : "") + ". Edit this place");
-      lab.onclick = () => { if (!state.edit) editPlace(pl.id); };
+      // Only the admin map edits places (members can't change places or alert levels, §18.13).
+      lab.setAttribute("aria-label", pl.name + (n ? ", " + n + " here now" : "") + (ME.on ? ". Show on the map" : ". Edit this place"));
+      lab.onclick = () => { if (ME.on) centerOn(pl.lat, pl.lon, zoomFor(pl.r, pl.lat)); else if (!state.edit) editPlace(pl.id); };
       zl.append(c, lab);
     }
     if (state.edit) {
@@ -597,6 +598,7 @@
     }
   })();
   function editPlace(id, at) {
+    if (ME.on) return;  // the member site has no place editor (its writes are refused anyway)
     const pl = id ? cfg.places.find((x) => x.id === id) : null;
     const c = at || (pl ? pl : editCenter()), base = pl || { id: "", name: "", icon: "home", r: 150 };
     state.edit = { id: base.id, name: base.name, icon: base.icon, r: base.r };

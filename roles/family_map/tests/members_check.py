@@ -181,6 +181,38 @@ try:
     fam = json.loads(req(M, "GET", "/families.json", headers=cookie)[2])["families"]
     if [m["user"] for m in fam[0]["members"]] != ["alex", "sammy"] or len(fam) != 1:
         fail("families: %r" % fam)
+    # Only Noah sets alert levels and places (Noah 2026-12-13: "only I can set certain settings like speed
+    # notification thresholds"): a signed-in member reaches no write path for them, whatever the spelling.
+    def admin_state():
+        return [admin("GET", p)[2] for p in ("/admin/places.json", "/admin/families.json")] + \
+            [re.sub(r"[0-9a-f]{8,}|\d{1,2}:\d\d", "", admin("GET", "/admin/")[2])]
+    # Every probe below targets something real (a live invite, a saved place), so the same body would succeed on
+    # the admin site; a member route that reached it would change the snapshot or answer below 400.
+    fid = fam_ids[0]
+    admin("POST", "/admin/invite", {"family": fid, "days": "7", "uses": "5"})
+    code = re.findall(r"/join/([A-Za-z0-9_-]{22,})</code>", admin("GET", "/admin/")[2])
+    admin("POST", "/admin/placesave", {"name": "Home", "lat": "1", "lon": "1", "r": "100", "icon": "home"})
+    pids = [x["id"] for x in json.loads(admin("GET", "/admin/places.json")[2])["places"]]
+    if not code or not pids:
+        fail("probe set-up: invite %r, places %r" % (code, pids))
+    before = admin_state()
+    writes = {"/places/settings": {"speed": "5", "speed_units": "mph", "battery": "50"},
+              "/places/save": {"name": "Sneaky", "lat": "1", "lon": "1", "r": "100", "icon": "home"},
+              "/places/delete": {"id": pids[0]}, "/admin/settings": {"speed": "5", "speed_units": "mph"},
+              "/admin/placesave": {"name": "S", "lat": "1", "lon": "1", "r": "100", "icon": "home"},
+              "/admin/placedel": {"id": pids[0]}, "/m/settings": {"speed": "5"}, "/m/../admin/settings": {"speed": "5"},
+              "/m/%2e%2e/admin/settings": {"speed": "5"}, "//admin/settings": {"speed": "5"},
+              "/admin/rename": {"family": fid, "name": "Hacked"}, "/admin/family": {"name": "Hacked"},
+              "/admin/invite": {"family": fid, "days": "7", "uses": "5"},
+              "/admin/revoke": {"code": code[0]}, "/admin/remove": {"user": "alex"},
+              "/admin/relink": {"user": "alex"}, "/admin/maplink": {"user": "alex"}}
+    for path, body in writes.items():
+        for form in (False, True):
+            st, _, out = req(M, "POST", path, body, dict(cookie, **SAME), form=form)
+            if st < 400 or "start=" in out:
+                fail("a member reached a write through %s (%s)" % (path, st))
+    if admin_state() != before:
+        fail("a member changed places, alert settings, families, invites or accounts")
     if req(M, "POST", "/m/push", {"endpoint": APPLE, "p256dh": "B" + "C" * 86, "auth": "D" * 22},
            dict(cookie, **SAME))[0] != 200:
         fail("push subscribe")
