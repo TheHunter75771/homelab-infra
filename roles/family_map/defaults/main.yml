@@ -46,6 +46,8 @@ family_map_serve_web_port: 8452
 # owns nothing on the host); the frontend's nginx runs as the image's nginx user (101).
 family_map_uid: 10210
 family_map_gid: 10210
+# Name of the system account for that id (the host units need a passwd entry; §18 Account).
+family_map_account: family-map
 family_map_frontend_uid: 101
 family_map_frontend_gid: 101
 

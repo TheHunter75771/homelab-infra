@@ -8,6 +8,9 @@
 - name: Preflight checks
   ansible.builtin.import_tasks: preflight.yml
 
+- name: Account (the host services run as family_map_uid)
+  ansible.builtin.import_tasks: account.yml
+
 - name: Layout
   ansible.builtin.import_tasks: layout.yml
 

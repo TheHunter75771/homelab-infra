@@ -3368,6 +3368,11 @@ after a month of gap-free family use (Phase 3 gate).
 - `family_map_web_user`, `family_map_web_password_hash`: the web map's admin login.
 
 ### 18.5 Retention (30 days)
+**Host account (fixed 2026-12-13 after the first deploy):** the host units (prune, alerts, push) run as uid/gid
+10210, and systemd refuses a numeric `User=` with no passwd entry (217/USER), so the role first creates the system
+group and user `family_map_account` (default `family-map`) with that id: no home (`/nonexistent`), `nologin`,
+locked. If the id already belongs to another name the run fails there rather than sharing it.
+
 `family-map-prune.timer` (daily, persistent) runs `/usr/local/libexec/family-map-prune` as uid 10210 with no network,
 `ProtectSystem=strict` and write access to `store/rec` only. The Recorder files each point in the month of the
 **phone's** timestamp, so a phone that was offline appends to an older month's file when it reconnects. The script
