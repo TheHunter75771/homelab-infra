@@ -65,6 +65,10 @@ family_map_web_password_hash: ""
 # Tailscale-User-Login header to equal this login (host_vars). Empty: the admin password alone.
 family_map_web_tailscale_login: ""
 
+# The web map at :8452 (§18.10): `family` is the role's own view (files/web: live people, 30-day history replay);
+# `classic` is the stock OwnTracks Frontend, which keeps running either way so switching back is one setting.
+family_map_web_ui: family
+
 # --- Retention (Noah 2026-12-12: 30 days) ---
 family_map_retention_days: 30
 family_map_prune_on_calendar: "*-*-* 03:40:00"

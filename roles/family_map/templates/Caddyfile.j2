@@ -118,7 +118,26 @@
 			{{ family_map_web_user }} {{ family_map_web_password_hash }}
 		}
 		request_header -Authorization
+{% if family_map_web_ui == 'family' %}
+		# §18.10: the family map's own web view (static files) plus the two read-only Recorder API calls it uses.
+		@api {
+			method GET
+			path /api/0/last /api/0/locations
+		}
+		reverse_proxy @api {{ family_map_recorder_ipv4 }}:{{ family_map_recorder_port }}
+		@cfg path /config.json
+		respond @cfg `{"adminPort": {{ family_map_serve_admin_port if family_map_accounts_enabled else 'null' }}}` 200
+		header {
+			Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https://tile.openstreetmap.org; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+			X-Content-Type-Options nosniff
+			Referrer-Policy no-referrer
+			Cache-Control no-store
+		}
+		root * /srv/web
+		file_server
+{% else %}
 		reverse_proxy {{ family_map_frontend_ipv4 }}:{{ family_map_frontend_port }}
+{% endif %}
 	}
 }
 {% if family_map_accounts_enabled %}

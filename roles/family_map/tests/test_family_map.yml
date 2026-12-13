@@ -171,7 +171,11 @@
           - (acc_compose.services.accounts.volumes | selectattr('target', '==', '/run/family-map/admin.key')
              | map(attribute='read_only') | list) == [true]
           - compose.services.proxy.ports | length == 2
-          - compose.services.proxy.volumes | length == 1
+          - compose.services.proxy.volumes | length == 2
+          - (compose.services.proxy.volumes | selectattr('target', '==', '/srv/web') | map(attribute='read_only') | list) == [true]
+          - caddyfile is search('path /api/0/last /api/0/locations')
+          - caddyfile is search("script-src 'self'")
+          - caddyfile is not search('reverse_proxy 172\.29\.17\.3:8080')
           - acc_caddyfile is search('/join/\[redacted\]')
           - acc_sync_unit is search('--uid 10210')
           - caddyfile is not search('forward_auth')

@@ -5,10 +5,11 @@
 # family_map_web_tailscale_login), also checks that the web map refuses a request without that Tailscale-User-Login.
 # Usage: proxy_check.sh <rendered Caddyfile> <scratch dir> [<Caddyfile with the Tailscale login check>]
 set -euo pipefail
+webdir="$(cd "$(dirname "$0")/../files/web" && pwd)"
 here="$(cd "$(dirname "$0")" && pwd)"
 src="$1" tmp="$2" ts="${3:-}"
 hash="$(caddy hash-password --plaintext s3cret)"
-sed -e 's/172\.29\.17\.2:8083/127.0.0.1:19083/; s/172\.29\.17\.3:8080/127.0.0.1:19080/; s/^:8086 {/:19086 {/; s/^:8087 {/:19087 {/' \
+sed -e 's/172\.29\.17\.2:8083/127.0.0.1:19083/; s/172\.29\.17\.3:8080/127.0.0.1:19080/; s/^:8086 {/:19086 {/; s/^:8087 {/:19087 {/' -e "s|root \\* /srv/web|root * $webdir|" \
     -e "s|\\\$2a\\\$14\\\$ABCDEFGHIJKLMNOPQRSTUuabcdefghijklmnopqrstuvwxyz01234|$hash|g" "$src" >"$tmp/Caddyfile.check"
 python3 "$here/fake_recorder.py" 19083 & rec=$!
 XDG_DATA_HOME="$tmp/d" XDG_CONFIG_HOME="$tmp/c" caddy run --config "$tmp/Caddyfile.check" --adapter caddyfile \
@@ -28,10 +29,20 @@ got="$(curl -s -u alice:s3cret -d '{}' 'http://127.0.0.1:19086/PUB?u=bob')"
 [ "$(code --path-as-is -u alice:s3cret -X POST 'http://127.0.0.1:19086/pub/../api/0/list')" = 404 ] || fail "traversal not 404"
 [ "$(head -c 300000 /dev/zero | code -u alice:s3cret --data-binary @- http://127.0.0.1:19086/pub)" = 413 ] || fail "big body not 413"
 [ "$(code http://127.0.0.1:19087/)" = 401 ] || fail "web map without login not 401"
+# §18.10: with the admin login, the web view's files and only the two read-only API calls reach through.
+curl -s -u admin:s3cret http://127.0.0.1:19087/ | grep -q '<title>Family map</title>' || fail "web view not served"
+csp="$(curl -s -D - -o /dev/null -u admin:s3cret http://127.0.0.1:19087/app.js | tr -d '\r' | grep -i '^content-security-policy:')"
+case "$csp" in *"script-src 'self'"*) ;; *) fail "web view CSP missing: $csp" ;; esac
+got="$(curl -s -u admin:s3cret 'http://127.0.0.1:19087/api/0/last')"
+[ "$got" = '{"path": "/api/0/last", "u": null, "d": null, "auth": null}' ] || fail "api/0/last not proxied: $got"
+[ "$(code -u admin:s3cret http://127.0.0.1:19087/api/0/list)" = 404 ] || fail "other Recorder API reachable"
+[ "$(code -u admin:s3cret -X DELETE http://127.0.0.1:19087/api/0/last)" = 405 ] || [ "$(code -u admin:s3cret -X DELETE http://127.0.0.1:19087/api/0/last)" = 404 ] || fail "non-GET API reachable"
+[ "$(code -u admin:s3cret http://127.0.0.1:19087/api/0/last)" = 200 ] || fail "api with login"
+[ "$(code http://127.0.0.1:19087/api/0/last)" = 401 ] || fail "api without login not 401"
 [ "$(code -u alice:s3cret http://127.0.0.1:19087/)" = 401 ] || fail "a phone login opened the web map"
 if [ -n "$ts" ]; then
   kill "$cad"; wait "$cad" 2>/dev/null || true
-  sed -e 's/172\.29\.17\.2:8083/127.0.0.1:19083/; s/172\.29\.17\.3:8080/127.0.0.1:19080/; s/^:8086 {/:19086 {/; s/^:8087 {/:19087 {/' \
+  sed -e 's/172\.29\.17\.2:8083/127.0.0.1:19083/; s/172\.29\.17\.3:8080/127.0.0.1:19080/; s/^:8086 {/:19086 {/; s/^:8087 {/:19087 {/' -e "s|root \\* /srv/web|root * $webdir|" \
       -e "s|\\\$2a\\\$14\\\$ABCDEFGHIJKLMNOPQRSTUuabcdefghijklmnopqrstuvwxyz01234|$hash|g" "$ts" >"$tmp/Caddyfile.ts"
   XDG_DATA_HOME="$tmp/d" XDG_CONFIG_HOME="$tmp/c" caddy run --config "$tmp/Caddyfile.ts" --adapter caddyfile \
     >"$tmp/caddy-ts.log" 2>&1 & cad=$!
@@ -39,7 +50,7 @@ if [ -n "$ts" ]; then
   [ "$(code http://127.0.0.1:19087/)" = 403 ] || fail "web map without Tailscale login not 403"
   [ "$(code -H 'Tailscale-User-Login: mallory@example.test' http://127.0.0.1:19087/)" = 403 ] || fail "wrong Tailscale login not 403"
   [ "$(code -H 'Tailscale-User-Login: noah@example.test' http://127.0.0.1:19087/)" = 401 ] || fail "right Tailscale login skipped the password"
-  # Both factors: through to the (absent) frontend, so the proxy answers 502.
-  [ "$(code -u admin:s3cret -H 'Tailscale-User-Login: noah@example.test' http://127.0.0.1:19087/)" = 502 ] || fail "both factors did not reach the frontend"
+  # Both factors: through to the web view.
+  [ "$(code -u admin:s3cret -H 'Tailscale-User-Login: noah@example.test' http://127.0.0.1:19087/)" = 200 ] || fail "both factors did not reach the web view"
 fi
 echo "proxy_check: passed"

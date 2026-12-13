@@ -82,6 +82,17 @@
     follow: false
   when: family_map_accounts_enabled | bool
 
+# §18.10: the web view's static files, read-only in the proxy at /srv/web. Read live, so a change needs no restart.
+- name: Config | the web view's files
+  ansible.builtin.copy:
+    src: web/
+    dest: "{{ family_map_web_dir }}/"
+    owner: "{{ family_map_owner }}"
+    group: "{{ family_map_owner }}"
+    mode: "0644"
+    directory_mode: "0755"
+    follow: false
+
 - name: Compose | compose.yaml
   ansible.builtin.template:
     src: compose.yaml.j2

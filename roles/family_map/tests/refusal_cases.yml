@@ -96,3 +96,5 @@
     family_map_friends: {}
     family_map_accounts_public_url: "https://box.example.ts.net:8451/pub"
     family_map_admin_publish_port: 8086
+- name: unknown web map view
+  vars: { family_map_web_ui: fancy }

@@ -34,6 +34,7 @@
       - ([family_map_phone_publish_port, family_map_web_publish_port] | map('int') | unique | list | length) == 2
       - ([family_map_phone_port, family_map_web_port] | map('int') | unique | list | length) == 2
       - family_map_retention_days | int >= 1
+      - family_map_web_ui in ['family', 'classic']
     fail_msg: >-
       Check the family_map inputs: absolute dir, loopback-only publish, plain network and bridge names, a system-range-free
       uid/gid above 999, container ports 1024-65535, distinct ports, retention of at least one day.

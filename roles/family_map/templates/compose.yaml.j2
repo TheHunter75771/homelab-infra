@@ -159,6 +159,14 @@ services:
 {% if family_map_accounts_enabled %}
       - *admin_key
 {% endif %}
+{% if family_map_web_ui == 'family' %}
+      - type: bind
+        source: "{{ family_map_web_dir }}"
+        target: /srv/web
+        read_only: true
+        bind:
+          create_host_path: false
+{% endif %}
     # /data and /config are the image's declared volumes: tmpfs here, so no anonymous volume is created or kept.
     tmpfs:
       - /tmp:size={{ family_map_tmpfs_size }},uid={{ family_map_uid }},gid={{ family_map_gid }},mode=0700

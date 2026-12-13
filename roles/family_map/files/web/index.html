@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b1433">
+<title>Family map</title>
+<link rel="stylesheet" href="app.css">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+</head>
+<body>
+<header class="top">
+  <img class="logo" src="icon.svg" alt="">
+  <b>Family map</b>
+  <span class="live" id="live" role="status"><i aria-hidden="true"></i><span id="liveText">Loading…</span></span>
+  <a class="admin" href="#" id="adminLink" hidden>Accounts</a>
+</header>
+<main class="layout">
+  <section class="mapwrap" aria-label="Map">
+    <div class="map" id="map" tabindex="0" aria-label="Map. Drag to move, plus and minus to zoom."></div>
+    <div class="mapctl" role="group" aria-label="Map controls">
+      <button id="zin" aria-label="Zoom in">+</button>
+      <button id="zout" aria-label="Zoom out">−</button>
+      <button id="fit" aria-label="Show everyone">⤢</button>
+    </div>
+    <p class="attrib">© <a href="https://www.openstreetmap.org/copyright" rel="noreferrer" target="_blank">OpenStreetMap</a> contributors</p>
+    <div class="scrub" id="scrub" hidden>
+      <div class="scrubhd"><b id="scrubWho"></b><span id="scrubTime"></span><button id="closeHist" class="link">Close</button></div>
+      <input type="range" id="scrubR" min="0" max="0" value="0" aria-label="Replay position">
+      <div class="stats" id="stats"></div>
+    </div>
+  </section>
+  <aside class="panel" id="panel">
+    <div class="grab" aria-hidden="true"></div>
+    <div class="tabs" role="tablist">
+      <button role="tab" id="tPeople" aria-selected="true" aria-controls="people">People</button>
+      <button role="tab" id="tHist" aria-selected="false" aria-controls="hist">History</button>
+    </div>
+    <div id="people" role="tabpanel" aria-labelledby="tPeople"><ul class="people" id="peopleList"></ul><p class="empty" id="empty" hidden>Nobody has shared a location yet.</p></div>
+    <div id="hist" role="tabpanel" aria-labelledby="tHist" hidden>
+      <label for="hWho">Person</label><select id="hWho"></select>
+      <label for="hDay">Day</label><input type="date" id="hDay">
+      <p class="hint">History is kept for 30 days.</p>
+      <button class="go" id="hShow">Show the day</button>
+      <p class="hint" id="hMsg" role="status"></p>
+    </div>
+  </aside>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

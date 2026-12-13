@@ -44,6 +44,9 @@ A second run is `changed=0`.
   query parameters are deleted, `X-Limit-U` and `X-Limit-D` are overwritten, `Authorization` is not forwarded, the
   path is rewritten to exactly `/pub`, and bodies over 256 KB get 413. `tests/proxy_check.sh` proves each of these
   against a real Caddy.
+- **The web map is our own page** (`family_map_web_ui: family`, the default; `classic` serves the stock OwnTracks
+  Frontend instead). It is served from `files/web/` behind the same login, may call only `GET /api/0/last` and
+  `GET /api/0/locations`, writes data with `textContent` only and runs under a strict CSP (CONTRACTS §18.10).
 - **No reverse geocoding** (`--norevgeo`): no location leaves ai-box for an address lookup. The web map's tiles do
   come from OpenStreetMap in the viewer's browser.
 - **Containers:** read-only roots, `cap_drop: [ALL]`, `no-new-privileges`, unprivileged users, mem and pids limits.

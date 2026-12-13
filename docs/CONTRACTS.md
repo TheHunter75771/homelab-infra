@@ -3457,6 +3457,29 @@ phone's latest point) is kept.
   friends tasks are skipped; switching from static phones means each person joins once through a link.
 - Turning accounts off removes the sync units; the state dir is kept so turning them back on loses nobody.
 
+### 18.10 The family's own web map (Noah 2026-12-13: "Restyle the parts we own"; module FM; `family_map_web_ui`, default `family`)
+The phones keep the stock OwnTracks app (not ours to restyle). The web map on :8452 becomes our own page, served by
+the proxy from `roles/family_map/files/web/` (copied to `family_map_web_dir`, bound read-only at `/srv/web`). It shows
+each person's last place with battery, accuracy, place or speed and age, and one person's day as a line with a replay
+slider and distance. `family_map_web_ui: classic` keeps the stock OwnTracks Frontend at `/`; the frontend container
+runs in both modes.
+- **Same login as before.** The page, its files and its API sit behind the web map's existing basic auth (and the
+  optional Tailscale-login check, 18.2). Nothing new is reachable without the login.
+- **API allow-list:** only `GET /api/0/last` and `GET /api/0/locations` are proxied to the Recorder. Every other
+  Recorder path (`/api/0/list`, `/api/0/version`, the Recorder's own pages, `/ws`) is 404 from the page's site.
+  `GET /config.json` is answered by Caddy itself with `{"adminPort": <8453 when accounts are on, else null>}` so the
+  page can link the admin site; it holds no identifier (the page builds the link from its own hostname).
+- **No markup from data.** Every value from the API (names, `tid`, places, addresses) is written with `textContent`
+  or as SVG attributes set through `setAttribute`; the page has no `innerHTML` with data. A strict CSP backs this up:
+  `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https://tile.openstreetmap.org;
+  connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`, plus `nosniff`,
+  `Referrer-Policy: no-referrer` and `Cache-Control: no-store`.
+- **Tiles:** OpenStreetMap's tile server sees the viewer's IP and which tiles are viewed, the same as the stock
+  frontend. No location data or credentials go to it (no referrer). The phones send nothing to OpenStreetMap.
+- **Tests:** `tests/proxy_check.sh` proves against a real Caddy that the page and CSP are served, `api/0/last` is
+  proxied, `api/0/list` is 404 and the API without a login is 401. `tests/test_family_map.yml` checks the rendered
+  compose and Caddyfile; `refusal_cases.yml` refuses an unknown `family_map_web_ui`.
+
 ### 18.7 Integrator checks (on ai-box)
 - `playbooks/family-map.yml` twice; the second run `changed=0`.
 - The verify tasks pass: users, read-only roots, capabilities, the expected networks, exactly the two loopback
@@ -3478,4 +3501,6 @@ phone's latest point) is kept.
   friends-sync unit's sandbox still lets `docker exec` work (its first run is `success`). One real join from a
   phone: invite, request, approve, tap the setup link, the phone posts and sees its family; `ocat --dump=friends`
   shows the family's lines; Caddy's log holds no invite code or token.
+- Web map (18.10): with the login, `https://<ai-box tailnet name>:8452/` shows everyone's last place; `api/0/list`
+  is 404; the browser console shows no CSP errors.
 - An iPhone running OwnTracks in HTTP mode against `https://<ai-box tailnet name>:8451/pub` posts and shows its friend.
