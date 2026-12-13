@@ -181,6 +181,39 @@ class SignInTest(Base):
         self.assertNotIn("sammy", self.store.s["subs"])
         self.assertFalse(any(v[0] == "sammy" for v in self.store.s["mapstart"].values()))
 
+    def test_renewal_resends_the_cookie(self):
+        c = self.signed_in("sammy")
+        self.assertEqual(self.m.session(c), ("sammy", None))           # fresh: nothing to resend
+        self.clock.t += mem.SESSION_RENEW + 1
+        user, cookie = self.m.session(c)
+        self.assertEqual(user, "sammy")
+        self.assertTrue(cookie.startswith(c + ";") and "Max-Age=7776000" in cookie)
+
+    def test_reused_user_name_cant_read_old_messages(self):
+        self.m.send("sammy", {"to": "alex", "kind": "msg", "text": "secret for alex"})
+        self.m.send("alex", {"to": "*", "kind": "msg", "text": "family note"})
+        self.assertEqual(self.app.admin_post("remove", {"user": "alex"})[0], 303)
+        self.member("alex", "Other Alex", self.other)
+        self.assertEqual(self.m.messages("alex", "")[1]["messages"], [])
+        self.assertEqual(self.m.messages("sammy", "")[1]["messages"], [])
+        self.assertEqual(self.store.s["messages"], [])
+
+    def test_removal_drops_queued_pushes(self):
+        self.assertEqual(self.m.push("alex", {"endpoint": APPLE, "p256dh": P256, "auth": AUTH})[0], 200)
+        self.m.send("sammy", {"to": "alex", "kind": "ping"})
+        self.assertEqual(len(os.listdir(self.dir / "outbox")), 1)
+        self.app.admin_post("remove", {"user": "alex"})
+        self.assertEqual(os.listdir(self.dir / "outbox"), [])
+
+    def test_throttle_table_full_of_fresh_failures(self):
+        self.signed_in("sammy")
+        for i in range(mem.FAILS_MAX):
+            self.m._failed("x%05d" % i)
+        self.assertTrue(self.m._throttled("sammy"))                     # untracked names wait while it's full
+        self.clock.t += mem.FAIL_WINDOW + 1
+        self.assertEqual(self.m.login({"user": "sammy", "password": "wrong password!"})[0], 401)
+        self.assertIn("sammy", self.m.fails)                            # stale entries made room
+
     def test_bad_cookies(self):
         for c in ("", "fm=", "fm=short", "fm=" + "A" * 43, "fm=\"bad", "x=1; fm=" + "!" * 30):
             self.assertIsNone(self.m.session_user(c), c)
@@ -218,7 +251,7 @@ class DataTest(Base):
     def test_locations_only_for_family(self):
         q = "user=alex&device=phone&from=2026-12-13T05:00:00&to=2026-12-14T05:00:00&format=json"
         st, data = self.m.locations("sammy", q)
-        self.assertEqual(st, 200)
+        self.assertEqual((st, json.loads(data)), (200, {"data": [{"lat": 1, "lon": 2, "tst": 3}]}))
         self.assertEqual(self.rec.calls[-1], "/api/0/locations?user=alex&device=phone&from=2026-12-13T05%3A00%3A00"
                                              "&to=2026-12-14T05%3A00%3A00&format=json")
         n = len(self.rec.calls)
@@ -226,8 +259,14 @@ class DataTest(Base):
                     "user=alex&device=tablet&from=2026-12-13T05:00:00&to=2026-12-14T05:00:00",
                     "user=alex&from=2026-12-13&to=2026-12-14T05:00:00",
                     "user=alex&user=sammy&from=2026-12-13T05:00:00&to=2026-12-14T05:00:00",
-                    "user=alex&from=2026-12-13T05:00:00&to=2026-12-14T05:00:00%26user%3Dzed"):
+                    "user=alex&from=2026-12-13T05:00:00&to=2026-12-14T05:00:00%26user%3Dzed",
+                    "&".join("k%d=1" % i for i in range(9)),
+                    "user=alex&from=2026-02-30T00:00:00&to=2026-03-01T00:00:00"):
             self.assertEqual(self.m.locations("sammy", bad)[0], 404, bad)
+        for big in ("user=alex&from=2026-12-01T00:00:00&to=2026-12-14T00:00:00",
+                    "user=alex&from=2026-12-14T00:00:00&to=2026-12-13T00:00:00"):
+            self.assertEqual(self.m.locations("sammy", big)[0], 400, big)
+        self.assertEqual(self.m.messages("sammy", "&".join("k%d=1" % i for i in range(9)))[0], 400)
         self.assertEqual(len(self.rec.calls), n)                     # never reached the Recorder
 
     def test_families_and_places(self):
@@ -428,10 +467,20 @@ class PushSenderTest(unittest.TestCase):
         self.s.run_once()
         self.assertEqual((len(self.sent), os.listdir(self.dir / "outbox")), (3, []))
 
+    def test_odd_entries_dont_stop_the_loop(self):
+        (self.dir / "outbox" / "1-aaaaaaaaaaaf.json").mkdir()
+        os.mkfifo(self.dir / "outbox" / "1-aaaaaaaaaab0.json")
+        self.item("2-aaaaaaaaaaaa.json")
+        self.s.run_once()
+        self.s.run_once()
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(sorted(os.listdir(self.dir / "outbox")), ["1-aaaaaaaaaaaf.json"])
+
     def test_refuses_bad_items(self):
         self.item("1-aaaaaaaaaaab.json", endpoint="https://127.0.0.1/" + "a" * 30)
         self.item("1-aaaaaaaaaaac.json", note={"title": "x", "body": "y", "tag": "z", "url": "https://evil"})
         self.item("1-aaaaaaaaaaad.json", ttl=10 ** 6)
+        self.item("1-aaaaaaaaaab1.json", note={"title": "x", "body": "y", "tag": "z", "url": "/\\evil.com"})
         (self.dir / "outbox" / "1-aaaaaaaaaaae.json").write_text("not json")
         self.item(".tmp-in-progress")                                  # the writer's temporary name: left alone
         self.s.run_once()

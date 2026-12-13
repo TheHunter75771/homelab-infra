@@ -19,7 +19,9 @@
     group: "{{ family_map_owner }}"
     mode: "0755"
     follow: false
-  notify: Restart family map push
+  # No handler here: on a first enable the unit doesn't exist until push.yml (a flush in between would fail).
+  # push.yml restarts the service when this changed.
+  register: family_map_push_script
 
 - name: Members | push key directory
   ansible.builtin.file:

@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
 import time
 import urllib.parse
@@ -43,7 +44,7 @@ def endpoint_ok(endpoint):
     except ValueError:
         return False
     host = (u.hostname or "").lower()
-    if u.scheme != "https" or port not in (None, 443) or u.username or u.password or u.fragment:
+    if u.scheme != "https" or port not in (None, 443) or u.username or u.password or u.fragment or "\\" in endpoint:
         return False
     return any(host == h or host.endswith("." + h) for h in PUSH_HOSTS)
 
@@ -67,7 +68,7 @@ def parse_item(raw):
         return None
     if not all(isinstance(note.get(k), str) for k in ("title", "body", "tag", "url")):
         return None
-    if not note["url"].startswith("/") or note["url"].startswith("//"):
+    if not note["url"].startswith("/") or note["url"].startswith("//") or "\\" in note["url"]:
         return None
     ttl = it.get("ttl", MAX_AGE)
     if not isinstance(ttl, int) or not 0 < ttl <= MAX_AGE:
@@ -80,6 +81,7 @@ class Sender:
         self.outbox, self.gone = os.path.join(data, "outbox"), os.path.join(data, "gone")
         self.send, self.now = send, now
         self.wait = {}          # name -> (next try, delay)
+        self.bad = set()        # names that couldn't be removed (not regular files): never read again
         self.counts = {"sent": 0, "gone": 0, "failed": 0, "dropped": 0}
 
     def _drop(self, name):
@@ -88,6 +90,8 @@ class Sender:
             os.unlink(os.path.join(self.outbox, name))
         except FileNotFoundError:
             pass
+        except OSError:
+            self.bad.add(name)   # not removable (a directory): never read again
 
     def run_once(self):
         try:
@@ -96,15 +100,18 @@ class Sender:
             return
         now = self.now()
         for name in names:
-            if not NAME_RE.match(name):
+            if not NAME_RE.match(name) or name in self.bad:
                 continue        # the accounts service's temporary files
             w = self.wait.get(name)
             if w and w[0] > now:
                 continue
             path = os.path.join(self.outbox, name)
             try:
-                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+                # Non-blocking, so a FIFO can't hang the loop; only a regular file is read.
+                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                 with os.fdopen(fd, "rb") as fh:
+                    if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                        raise OSError("not a regular file")
                     raw = fh.read(ITEM_MAX + 1)
             except FileNotFoundError:
                 continue
@@ -147,6 +154,7 @@ class Sender:
                     log("push service busy: HTTP %d, retry in %d s" % (status, delay))
         for name in [n for n in self.wait if n not in names]:
             del self.wait[name]
+        self.bad &= set(names)
 
 
 def make_send(vapid):

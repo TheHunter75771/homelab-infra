@@ -3570,21 +3570,28 @@ runs in both modes.
   sees it in a URL) made by the admin page's "Map link" button per member, and offered on the setup page once a
   join is approved. Using a link sets the password, signs out every other session of that member, and signs this
   browser in. After that, user name plus password signs in on any device. The session is a cookie (`fm`,
-  32 random bytes, `HttpOnly; Secure; SameSite=Strict; Path=/`, 90 days from last use, renewed at most daily, at
-  most 10 per member, stored as sha256). Wrong passwords: after 5 in 15 minutes for a user name, one try a minute
-  (memory only; a stranger can slow a member's new sign-in, not end a session). Unknown names are checked against
-  the dummy hash. Every POST must be JSON and carry `Sec-Fetch-Site: same-origin`. Removing a member ends their
-  sessions, map links and push subscriptions at once.
+  32 random bytes, `HttpOnly; Secure; SameSite=Strict; Path=/`, 90 days from last use, at most 10 per member,
+  stored as sha256). Once a day of use the server moves the session's expiry and sends the cookie again with a new
+  `Max-Age`, so both sides count from the last use. Wrong passwords: after 5 in 15 minutes for a user name, one try
+  a minute (memory only, up to 10,000 names; when every tracked name failed within the window, untracked names wait
+  too; a stranger can slow a member's new sign-in, not end a session). Unknown names are checked against the dummy
+  hash. Map sign-ins have their own scrypt slot (1, with 4 waiters, then 429), so they can't take the phones' slots
+  (18.9). Every POST must be JSON and carry `Sec-Fetch-Site: same-origin`. Removing a member ends their sessions,
+  map links and push subscriptions at once, deletes the messages to and from them (a user name can be taken again
+  later, by someone in another family) and drops pushes still queued for their devices.
 - **What a member sees:** only their own family. `/m/last` is the Recorder's `/api/0/last` with every row not of
   a family member's `phone` removed; `/m/locations` is answered only for a family member, device `phone`, `from`
-  and `to` in `YYYY-MM-DDTHH:MM:SS`, and the service builds the Recorder query itself; `/m/families` is the member's
+  and `to` in `YYYY-MM-DDTHH:MM:SS` at most 26 hours apart (400 otherwise; the page asks for one local day), and
+  the service builds the Recorder query itself and passes the answer through unparsed. At most 2 Recorder calls at
+  once and 4 MB per answer, so members can't run the container (which also checks phone logins) out of memory; `/m/families` is the member's
   family only; `/m/places` is the saved places and units, read only (no write path exists on this site: places and
   alert settings stay with the admin map). The accounts container reaches the Recorder on the internal network.
 - **Messages and pings:** `POST /m/send {to, kind, text}`: `to` is a family member (not oneself) or `"*"` (the
   whole family); `kind` `msg` (text cleaned as names are, 1-300 characters) or `ping` (no text; shown as "X pinged
   you"). 60 sends an hour per member; a ping to the same person at most every 2 minutes. Kept 30 days, at most 3000
-  in all. `GET /m/messages?after=<id>` gives the last 200 the member may see (to, from, or to their family). The
-  page polls every 15 s, keeps a read mark per member in the browser, and shows an unread count.
+  in all. `GET /m/messages?after=<id>` gives the last 200 the member may see: of their own family, and to, from, or to the
+  whole family. The page polls every 15 s, keeps a read mark per conversation in the browser, and shows unread
+  counts. Signing out on the page also ends that device's push subscription.
 - **Pushes:** each member's browsers subscribe (`POST /m/push {endpoint, p256dh, auth}`, at most 5 per member, one
   browser belongs to one member). An endpoint must be `https`, default port, on a known push service
   (`push.apple.com`, `fcm.googleapis.com`, `push.services.mozilla.com`, `notify.windows.com` or their subdomains);
@@ -3594,9 +3601,11 @@ runs in both modes.
   by the service worker `files/web/sw.js`) with the family map's own VAPID key, then deletes it: 404/410 writes
   `<accounts dir>/gone/<sha256 of the endpoint>`, which the accounts service turns into a removed subscription;
   429/5xx/network errors are retried after 15 s, doubling to 10 min, until the item is an hour old; other 4xx
-  drop it. It re-checks every item (endpoint rule, key sizes, url a local path). It logs counts and status codes,
+  drop it. It re-checks every item (endpoint rule, key sizes, url a local path with no backslash) and reads only
+  regular files, opened non-blocking without following links; the service worker also opens only its own origin. It logs counts and status codes,
   never an endpoint or a message. Sandbox: `ProtectSystem=strict` with write access to `outbox/` and `gone/` only,
-  `IPAddressDeny` loopback, link-local, multicast, RFC 1918, CGNAT (the tailnet) and ULA, `IPAddressAllow`
+  `IPAddressDeny` loopback, `0.0.0.0/8`, link-local, multicast, `192.0.0.0/24`, `198.18.0.0/15`, RFC 1918, CGNAT
+  (the tailnet) and ULA, `IPAddressAllow`
   `127.0.0.53` (the DNS stub), no capabilities, 128 MB. iPhones get pushes only from the map added to the Home Screen
   (iOS 16.4+); the page says so.
 - **VAPID key:** `/etc/family-map-push/vapid.json` (root:10210 0640), made once by the sender's `--keygen` (P-256,

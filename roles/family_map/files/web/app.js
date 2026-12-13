@@ -666,7 +666,8 @@
   $("grab").onclick = () => setSheet(state.edit && phone() ? ($("app").dataset.sheet === "half" ? "peek" : "half") : SHEET[(SHEET.indexOf($("app").dataset.sheet) + 1) % SHEET.length]);
 
   // ---------- member site: sign in, messages, pings, notifications (§18.13) ----------
-  const MSG = { list: [], seq: 0, chat: "*", seen: 0, timer: null };
+  // Read marks per conversation ("*" or a user name): the newest message id seen there.
+  const MSG = { list: [], seq: 0, chat: "*", seen: {}, timer: null };
   async function postJSON(url, obj) {
     const r = await fetch(url, { method: "POST", credentials: "same-origin", cache: "no-store", body: JSON.stringify(obj),
       headers: { Accept: "application/json", "Content-Type": "application/json" } });
@@ -680,7 +681,11 @@
     ME.family = j.family && typeof j.family === "object" ? { name: str(j.family.name, 32) || "Family" } : { name: "Family" };
     ME.push = typeof j.push === "string" && /^[A-Za-z0-9_-]{87}$/.test(j.push) ? j.push : null;
     $("meName").textContent = "Signed in as " + ME.name + " (" + ME.user + ")";
-    try { MSG.seen = Math.max(0, parseInt(localStorage.getItem("fm-seen-" + ME.user) || "0", 10) || 0); } catch (e) { MSG.seen = 0; }
+    MSG.seen = {};
+    try {
+      const j = JSON.parse(localStorage.getItem("fm-read-" + ME.user) || "{}");
+      if (j && typeof j === "object") for (const [k, v] of Object.entries(j)) if (/^(\*|[a-z][a-z0-9]{2,15})$/.test(k) && Number.isInteger(v) && v > 0) MSG.seen[k] = v;
+    } catch (e) { MSG.seen = {}; }
   }
   // #start=<token> (a one-time map link) or #chat=<user> (a tapped notification).
   function hashArg(k) { const m = new RegExp("(?:^#|&)" + k + "=([A-Za-z0-9_*-]{1,64})").exec(location.hash); return m ? m[1] : null; }
@@ -710,14 +715,20 @@
       if (!running) run(); else { poll(); pollMsgs(); }
     } catch (err) { $("gMsg").textContent = err.message; } finally { $("gBtn").disabled = false; }
   };
-  $("signOut").onclick = async () => { try { await postJSON("m/logout", {}); } catch (e) { /* signed out anyway */ } location.replace(location.pathname); };
+  // Signing out also stops this device's notifications, so the next person on it doesn't get them.
+  $("signOut").onclick = async () => {
+    try { if (PUSH.sub) { const ep = PUSH.sub.endpoint; await PUSH.sub.unsubscribe(); await postJSON("m/unpush", { endpoint: ep }); } } catch (e) { /* best effort */ }
+    try { await postJSON("m/logout", {}); } catch (e) { /* signed out anyway */ }
+    location.replace(location.pathname);
+  };
 
   const mates = () => { const seen = new Map(); for (const p of state.people) if (p.user !== ME.user) seen.set(p.user, p.name);
     const f = fams.list[0]; if (f) for (const m of f.members) if (m.user !== ME.user && !seen.has(m.user)) seen.set(m.user, m.name || cap(m.user));
     return [...seen].map(([user, name]) => ({ user, name })).sort((a, b) => a.name.localeCompare(b.name)); };
   const nameOf = (u) => (u === ME.user ? "You" : (mates().find((m) => m.user === u) || { name: cap(u) }).name);
   const inChat = (m, chat) => (chat === "*" ? m.to === "*" : m.to !== "*" && ((m.from === ME.user && m.to === chat) || (m.from === chat && m.to === ME.user)));
-  const unreadIn = (chat) => MSG.list.filter((m) => m.id > MSG.seen && m.from !== ME.user && inChat(m, chat)).length;
+  const chatOf = (m) => (m.to === "*" ? "*" : m.from === ME.user ? m.to : m.from);
+  const unreadIn = (chat) => MSG.list.filter((m) => m.id > (MSG.seen[chat] || 0) && m.from !== ME.user && inChat(m, chat)).length;
   async function pollMsgs() {
     if (!ME.user) return;
     try {
@@ -732,16 +743,17 @@
     } catch (e) { /* the next poll tries again */ }
   }
   function drawUnread() {
-    const n = MSG.list.filter((m) => m.id > MSG.seen && m.from !== ME.user).length;
+    const n = MSG.list.filter((m) => m.from !== ME.user && m.id > (MSG.seen[chatOf(m)] || 0)).length;
     $("unread").hidden = !n; $("unread").textContent = n > 9 ? "9+" : String(n);
     $("tMsg").setAttribute("aria-label", "Messages" + (n ? ", " + n + " new" : ""));
   }
   function markSeen() {
     const mine = MSG.list.filter((m) => inChat(m, MSG.chat)); if (!mine.length) return;
-    // Everything up to the newest message of the open chat counts as read only for that chat's messages.
-    const other = MSG.list.filter((m) => m.id > MSG.seen && m.from !== ME.user && !inChat(m, MSG.chat));
-    const top = mine[mine.length - 1].id, seen = other.length ? Math.min(top, other[0].id - 1) : top;
-    if (seen > MSG.seen) { MSG.seen = seen; try { localStorage.setItem("fm-seen-" + ME.user, String(seen)); } catch (e) { /* fine */ } }
+    const top = mine[mine.length - 1].id;
+    if (top > (MSG.seen[MSG.chat] || 0)) {
+      MSG.seen[MSG.chat] = top;
+      try { localStorage.setItem("fm-read-" + ME.user, JSON.stringify(MSG.seen)); } catch (e) { /* fine */ }
+    }
   }
   function openChat(chat) { MSG.chat = chat; tab("msgs"); if (phone() && $("app").dataset.sheet === "peek") setSheet("half"); $("mText").focus({ preventScroll: true }); }
   const day = (t) => new Date(t * 1000).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });

@@ -25,10 +25,12 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
 import urllib.parse
 import urllib.request
 from collections import deque
+from datetime import datetime
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler
 
@@ -48,6 +50,13 @@ PING_GAP = 120                    # seconds between pings from one person to ano
 SUBS_PER_USER = 5
 OUTBOX_MAX = 500
 PUSH_TTL = 3600
+FAILS_MAX = 10000                 # user names tracked for wrong passwords; when full of fresh entries, new names wait
+RANGE_MAX = 26 * 3600             # /m/locations: the page asks for one local day at most (25 h on clock-change days)
+RECORDER_MAX = 4 * 1024 * 1024    # bytes read from the Recorder per answer
+_RECORDER_SLOTS = threading.BoundedSemaphore(2)
+# Map sign-ins get their own scrypt slot, so a flood here can't hold the phones' (§18.9) slots.
+_LOGIN_SLOTS = threading.BoundedSemaphore(1)
+_LOGIN_WAITERS = threading.BoundedSemaphore(4)
 TIME_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\Z")
 B64U_RE = re.compile(r"[A-Za-z0-9_-]+\Z")
 # Push services the browsers use. Nothing else is accepted as an endpoint (the sender runs on the host).
@@ -65,7 +74,7 @@ def push_endpoint_ok(endpoint):
     except ValueError:
         return False
     host = (u.hostname or "").lower()
-    if u.scheme != "https" or port not in (None, 443) or u.username or u.password or u.fragment:
+    if u.scheme != "https" or port not in (None, 443) or u.username or u.password or u.fragment or "\\" in endpoint:
         return False
     return any(host == h or host.endswith("." + h) for h in PUSH_HOSTS)
 
@@ -73,6 +82,10 @@ def push_endpoint_ok(endpoint):
 def _b64u_len(s, n):
     """True when s is unpadded base64url of exactly n bytes."""
     return isinstance(s, str) and len(s) == (4 * n + 2) // 3 and B64U_RE.match(s) is not None
+
+
+class Raw(bytes):
+    """A JSON answer passed through as the Recorder sent it."""
 
 
 class MemberApp:
@@ -96,8 +109,13 @@ class MemberApp:
     # ---- helpers ----
     def _fetch(self, path):
         req = urllib.request.Request(self.recorder + path, headers={"Accept": "application/json"})
-        with urllib.request.urlopen(req, timeout=10) as r:    # the Recorder on the internal network
-            return r.status, r.read(16 * 1024 * 1024 + 1)
+        if not _RECORDER_SLOTS.acquire(timeout=5):
+            raise OSError("busy")
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:    # the Recorder on the internal network
+                return r.status, r.read(RECORDER_MAX + 1)
+        finally:
+            _RECORDER_SLOTS.release()
 
     def mates(self, user):
         """The member's own family, themselves included."""
@@ -106,26 +124,36 @@ class MemberApp:
             return set()
         return {u for u, x in self.store.s["members"].items() if x["family"] == m["family"]}
 
-    def session_user(self, cookie_header):
+    def session(self, cookie_header):
+        """(user, Set-Cookie to send or None). A renewed session also renews the browser's cookie, so the 90 days
+        count from the last use on both sides."""
         if not cookie_header or len(cookie_header) > 4096:
-            return None
+            return None, None
         try:
             c = SimpleCookie()
             c.load(cookie_header)
         except CookieError:
-            return None
+            return None, None
         tok = c.get(COOKIE)
         if tok is None or not self.fa.TOKEN_RE.match(tok.value):
-            return None
+            return None, None
         key, now = self.fa.sha(tok.value), self.now()
         with self.store.lock:
             sess = self.store.s["sessions"].get(key)
             if not sess or sess[1] <= now or sess[0] not in self.store.s["members"]:
-                return None
+                return None, None
             if sess[1] - now < SESSION_TTL - SESSION_RENEW:
                 sess[1] = now + SESSION_TTL
                 self.store.save()
-            return sess[0]
+                return sess[0], self._cookie(tok.value)
+            return sess[0], None
+
+    def session_user(self, cookie_header):
+        return self.session(cookie_header)[0]
+
+    @staticmethod
+    def _cookie(tok):
+        return "%s=%s; Path=/; Max-Age=%d; HttpOnly; Secure; SameSite=Strict" % (COOKIE, tok, SESSION_TTL)
 
     def _new_session(self, user):
         """Returns the Set-Cookie value. Caller holds the lock."""
@@ -135,7 +163,7 @@ class MemberApp:
             del s["sessions"][k]
         tok = secrets.token_urlsafe(32)
         s["sessions"][self.fa.sha(tok)] = [user, now + SESSION_TTL]
-        return "%s=%s; Path=/; Max-Age=%d; HttpOnly; Secure; SameSite=Strict" % (COOKIE, tok, SESSION_TTL)
+        return self._cookie(tok)
 
     def drop_user(self, user):
         """A member was removed: their sessions, map links and push subscriptions go. Caller holds the lock."""
@@ -144,7 +172,36 @@ class MemberApp:
             del s["sessions"][k]
         for k in [k for k, v in s["mapstart"].items() if v[0] == user]:
             del s["mapstart"][k]
-        s["subs"].pop(user, None)
+        # Their messages go too: a user name can be taken again later, by someone in another family.
+        s["messages"] = [m for m in s["messages"] if m["from"] != user and m["to"] != user]
+        self.fails.pop(user, None)
+        self.sends.pop(user, None)
+        for k in [k for k in self.pings if user in k]:
+            del self.pings[k]
+        gone = {x["endpoint"] for x in s["subs"].pop(user, [])}
+        self._unqueue(gone)
+
+    def _unqueue(self, endpoints):
+        """Drops queued pushes to these endpoints (a removed member's devices). Caller holds the lock."""
+        if not endpoints:
+            return
+        try:
+            names = os.listdir(self.outbox)
+        except OSError:
+            return
+        for n in names:
+            path = os.path.join(self.outbox, n)
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(fd, "rb") as fh:
+                    ep = json.loads(fh.read(16384)).get("endpoint")
+            except (OSError, ValueError, AttributeError):
+                continue
+            if ep in endpoints:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
 
     def map_link_token(self, user):
         """A new one-time map link for a member (older unused ones stop working). Caller holds the lock and saves."""
@@ -192,31 +249,41 @@ class MemberApp:
     def _throttled(self, user):
         q = self.fails.get(user)
         now = self.now()
+        if q is None and len(self.fails) >= FAILS_MAX:
+            self._prune()
+            if len(self.fails) >= FAILS_MAX:
+                return True          # a flood of wrong passwords under many names: nobody untracked gets a free guess
         if not q:
             return False
         while q and q[0] < now - FAIL_WINDOW:
             q.popleft()
         return len(q) >= FAIL_FREE and now - q[-1] < FAIL_GAP
 
+    def _prune(self):
+        old = self.now() - FAIL_WINDOW
+        for k in [k for k, q in self.fails.items() if not q or q[-1] < old]:
+            del self.fails[k]
+
     def _failed(self, user):
-        q = self.fails.setdefault(user, deque(maxlen=50))
-        q.append(self.now())
-        if len(self.fails) > 1000:
-            self.fails.pop(next(iter(self.fails)))
+        if user not in self.fails and len(self.fails) >= FAILS_MAX:
+            self._prune()
+        if user not in self.fails and len(self.fails) >= FAILS_MAX:
+            return               # every tracked name failed recently: new names wait (see _throttled)
+        self.fails.setdefault(user, deque(maxlen=50)).append(self.now())
 
     def _check(self, pw, stored):
         fa = self.fa
-        if not fa._HASH_WAITERS.acquire(blocking=False):
+        if not _LOGIN_WAITERS.acquire(blocking=False):
             return None
         try:
-            if not fa._HASH_SLOTS.acquire(timeout=fa.HASH_WAIT):
+            if not _LOGIN_SLOTS.acquire(timeout=fa.HASH_WAIT):
                 return None
             try:
                 return fa.check_password(pw, stored if stored is not None else fa.dummy_hash())
             finally:
-                fa._HASH_SLOTS.release()
+                _LOGIN_SLOTS.release()
         finally:
-            fa._HASH_WAITERS.release()
+            _LOGIN_WAITERS.release()
 
     def login(self, body):
         user, pw = body.get("user"), body.get("password")
@@ -320,7 +387,7 @@ class MemberApp:
             mates = self.mates(user)
         try:
             st, raw = self.fetch("/api/0/last")
-            rows = json.loads(raw) if st == 200 else None
+            rows = json.loads(raw) if st == 200 and len(raw) <= RECORDER_MAX else None
         except (OSError, ValueError):
             rows = None
         if not isinstance(rows, list):
@@ -329,29 +396,42 @@ class MemberApp:
                      and r.get("device") == DEVICE]
 
     def locations(self, user, query):
-        q = urllib.parse.parse_qs(query, keep_blank_values=True, max_num_fields=8)
+        try:
+            q = urllib.parse.parse_qs(query, keep_blank_values=True, max_num_fields=8)
+        except ValueError:
+            return 404, {"error": "Not found"}
         one = {k: v[0] for k, v in q.items() if len(v) == 1}
         who, frm, to = one.get("user", ""), one.get("from", ""), one.get("to", "")
         with self.store.lock:
             allowed = who in self.mates(user)
         if not allowed or one.get("device", DEVICE) != DEVICE or not TIME_RE.match(frm) or not TIME_RE.match(to):
             return 404, {"error": "Not found"}
+        try:
+            span = (datetime.strptime(to, "%Y-%m-%dT%H:%M:%S") - datetime.strptime(frm, "%Y-%m-%dT%H:%M:%S")).total_seconds()
+        except ValueError:
+            return 404, {"error": "Not found"}
+        if not 0 < span <= RANGE_MAX:
+            return 400, {"error": "Ask for one day at a time."}
         path = "/api/0/locations?" + urllib.parse.urlencode(
             {"user": who, "device": DEVICE, "from": frm, "to": to, "format": "json"})
         try:
             st, raw = self.fetch(path)
-            data = json.loads(raw) if st == 200 and len(raw) <= 16 * 1024 * 1024 else None
-        except (OSError, ValueError):
-            data = None
-        if not isinstance(data, dict):
+        except OSError:
+            st, raw = 0, b""
+        # Passed through as the Recorder sent it (no parse and re-serialise: a day is small, but memory is tight).
+        if st != 200 or len(raw) > RECORDER_MAX or not raw.lstrip()[:1] == b"{":
             return 502, {"error": "The map server didn't answer."}
-        return 200, data
+        return 200, Raw(raw)
 
     def _visible(self, user, fam, msg):
-        return msg["from"] == user or msg["to"] == user or (msg["to"] == "*" and msg["fam"] == fam)
+        """Only messages of the member's own family (a user name freed by a removal can't read old ones)."""
+        return msg["fam"] == fam and (msg["from"] == user or msg["to"] == user or msg["to"] == "*")
 
     def messages(self, user, query):
-        q = urllib.parse.parse_qs(query, max_num_fields=4)
+        try:
+            q = urllib.parse.parse_qs(query, max_num_fields=4)
+        except ValueError:
+            return 400, {"error": "Bad request"}
         after = q.get("after", ["0"])[0]
         after = int(after) if re.fullmatch(r"[0-9]{1,12}", after) else 0
         with self.store.lock:
@@ -453,7 +533,8 @@ def make_member_handler(app, fa):
             pass
 
         def _send(self, status, obj, cookie=None):
-            data = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
+            cookie = cookie or getattr(self, "renew", None)
+            data = bytes(obj) if isinstance(obj, Raw) else json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Cache-Control", "no-store")
@@ -496,10 +577,11 @@ def make_member_handler(app, fa):
             return obj if isinstance(obj, dict) else None
 
         def do_GET(self):
+            self.renew = None
             u = urllib.parse.urlsplit(self.path)
             if u.path == "/healthz":
                 return self._send(200, {"ok": True})
-            user = app.session_user(self.headers.get("Cookie", ""))
+            user, self.renew = app.session(self.headers.get("Cookie", ""))
             if user is None:
                 return self._send(401, {"error": "Sign in first."})
             routes = {"/m/me": lambda: app.me(user), "/m/last": lambda: app.last(user),
@@ -512,6 +594,7 @@ def make_member_handler(app, fa):
             return self._send(*fn())
 
         def do_POST(self):
+            self.renew = None
             path = urllib.parse.urlsplit(self.path).path
             if self.headers.get("Sec-Fetch-Site", "") != "same-origin":
                 return self._send(403, {"error": "Forbidden"})
@@ -524,7 +607,7 @@ def make_member_handler(app, fa):
                 return self._send(*app.start(body))
             if path == "/m/logout":
                 return self._send(*app.logout(self.headers.get("Cookie", "")))
-            user = app.session_user(self.headers.get("Cookie", ""))
+            user, self.renew = app.session(self.headers.get("Cookie", ""))
             if user is None:
                 return self._send(401, {"error": "Sign in first."})
             routes = {"/m/send": app.send, "/m/push": app.push, "/m/unpush": app.unpush}
