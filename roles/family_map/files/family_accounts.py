@@ -24,6 +24,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import sys
 import tempfile
 import threading
@@ -260,18 +261,20 @@ class App:
         """Returns (status, user)."""
         if not header or not header.startswith("Basic ") or len(header) > 512:
             return 401, None
-        key = sha(header)
+        try:
+            raw = base64.b64decode(header[6:], validate=True).decode("utf-8")
+            user, pw = raw.split(":", 1)
+        except (ValueError, UnicodeDecodeError):
+            return 401, None
+        # Keyed on the decoded login, not the header: base64's spare bits give one login several headers.
+        key = sha(raw)
         now = self.now()
-        with self.store.lock:   # logins that worked: kept in the state (sha256 of the header), so restarts keep them
+        with self.store.lock:   # logins that worked: kept in the state (sha256 of user:password), so restarts keep them
             hit = self.store.s["logins"].get(key)
             m = self.store.s["members"].get(hit[0]) if hit else None
             if m and hit[2] > now and hmac.compare_digest(m["pw"], hit[1]):
                 hit[2] = now + AUTH_CACHE_TTL   # saved with the next change or the hourly save
                 return 200, hit[0]
-        try:
-            user, pw = base64.b64decode(header[6:], validate=True).decode("utf-8").split(":", 1)
-        except (ValueError, UnicodeDecodeError):
-            return 401, None
         with self.store.lock:
             m = self.store.s["members"].get(user) if USER_RE.match(user) else None
             stored = m["pw"] if m else None
@@ -688,6 +691,9 @@ def main(argv=None):
     for s in servers:
         threading.Thread(target=s.serve_forever, daemon=True).start()
     print("family-accounts: listening", file=sys.stderr, flush=True)
+    def stop(*_):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, stop)   # PID 1 in the container: without a handler, docker stop waits and kills
     try:
         while True:
             time.sleep(3600)
@@ -695,6 +701,8 @@ def main(argv=None):
                 store.expire()
                 store.save()   # keeps the logins' renewed lifetimes
     except KeyboardInterrupt:
+        with store.lock:
+            store.save()
         return 0
 
 

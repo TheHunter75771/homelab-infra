@@ -191,6 +191,37 @@ class AuthTest(Base):
         self.assertEqual(app2.auth(good)[0], 401)
         self.assertEqual(store2.s["logins"], {})
 
+    def test_expire_prunes_logins(self):
+        _, _, cfg = self.approve_flow("sammy", "Sam")
+        _, _, cfg2 = self.approve_flow("tina", "Tina")
+        _, _, cfg3 = self.approve_flow("umar", "Umar")
+        for u, c in (("sammy", cfg), ("tina", cfg2), ("umar", cfg3)):
+            self.assertEqual(self.app.auth("Basic " + base64.b64encode(("%s:%s" % (u, c["password"])).encode()).decode())[0], 200)
+        self.assertEqual(len(self.store.s["logins"]), 3)
+        self.store.s["members"]["tina"]["pw"] = "scrypt$x$y"          # hash changed under it
+        del self.store.s["members"]["umar"]                          # member gone
+        with self.store.lock:
+            self.store.expire()
+        self.assertEqual([v[0] for v in self.store.s["logins"].values()], ["sammy"])
+        self.clock.t += acc.AUTH_CACHE_TTL
+        with self.store.lock:
+            self.store.expire()                                      # until == now counts as expired
+        self.assertEqual(self.store.s["logins"], {})
+
+    def test_one_cache_entry_per_login(self):
+        _, _, cfg = self.approve_flow()
+        raw = ("sammy:" + cfg["password"]).encode()
+        b64 = base64.b64encode(raw).decode()
+        self.assertEqual(self.app.auth("Basic " + b64)[0], 200)
+        if b64.endswith("="):                                        # same bytes, different spare bits
+            alt = b64.rstrip("=")
+            last = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+            i = last.index(alt[-1])
+            alt = alt[:-1] + last[i ^ 1] + b64[len(alt):]
+            if base64.b64decode(alt) == raw:
+                self.assertEqual(self.app.auth("Basic " + alt)[0], 200)
+        self.assertEqual(len(self.store.s["logins"]), 1)
+
     def test_waiters_capped_but_real_logins_wait(self):
         _, _, cfg = self.approve_flow()
         good = "Basic " + base64.b64encode(("sammy:" + cfg["password"]).encode()).decode()

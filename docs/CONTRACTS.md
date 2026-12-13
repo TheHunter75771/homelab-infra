@@ -3443,7 +3443,10 @@ phone's latest point) is kept.
   scrypt checks run at once (16 MB each); up to 8 more logins wait up to 2 s for a slot, and past that a login gets
   429 at once rather than holding a connection. At most 32 requests per listener; a form body must arrive within
   5 s, Caddy buffers `/join` bodies (`request_buffers 4KB`) before passing them on, and Caddy's `read_body` timeout
-  is 30 s. Unknown names
+  is 30 s. Accepted residual: about 8 or more looping unknown-name requests can still keep a login with no saved
+  entry (a new member, or one just given a new setup link) at 429 until they stop; phones with a saved login are
+  unaffected. The service is reached only through the tailnet in Phase 1, and Phase 2's public exposure revisits
+  this (per-client limits at the edge). Unknown names
   are checked against a dummy hash, so the answer takes as long as for a member. 30 join requests per hour, 50
   pending, requests expire after 7 days. Admin POSTs need `Sec-Fetch-Site: same-origin`; one without it is refused.
   Caddy's own (error) log gets the same URI redaction as the access logs (global `log default` filter).
