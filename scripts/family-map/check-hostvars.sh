@@ -25,7 +25,7 @@ want("family_map_member_url", lambda x: https(x) and x.rstrip("/").endswith(":84
 want("family_map_push_subject", lambda x: isinstance(x, str) and x.startswith(("mailto:", "https://")) and "<" not in x, "mailto:<address>")
 want("family_map_alerts_enabled", lambda x: x is True, "true")
 want("family_map_alert_users", lambda x: isinstance(x, list) and len(x) > 0, "e.g. [kayanna]")
-want("family_map_web_tailscale_login", lambda x: isinstance(x, str) and "@" in x and "<" not in x, "your tailnet login: only you can change places and alert levels, even if someone learns the map password")
+want("family_map_web_tailscale_login", lambda x: isinstance(x, str) and ("@" in x or "{{" in x) and "<" not in x, "your tailnet login: only you can change places and alert levels, even if someone learns the map password")
 want("ai_control_serve_remote_backend_ports", lambda x: 8448 in (x or []), "keep 8448")
 h = {int(e.get("port", 0)): e.get("backend", "") for e in v.get("ai_control_serve_extra_handlers") or []}
 for port, back in ((8451, 8086), (8452, 8087), (8453, 8088), (8454, 8089)):
