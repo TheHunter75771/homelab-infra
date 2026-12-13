@@ -227,6 +227,18 @@ class RulesTest(unittest.TestCase):
         self.point(40.0, -105.0)
         self.assertEqual(self.point(40.0054, -105.0, acc=480), [("leave", "Home"), ("enter", "School")])
 
+    def test_nested_or_overlapping_place_keeps_the_accuracy_guard(self):
+        small = dict(HOME, r=50)
+        town = dict(HOME, id="d" * 12, name="Town", r=2000)
+        self.write_rules(places=(small, town))
+        self.point(40.0, -105.0, acc=10)
+        self.assertEqual(self.point(40.0 + 90 / 111195.0, -105.0, acc=60), [])     # d - acc = 30 m: still home
+        self.assertEqual(self.point(40.0, -105.0, acc=10), [])
+        near = dict(HOME, id="e" * 12, name="Neighbor", r=50, lat=40.0 + 70 / 111195.0)
+        self.write_rules(places=(small, near))
+        self.point(40.0, -105.0, acc=10)
+        self.assertEqual(self.point(40.0 + 80 / 111195.0, -105.0, acc=40), [("enter", "Neighbor")])
+
     def test_moved_place_starts_as_new(self):
         self.point(*AWAY)
         self.point(*AWAY)

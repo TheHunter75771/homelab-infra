@@ -3536,14 +3536,15 @@ runs in both modes.
   details card adds today's distance, stops and top speed, "At <place> since", directions (maps.apple.com) and "Save
   as a place"; day arrows on the timeline.
 - **Alerts (18.8), with accounts on:** the service also gets `--rules <accounts dir>/rules.json` and reads the opted-in
-  users' `_type: location` lines. Arrive when a point is inside a place, leave only when the point's distance less
-  its `acc` is past the radius plus max(25 m, 20 %) (a vague indoor fix can't make someone leave): at once when it is
-  past that by max(250 m, the radius) or the point is inside another place, otherwise on the second such point in a
-  row, points with `acc`
-  over 500 m ignored for places; a place that was moved or resized starts again as new; speeding once a point reaches the limit, again
-  only after 10 minutes with no point at 3/4 of it or more (so a drive whose points are over 10 minutes apart can
-  alert twice); low battery once at or below the level while not charging (`bs` 2 or 3),
-  again after charging or 10 points higher. The first point of a person, and of a place just added, sets state
+  users' `_type: location` lines (points with `acc` over 500 m are ignored for places). Arrive when a point is
+  inside a place. With m = the radius plus max(25 m, 20 %) and e = distance less `acc` (the accuracy circle's near
+  edge), leave at once when e > m + max(250 m, the radius), or when the point is inside another place that doesn't
+  touch this one (centres further apart than the two radii) and e > the radius; leave on the second point in a row
+  with e > m; otherwise stay (a vague indoor fix can't make someone leave; with sparse points a slow leave can wait
+  for the next point). A place that was moved or resized starts again as new. Speeding once a point reaches the
+  limit, again only after 10 minutes with no point at 3/4 of it or more (so a drive whose points are over 10 minutes
+  apart can alert twice). Low battery once at or below the level while not charging (`bs` 2 or 3), again after
+  charging or 10 points higher. The first point of a person, and of a place just added, sets state
   without alerting; points outside the alert window and out of order (older than the last) update state or are
   dropped, never alert. Tags `family-<user>` (places), `family-<user>-speed`, `family-<user>-battery`. A missing
   rules file means no rules; a malformed one keeps the last good rules and is counted in the hourly log line.

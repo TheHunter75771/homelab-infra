@@ -837,14 +837,15 @@ class App:
                    "<fieldset class='sw'><legend>Speed in</legend>%s</fieldset>"
                    "<input type='hidden' name='speed_units' value='%s'>"
                    "<label for='speed'>Speeding alert above (%s)</label><input id='speed' name='speed' type='number' "
-                   "min='0' max='%d' value='%d'><p class='hint'>0 turns it off. One alert per drive. The number is in the unit shown above; it is "
-                   "converted if you change the unit.</p>"
+                   "min='0' max='%d' value='%d'><p class='hint'>0 turns it off. One alert per drive. Type the number in %s, the unit saved now; if "
+                   "you pick the other unit, it is converted.</p>"
                    "<label for='battery'>Low battery alert at (%%)</label><input id='battery' name='battery' "
                    "type='number' min='0' max='%d' value='%d'><p class='hint'>0 turns it off. Not while charging."
                    "</p><button>Save alerts</button></form></div>"
                    % ("".join("<label class='unit'><input type='radio' name='units' value='%s'%s> %s</label>"
                               % (u, " checked" if st["units"] == u else "", "mph" if u == "mph" else "km/h")
-                              for u in UNITS), st["units"], unit, SPEED_MAX, st["speed"], BATTERY_MAX, st["battery"]))
+                              for u in UNITS), st["units"], unit, SPEED_MAX, st["speed"], unit, BATTERY_MAX,
+                      st["battery"]))
         return "".join(out)
 
     def families_json(self):

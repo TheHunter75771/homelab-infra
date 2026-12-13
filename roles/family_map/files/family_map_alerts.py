@@ -18,7 +18,8 @@ Config: one JSON file, exactly {"url", "token_file", "users", "names"}; see the 
 With --rules (§18.12, the accounts service's rules.json: saved places and alert settings), it also reads the
 `_type: location` lines of the same users and alerts, server side:
   * arrive and leave for the saved places ("left" only when the point, less its accuracy, is past the radius plus a
-    margin: at once when far past it or inside another place, else on the second such point in a row);
+    margin: at once when far past it or inside another place that doesn't touch this one, else on the second such
+    point in a row);
   * speeding above the set limit, once per drive (again only after 10 minutes with no point near the limit, so a
     drive whose points are over 10 minutes apart can alert again);
   * low battery at or below the set level, once, not while charging (again after charging or 10 points higher).
@@ -231,7 +232,7 @@ class Rules:
             for pl in self.places:
                 d = metres(p["lat"], p["lon"], pl["lat"], pl["lon"])
                 seen.append((pl, d))
-            inside_any = any(d <= pl["r"] for pl, d in seen)
+            inside = [pl for pl, d in seen if d <= pl["r"]]
             for pl, d in seen:
                 pid, new = pl["id"], pl["id"] not in s["known"]
                 s["known"].add(pid)
@@ -246,9 +247,12 @@ class Rules:
                 if pid not in s["in"]:
                     continue
                 # Outside only when even the near edge of the point's accuracy circle is past the radius plus a margin
-                # (a vague indoor fix can't make someone leave). Far past it, or inside another place, "left" at once;
+                # (a vague indoor fix can't make someone leave). Far past it, or inside a separate place, "left" at once;
                 # just past it, only on the second such point in a row (one wild fix doesn't flap).
-                if d - acc > margin + max(250, pl["r"]) or (inside_any and d > margin):
+                # "Inside another place" counts only for a place that doesn't touch this one (not nested, not
+                # overlapping), and the accuracy guard still applies.
+                elsewhere = any(metres(o["lat"], o["lon"], pl["lat"], pl["lon"]) > o["r"] + pl["r"] for o in inside)
+                if d - acc > margin + max(250, pl["r"]) or (elsewhere and d - acc > pl["r"]):
                     n = 2
                 elif d - acc > margin:
                     n = s["outs"].get(pid, 0) + 1
