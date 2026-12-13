@@ -128,12 +128,13 @@
   // The part of the map not covered by the floating bar, sheet and replay card.
   function insets() {
     const r = map.getBoundingClientRect(), sc = $("scrub"), sheet = $("app").dataset.sheet;
-    const i = { l: 24, r: 70, t: 120, b: 40 };
+    // Room for a whole pin: it stands about 80px above its point and its name tag is up to ~140px wide.
+    const i = { l: 70, r: 76, t: 150, b: 48 };
     if (phone()) {
       // Use the height the sheet is moving to, not the one it has mid-animation (same sizes as app.css).
       const vh = window.innerHeight, sh = sheet === "full" ? vh - 66 : sheet === "half" ? vh * 0.58 : vh * 0.36;
-      i.b = sh + 30;
-      if (!sc.hidden && sheet !== "full") i.b = sh + 10 + sc.offsetHeight + 30;
+      i.b = sh + 48;
+      if (!sc.hidden && sheet !== "full") i.b = sh + 30 + sc.offsetHeight + 30;
     } else {
       i.l = $("panel").getBoundingClientRect().right - r.left + 40;
       if (!sc.hidden) i.b = Math.max(i.b, r.bottom - sc.getBoundingClientRect().top + 30);
@@ -248,7 +249,12 @@
       b.append(f.name); b.onclick = () => { fams.filter = f.id; if (state.sel && !shown().some((p) => p.key === state.sel)) { state.sel = null; drawDetail(); } drawFamilies(); drawPeople(); const s = shown(); if (s.length) fit(s); else render(); };
       box.append(b);
     }
+    famsEdge();
   }
+  // Fade the right edge of the family chips only while more chips are hidden off to the right.
+  function famsEdge() { const box = $("fams"); box.classList.toggle("more", box.scrollLeft + box.clientWidth < box.scrollWidth - 2); }
+  $("fams").addEventListener("scroll", famsEdge, { passive: true });
+  new ResizeObserver(famsEdge).observe($("fams"));
   function drawPeople() {
     const ul = $("peopleList"); ul.replaceChildren();
     const list = shown(); $("empty").hidden = list.length > 0;
