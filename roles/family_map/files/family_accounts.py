@@ -7,7 +7,8 @@ Two listeners, both on the family map's internal network and reached only throug
       GET  /auth                 Caddy forward_auth for POST /pub. 200 + X-FM-User when the Basic login is a member.
       GET  /join/<code>          the invite page: pick a name and a user name.
       POST /join/<code>          files a join request; answers with a private status link.
-      GET  /join/s/<token>       the request's status; once approved, the one-tap OwnTracks setup link, shown once.
+      GET  /join/s/<token>       the request's status; once approved, a button (never the setup link itself).
+      POST /join/s/<token>       that button: the one-tap OwnTracks setup link, shown once.
   * admin (--admin-port): the web map site, behind the admin login, under /admin/.
       families (name, colour, rename), invites, pending requests (approve / deny), members (remove, new setup
       link). GET /admin/families.json: each family's name, colour and members' names, for the web map (18.10).

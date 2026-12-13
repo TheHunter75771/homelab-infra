@@ -14,7 +14,8 @@
       let j = i + 1, last = i;
       while (j < n) {
         if (km(pts[i], pts[j]) < radius) { last = j; j++; continue; }
-        if (j + 1 < n && km(pts[i], pts[j + 1]) < radius) { last = j + 1; j += 2; continue; }
+        // A lone stray fix between two in-stop fixes at most 10 minutes apart is jitter, not a trip.
+        if (j + 1 < n && km(pts[i], pts[j + 1]) < radius && pts[j + 1].tst - pts[j - 1].tst <= 2 * minStay) { last = j + 1; j += 2; continue; }
         break;
       }
       if (pts[last].tst - pts[i].tst >= minStay) {

@@ -70,7 +70,7 @@
 		reverse_proxy {{ family_map_recorder_ipv4 }}:{{ family_map_recorder_port }}
 	}
 {% if family_map_accounts_enabled %}
-	# Invite pages: GET and POST /join/<code> and GET /join/s/<token>, nothing else of the accounts service.
+	# Invite pages: GET and POST /join/<code> and /join/s/<token> (its POST shows the setup link), nothing else.
 	@join {
 		path_regexp join ^/join/(s/)?[A-Za-z0-9_-]{22,64}$
 		method GET POST

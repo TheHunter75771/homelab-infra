@@ -43,4 +43,8 @@ t("top speed from vel, else from distance and time", () => {
   const m = s.find((x) => x.kind === "move");
   assert.ok(m.top > 60 && m.top < 70, String(m.top));   // 1.11 km a minute
 });
+t("a real out-and-back with one fix away is a trip, not part of the stop", () => {
+  const s = segment([P(0, 0, 0), P(0, 0, 1000), P(0.5, 0, 5000), P(0, 0, 12000), P(0, 0, 13000)]);
+  assert.ok(s.some((x) => x.kind === "move" && x.dist > 50), JSON.stringify(s.map((x) => [x.kind, x.a, x.b])));
+});
 console.log(`test_segment: ${ok} passed`);
