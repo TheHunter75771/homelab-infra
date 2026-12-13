@@ -17,7 +17,8 @@ Config: one JSON file, exactly {"url", "token_file", "users", "names"}; see the 
 
 With --rules (§18.12, the accounts service's rules.json: saved places and alert settings), it also reads the
 `_type: location` lines of the same users and alerts, server side:
-  * arrive and leave for the saved places (with a margin before "left", so a point at the edge doesn't flap);
+  * arrive and leave for the saved places ("left" only when the point, less its accuracy, is past the radius plus a
+    margin, so a vague fix or a point at the edge doesn't flap);
   * speeding above the set limit, once per drive (again only after 10 minutes below 3/4 of the limit);
   * low battery at or below the set level, once, not while charging (again after charging or 10 points higher).
 The first point it sees of a person, and of a place that was just added, sets the state without alerting. Points
@@ -200,15 +201,17 @@ class Rules:
         try:
             if st.st_size > RULES_MAX:
                 raise ValueError("size")
+            prev = self.places
             with open(self.path, encoding="utf-8") as fh:
                 self.units, self.speed, self.battery, self.places, self.names = parse_rules(fh.read())
         except (OSError, ValueError):
             self.counts["bad_rules"] += 1
             log("rules file unreadable or malformed; keeping the last good rules")
             return
-        ids = {p["id"] for p in self.places}
+        old = {p["id"]: (p["lat"], p["lon"], p["r"]) for p in prev}
+        ids = {p["id"] for p in self.places if old.get(p["id"]) == (p["lat"], p["lon"], p["r"])}
         for s in self.people.values():
-            s["in"] &= ids
+            s["in"] &= ids                    # deleted, moved or resized places start again as new: no false alert
             s["known"] &= ids
 
     def feed(self, user, p, live):
@@ -223,8 +226,10 @@ class Rules:
         out, enters = [], []
         if p["acc"] is None or p["acc"] <= ACC_MAX:
             for pl in self.places:
-                d = metres(p["lat"], p["lon"], pl["lat"], pl["lon"])
-                inside, outside = d <= pl["r"], d > pl["r"] + max(25, pl["r"] * 0.2)
+                d, acc = metres(p["lat"], p["lon"], pl["lat"], pl["lon"]), p["acc"] or 0
+                # Inside only when the point is; outside only when even the near edge of its accuracy circle is past
+                # the radius plus a margin. A vague indoor fix can't make someone "leave" a place they never left.
+                inside, outside = d <= pl["r"], d - acc > pl["r"] + max(25, pl["r"] * 0.2)
                 new = pl["id"] not in s["known"]
                 s["known"].add(pl["id"])
                 if inside and pl["id"] not in s["in"]:
@@ -237,13 +242,13 @@ class Rules:
         out += enters                     # left one place, then arrived at the next
         if p["vel"] is not None and self.speed:
             v = p["vel"] if self.units == "kmh" else p["vel"] / KMH_PER_MPH
+            if s["fast"] and p["tst"] - s["fast_tst"] >= REARM_S:
+                s["fast"] = False             # 10 minutes with no point near the limit: a new drive
             if v >= self.speed * 0.75:
                 s["fast_tst"] = p["tst"]
             if v >= self.speed and not s["fast"]:
                 s["fast"] = True
                 out.append(("speed", "%d %s" % (round(v), "km/h" if self.units == "kmh" else "mph")))
-            elif s["fast"] and p["tst"] - s["fast_tst"] >= REARM_S:
-                s["fast"] = False
         if p["batt"] is not None:
             if p["charging"] or (self.battery and p["batt"] >= self.battery + 10):
                 s["low"] = False

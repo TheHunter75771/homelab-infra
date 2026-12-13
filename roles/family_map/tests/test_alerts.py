@@ -200,6 +200,31 @@ class RulesTest(unittest.TestCase):
         self.assertEqual(self.point(*AWAY), [])                       # Work was just added while she was there
         self.assertEqual(self.point(40.0, -105.0), [("leave", "Work"), ("enter", "Home")])
 
+    def test_jittery_indoor_fixes_do_not_flap(self):
+        small = dict(HOME, r=50)
+        self.write_rules(places=(small,))
+        self.point(40.0, -105.0, acc=100)
+        got = []
+        for m in (10, 90, 10, 95, 5, 100, 0):
+            got += self.point(40.0 + m / 111195.0, -105.0, acc=100)
+        self.assertEqual(got, [])
+        self.assertEqual(self.point(*AWAY, acc=100), [("leave", "Home")])
+
+    def test_moved_place_starts_as_new(self):
+        self.point(*AWAY)
+        self.point(*AWAY)
+        self.write_rules(places=(dict(HOME, lat=AWAY[0], lon=AWAY[1]),))
+        self.assertEqual(self.point(*AWAY), [])                       # Home moved onto her: no "arrived"
+        self.write_rules(places=(HOME,))
+        self.assertEqual(self.point(*AWAY), [])                       # and moved away again: no "left"
+
+    def test_next_drive_rearms_even_if_its_first_point_is_fast(self):
+        self.t = NOW - 880
+        self.point(*AWAY, vel=40)
+        self.assertEqual(self.point(*AWAY, vel=120), [("speed", "75 mph")])
+        self.t += 650                                                 # parked, no points
+        self.assertEqual(self.point(*AWAY, vel=120), [("speed", "75 mph")])
+
     def test_vague_points_ignored_for_places(self):
         self.point(*AWAY)
         self.assertEqual(self.point(40.0, -105.0, acc=900), [])

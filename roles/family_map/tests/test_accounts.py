@@ -479,7 +479,7 @@ class PlacesTest(Base):
     def test_bad_places_are_refused(self):
         good = {"name": "Work", "lat": "40", "lon": "-105", "r": "100"}
         for k, v in (("name", "  "), ("lat", "91"), ("lat", "nan"), ("lon", "inf"), ("lon", "x"), ("r", "49"),
-                     ("r", "2001"), ("r", "1e400")):
+                     ("r", "2001"), ("r", "1e400"), ("r", "2000.9"), ("lat", "1_0"), ("lon", "１２"), ("lat", "1e1")):
             st, body, _ = self.app.admin_post("placesave", dict(good, **{k: v}), True)
             self.assertEqual(st, 400, (k, v))
         self.assertEqual(self.app.admin_post("placesave", dict(good, id="ffffffffffff"), True)[0], 404)
@@ -494,8 +494,16 @@ class PlacesTest(Base):
         self.assertEqual((self.rules()["units"], self.rules()["battery"]), ("kmh", 20))
         self.assertEqual(self.app.admin_post("settings", {"speed": "0"}, True)[0], 200)
         self.assertEqual((self.rules()["speed"], self.rules()["units"]), (0, "kmh"))
-        for bad in ({"units": "knots"}, {"speed": "201"}, {"speed": "-1"}, {"battery": "51"}, {"battery": "x"}):
+        for bad in ({"units": "knots"}, {"speed": "201"}, {"speed": "-1"}, {"battery": "51"}, {"battery": "x"},
+                    {"speed": "1_0"}, {"battery": "١٠"}):
             self.assertEqual(self.app.admin_post("settings", bad, True)[0], 400, bad)
+
+    def test_unit_change_keeps_the_real_speed(self):
+        self.app.admin_post("settings", {"units": "mph", "speed": "70"}, True)
+        self.app.admin_post("settings", {"units": "kmh", "speed": "70", "battery": "15"}, True)   # the admin form as sent
+        self.assertEqual(self.rules()["speed"], 113)
+        self.app.admin_post("settings", {"units": "mph", "speed": "100"}, True)                   # changed on purpose
+        self.assertEqual(self.rules()["speed"], 100)
 
     def test_admin_page_forms_redirect_and_list(self):
         st, _, loc = self.app.admin_post("placesave", {"name": "<b>Gym</b>", "lat": "40", "lon": "-105", "r": "80"})

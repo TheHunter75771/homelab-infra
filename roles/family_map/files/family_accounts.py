@@ -218,6 +218,8 @@ class Store:
 
 DEFAULT_SETTINGS = {"units": "mph", "speed": 0, "battery": 15}
 JSON_ACTIONS = ("placesave", "placedel", "settings")
+INT_RE = re.compile(r"[0-9]{1,4}\Z")                      # ASCII digits only (int() also takes "1_0" and other scripts)
+NUM_RE = re.compile(r"-?[0-9]{1,4}(\.[0-9]{1,12})?\Z")
 
 
 def parse_place(form):
@@ -225,10 +227,10 @@ def parse_place(form):
     name = clean_text(form.get("name", ""), 32)
     if not name:
         return None, "Give the place a name."
-    try:
-        lat, lon, r = float(form.get("lat", "")), float(form.get("lon", "")), int(float(form.get("r", "")))
-    except (ValueError, OverflowError):
-        return None, "Pick a spot on the map."
+    raw = [form.get(k, "") for k in ("lat", "lon", "r")]
+    if not all(NUM_RE.fullmatch(v) for v in raw) or not INT_RE.fullmatch(raw[2]):
+        return None, "Pick a spot on the map." if INT_RE.fullmatch(raw[2]) else "The size must be a whole number of metres."
+    lat, lon, r = float(raw[0]), float(raw[1]), int(raw[2])
     if not (math.isfinite(lat) and math.isfinite(lon) and -85 <= lat <= 85 and -180 <= lon <= 180):
         return None, "Pick a spot on the map."
     if not PLACE_R_MIN <= r <= PLACE_R_MAX:
@@ -248,13 +250,16 @@ def parse_settings(form, cur):
         out["units"] = form["units"]
     for k, top in (("speed", SPEED_MAX), ("battery", BATTERY_MAX)):
         if k in form:
-            try:
-                v = int(form[k] or "0")
-            except ValueError:
+            v = form[k] or "0"
+            if not INT_RE.fullmatch(v):
                 return None, "Use whole numbers."
-            if not 0 <= v <= top:
+            if not 0 <= int(v) <= top:
                 return None, "Use 0 to %d (0 turns it off)." % top
-            out[k] = v
+            out[k] = int(v)
+    # A unit change with the limit left as it was keeps the same real speed (70 mph becomes 113 km/h, not 70 km/h).
+    if out["units"] != cur["units"] and out["speed"] == cur["speed"] and out["speed"]:
+        f = 1.609344 if out["units"] == "kmh" else 1 / 1.609344
+        out["speed"] = min(SPEED_MAX, round(out["speed"] * f))
     return out, None
 
 

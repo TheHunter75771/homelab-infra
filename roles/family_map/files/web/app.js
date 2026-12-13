@@ -76,7 +76,7 @@
       lab.append(el("span", "zi", ICONS[pl.icon])); if (d >= 70) lab.append(el("span", "", pl.name)); else lab.classList.add("mini");
       if (n) lab.append(el("b", "zn", String(n)));
       lab.setAttribute("aria-label", pl.name + (n ? ", " + n + " here now" : "") + ". Edit this place");
-      lab.onclick = () => editPlace(pl.id);
+      lab.onclick = () => { if (!state.edit) editPlace(pl.id); };
       zl.append(c, lab);
     }
     if (state.edit) {
@@ -155,7 +155,9 @@
   }
   function phone() { return matchMedia("(max-width:820px)").matches; }
   function setSheet(n) {
+    if (state.edit && n === "full" && phone()) n = "half";   // the crosshair must stay on the visible map
     $("app").dataset.sheet = n;
+    if (state.edit) { render(); setTimeout(render, 320); }  // the crosshair follows the sheet's edge
     $("grab").setAttribute("aria-expanded", String(n !== "peek"));
     $("grab").setAttribute("aria-label", n === "full" ? "Show less of the list" : "Show more of the list");
   }
@@ -384,7 +386,7 @@
           .filter((r) => r.lat !== null && r.lon !== null && r.tst !== null).sort((a, b) => a.tst - b.tst);
         c.segs = pts.length ? segment(pts) : []; c.pts = pts;
         for (const sg of c.segs) if (sg.kind === "stop") { const pl = placeOf(pts[Math.round((sg.a + sg.b) / 2)]); if (pl) sg.place = pl.name; }
-      } catch (e) { c.segs = []; }
+      } catch (e) { todayCache.delete(key); return; }   // nothing rather than false zeros
       if (state.sel !== p.key) return;
       box = $("today"); if (!box) return;
     }
@@ -532,9 +534,16 @@
   function fillAlerts() {
     const f = $("alertsForm"); if (f.contains(document.activeElement)) return;
     for (const r of f.querySelectorAll("input[name=units]")) r.checked = r.value === cfg.units;
-    $("aSpeed").value = cfg.speed; $("aBatt").value = cfg.battery; $("aSpeedUnit").textContent = cfg.units === "kmh" ? "km/h" : "mph";
+    $("aSpeed").value = cfg.speed; $("aSpeed").dataset.unit = cfg.units; $("aBatt").value = cfg.battery; $("aSpeedUnit").textContent = cfg.units === "kmh" ? "km/h" : "mph";
   }
-  $("alertsForm").addEventListener("change", (e) => { if (e.target.name === "units") $("aSpeedUnit").textContent = e.target.value === "kmh" ? "km/h" : "mph"; });
+  $("alertsForm").addEventListener("change", (e) => {
+    if (e.target.name !== "units") return;
+    const k = e.target.value === "kmh", v = parseInt($("aSpeed").value, 10);
+    $("aSpeedUnit").textContent = k ? "km/h" : "mph";
+    // Keep the same real speed: 70 mph becomes 113 km/h, not 70 km/h.
+    if (v > 0 && $("aSpeed").dataset.unit !== e.target.value) $("aSpeed").value = Math.min(200, Math.round(k ? v * MI : v / MI));
+    $("aSpeed").dataset.unit = e.target.value;
+  });
   $("alertsForm").onsubmit = async (e) => {
     e.preventDefault(); const f = $("alertsForm"), u = f.querySelector("input[name=units]:checked");
     $("aMsg").textContent = "Saving…";
