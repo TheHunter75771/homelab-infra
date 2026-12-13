@@ -1,3 +1,50 @@
+{#- §18.14: the admin's sign-in. With accounts on, the password is asked once at /fm-signin (Caddy checks it, then
+    the accounts service sets a 90-day `fma` session cookie); every other request needs that cookie, checked by
+    forward_auth against the admin listener. Without accounts there is no session store: plain basic auth. -#}
+{% macro admin_gate() %}
+{% if family_map_accounts_enabled %}
+		@signin path /fm-signin
+		handle @signin {
+			basic_auth {
+				{{ family_map_web_user }} {{ family_map_web_password_hash }}
+			}
+			request_header -Authorization
+			rewrite * /admin/session/new
+			request_header X-FM-Admin {file./run/family-map/admin.key}
+			reverse_proxy {{ family_map_accounts_ipv4 }}:{{ family_map_accounts_admin_port }}
+		}
+		@signout {
+			method POST
+			path /fm-signout
+		}
+		handle @signout {
+			request_body {
+				max_size 4KB
+			}
+			rewrite * /admin/session/end
+			request_header X-FM-Admin {file./run/family-map/admin.key}
+			reverse_proxy {{ family_map_accounts_ipv4 }}:{{ family_map_accounts_admin_port }}
+		}
+		@signedout path /fm-signedout
+		handle @signedout {
+			header Content-Type "text/plain; charset=utf-8"
+			respond "Signed out. Close this tab (or quit the browser) so it forgets the password too." 200
+		}
+		# Anything else needs a live session; without one the admin listener answers 303 to /fm-signin, which
+		# forward_auth passes to the browser. The cookie goes no further than this check.
+		forward_auth {{ family_map_accounts_ipv4 }}:{{ family_map_accounts_admin_port }} {
+			uri /admin/session/check
+			header_up X-FM-Admin {file./run/family-map/admin.key}
+		}
+		request_header -Cookie
+		request_header -Authorization
+{% else %}
+		basic_auth {
+			{{ family_map_web_user }} {{ family_map_web_password_hash }}
+		}
+		request_header -Authorization
+{% endif %}
+{% endmacro %}
 # {{ ansible_managed }}
 # Family map login proxy (docs/CONTRACTS.md §18). No admin API, no automatic HTTPS (tailscale serve terminates TLS
 # in Phase 1), no state kept between starts.
@@ -114,11 +161,7 @@
 		@not_admin not header Tailscale-User-Login "{{ family_map_web_tailscale_login }}"
 		respond @not_admin 403
 {% endif %}
-		basic_auth {
-			{{ family_map_web_user }} {{ family_map_web_password_hash }}
-		}
-		request_header -Authorization
-{% if family_map_web_ui == 'family' %}
+{{ admin_gate() }}{% if family_map_web_ui == 'family' %}
 		# §18.10: the family map's own web view (static files) plus the two read-only Recorder API calls it uses.
 		# Headers first, so they land on every reply (files, 404s, config.json, the API). The proxy drops the ones the
 		# Recorder could also send, so only ours go out.
@@ -232,11 +275,7 @@
 		@not_admin not header Tailscale-User-Login "{{ family_map_web_tailscale_login }}"
 		respond @not_admin 403
 {% endif %}
-		basic_auth {
-			{{ family_map_web_user }} {{ family_map_web_password_hash }}
-		}
-		request_header -Authorization
-		@admin path /admin /admin/*
+{{ admin_gate() }}		@admin path /admin /admin/*
 		handle @admin {
 			request_body {
 				max_size 4KB

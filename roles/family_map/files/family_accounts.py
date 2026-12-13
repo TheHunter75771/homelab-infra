@@ -36,6 +36,7 @@ import time
 import unicodedata
 import urllib.parse
 from http import HTTPStatus
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 USER_RE = re.compile(r"[a-z][a-z0-9]{2,15}\Z")
@@ -70,6 +71,9 @@ BATTERY_MAX = 50                             # percent; 0 = low battery alerts o
 FAMILY_COLORS = ("#e8452c", "#3b4fd8", "#2a9d8f", "#d1495b", "#7b2cbf", "#b35c00", "#0f8b8d", "#c05299")
 APP_STORE = "https://apps.apple.com/app/owntracks/id692424691"
 PLAY_STORE = "https://play.google.com/store/apps/details?id=org.owntracks.android"
+ADMIN_COOKIE = "fma"           # §18.14: the admin's own session (web map + admin site), never a member's
+ADMIN_SESSION_TTL = 90 * 86400  # fixed from sign-in (the check runs inside Caddy's forward_auth, which can't renew)
+ADMIN_SESSIONS_MAX = 10
 SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1, "dklen": 32, "maxmem": 64 * 1024 * 1024}
 
 
@@ -138,7 +142,7 @@ class Store:
                 self.s = json.load(fh)
         except FileNotFoundError:
             self.s = {}
-        for k in ("families", "invites", "requests", "members", "logins", "places"):
+        for k in ("families", "invites", "requests", "members", "logins", "places", "admin_sessions"):
             self.s.setdefault(k, {})
         self.s.setdefault("settings", {})
         for k, v in DEFAULT_SETTINGS.items():
@@ -190,6 +194,10 @@ class Store:
     def expire(self):
         now = self.now()
         changed = False
+        for k, v in list(self.s["admin_sessions"].items()):
+            if v[0] <= now:
+                del self.s["admin_sessions"][k]
+                changed = True
         for k, v in list(self.s["logins"].items()):
             m = self.s["members"].get(v[0])
             if v[2] <= now or not m or m["pw"] != v[1]:
@@ -504,6 +512,18 @@ def install_steps(kind):
             "and no account. Install it now; you'll set it up with one tap after you're approved.</p>%s</div>" % both)
 
 
+def import_steps(kind):
+    """Newer OwnTracks for iPhone refuses a setup link ("URI or file configuration not allowed") until the user allows
+    it (Noah 2026-12-13: "turn on allow import in settings -> remote control")."""
+    if kind == "android":
+        return ""
+    return ("<div class='card'><h2 class='c'>Before you tap: allow the setup</h2><ol class='todo'>"
+            "<li>Open <b>OwnTracks</b>%s.</li><li>Go to <b>Settings</b>, then <b>Remote control</b>.</li>"
+            "<li>Turn on <b>Allow import</b>.</li><li>Come back here and tap the button.</li></ol>"
+            "<p class='hint'>Without it OwnTracks says the setup is \u201cnot allowed\u201d and nothing gets filled in. "
+            "You can turn it off again once you're set up.</p></div>" % (" on your iPhone" if kind != "ios" else ""))
+
+
 def permission_steps(kind):
     ios = ("<li>Tap <b>Load</b> when OwnTracks asks to load the settings.</li>"
            "<li>Location: choose <b>Allow While Using App</b>, then <b>Change to Always Allow</b> when asked.</li>"
@@ -535,10 +555,11 @@ E = html.escape
 
 
 class App:
-    def __init__(self, store, public_url, admin_key, now=time.time):
+    def __init__(self, store, public_url, admin_key, now=time.time, admin_epoch=""):
         self.store, self.public_url, self.now = store, public_url, now
         self.limits = Limits(now)
         self.admin_key = admin_key
+        self.admin_epoch = admin_epoch   # §18.14: a fingerprint of the admin password; a new password ends sessions
         self.members, self.member_url = None, None    # §18.13, set by main() when the member site is on
 
     def admin_allowed(self, headers, post):
@@ -548,6 +569,49 @@ class App:
         if not hmac.compare_digest(headers.get("X-FM-Admin", "").encode(), self.admin_key.encode()):
             return False
         return not post or headers.get("Sec-Fetch-Site", "") == "same-origin"
+
+    # ---- §18.14 admin sessions (reached only through Caddy, which adds the admin key) ----
+    def _admin_token(self, cookie_header):
+        if not cookie_header or len(cookie_header) > 4096:
+            return None
+        try:
+            c = SimpleCookie()
+            c.load(cookie_header)
+        except CookieError:
+            return None
+        tok = c.get(ADMIN_COOKIE)
+        return tok.value if tok is not None and TOKEN_RE.match(tok.value) else None
+
+    def admin_session_new(self):
+        """After Caddy's admin password check (/fm-signin): a new session, oldest dropped past the cap. Returns the
+        Set-Cookie value."""
+        tok, now = secrets.token_urlsafe(32), self.now()
+        with self.store.lock:
+            d = self.store.s["admin_sessions"]
+            for _, k in sorted((v[0], k) for k, v in d.items())[:max(0, len(d) - ADMIN_SESSIONS_MAX + 1)]:
+                del d[k]
+            d[sha(tok)] = [now + ADMIN_SESSION_TTL, self.admin_epoch]
+            self.store.save()
+        return "%s=%s; Path=/; Max-Age=%d; HttpOnly; Secure; SameSite=Strict" % (ADMIN_COOKIE, tok, ADMIN_SESSION_TTL)
+
+    def admin_session_ok(self, cookie_header):
+        tok = self._admin_token(cookie_header)
+        if tok is None:
+            return False
+        with self.store.lock:
+            v = self.store.s["admin_sessions"].get(sha(tok))
+            return bool(v) and v[0] > self.now() and hmac.compare_digest(v[1], self.admin_epoch)
+
+    def admin_session_end(self, cookie_header, everywhere):
+        tok = self._admin_token(cookie_header)
+        with self.store.lock:
+            d = self.store.s["admin_sessions"]
+            if everywhere and tok and sha(tok) in d:
+                d.clear()
+            elif tok:
+                d.pop(sha(tok), None)
+            self.store.save()
+        return "%s=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict" % ADMIN_COOKIE
 
     # ---- public site ----
     def auth(self, header):
@@ -719,7 +783,7 @@ class App:
                         "location, with OwnTracks installed, press the button.</p>%s<form method='post' "
                         "action='/join/s/%s'><button class='full big'>Show my setup button</button></form>"
                         "<p class='hint'>For your security the setup button is shown once.</p></div>"
-                        % (E(r["display"]), E(fam["name"]), warn, E(token)) + install_steps(kind))
+                        % (E(r["display"]), E(fam["name"]), warn, E(token)) + import_steps(kind) + install_steps(kind))
                 return 200, page("Approved", body, "Your request")
             pw = r.pop("deliver", None)
             if pw is None:
@@ -741,7 +805,7 @@ class App:
                             "</a><p class='hint'>This link works once, for 7 days.</p></div>"
                             % E(self.map_link(r["username"])))
             self.store.save()
-        body = (steps(3) + "<div class='card hero ok'><div class='icon' aria-hidden='true'>🎉</div>"
+        body = (steps(3) + import_steps(kind) + "<div class='card hero ok'><div class='icon' aria-hidden='true'>🎉</div>"
                 "<h1>You're in, %s</h1><p>Welcome to <b>%s</b>. With OwnTracks installed, tap the button on this "
                 "phone.</p><a class='btn full big' href='%s'>Set up OwnTracks</a>"
                 "<p class='hint'>It fills in everything: server, user name, password. This page shows it once, so "
@@ -824,6 +888,12 @@ class App:
                         "anything: The Hunters, Grandparents, Road trip.</p>"
                         "<button>Create family</button></form>" % swatches("c-new", len(fams) % len(FAMILY_COLORS)))
             body.append(self._places_admin())
+            # §18.14: this browser stays signed in for 90 days; sign out here (one browser, or all of them).
+            body.append("<h2>Signed in</h2><div class='card'><p class='hint'>This browser stays signed in for 90 days "
+                        "(the web map too). Sign out on a phone or computer other people use.</p>"
+                        "<form method='post' action='/fm-signout' class='inline'><button>Sign out</button></form> "
+                        "<form method='post' action='/fm-signout' class='inline'><input type='hidden' name='all' "
+                        "value='1'><button class='ghost'>Sign out everywhere</button></form></div>")
         return 200, page("Family map accounts", "".join(body), "Admin", wide=True)
 
     def _places_admin(self):
@@ -1131,6 +1201,12 @@ def make_handler(app, admin):
             if admin and not app.admin_allowed(self.headers, False):
                 return self._send(403, page("Forbidden", "<h1>Forbidden</h1>"))
             if admin:
+                if path == "/admin/session/check":     # Caddy's forward_auth, before every admin page and call
+                    if app.admin_session_ok(self.headers.get("Cookie", "")):
+                        return self._send(200, "")
+                    return self._send(303, "", "/fm-signin")
+                if path == "/admin/session/new":       # only reachable through /fm-signin, after the password
+                    return self._send(303, "", "/", headers=[("Set-Cookie", app.admin_session_new())])
                 if path in ("/admin", "/admin/"):
                     return self._send(*app.admin_get(path))
                 if path == "/admin/families.json":
@@ -1162,6 +1238,9 @@ def make_handler(app, admin):
             if admin:
                 if not app.admin_allowed(self.headers, True):
                     return self._send(403, page("Forbidden", "<h1>Forbidden</h1>"))
+                if path == "/admin/session/end":
+                    gone = app.admin_session_end(self.headers.get("Cookie", ""), form.get("all") == "1")
+                    return self._send(303, "", "/fm-signedout", headers=[("Set-Cookie", gone)])
                 m = re.fullmatch(r"/admin/([a-z]+)", path)
                 if not m:
                     return self._send(404, page("Not found", "<h1>Not found</h1>"))
@@ -1226,13 +1305,14 @@ def main(argv=None):
     ap.add_argument("--member-port", type=int, default=0, help="§18.13 member site listener (0: off)")
     ap.add_argument("--member-url", default="", help="the member site's https://<host>:<port>")
     ap.add_argument("--recorder", default="", help="the Recorder's http://<address>:<port> (member site only)")
+    ap.add_argument("--admin-epoch", default="", help="§18.14 fingerprint of the admin password (sessions end when it changes)")
     ap.add_argument("--vapid-public-file", default="", help="the push key's public half (missing: no push)")
     a = ap.parse_args(argv)
     u = urllib.parse.urlsplit(a.public_url)
     if u.scheme != "https" or not u.hostname or u.path != "/pub" or u.query or u.fragment or u.username:
         ap.error("--public-url must be https://<host>[:port]/pub")
     store = Store(os.path.join(a.data, "accounts.json"), os.path.join(a.data, "friends.wanted"))
-    app = App(store, a.public_url, read_key(a.admin_key_file))
+    app = App(store, a.public_url, read_key(a.admin_key_file), admin_epoch=a.admin_epoch)
     servers = [Server((a.host, a.public_port), make_handler(app, False)),
                Server((a.host, a.admin_port), make_handler(app, True))]
     if a.member_port:

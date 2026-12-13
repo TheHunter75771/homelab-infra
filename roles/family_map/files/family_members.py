@@ -50,6 +50,7 @@ PING_GAP = 120                    # seconds between pings from one person to ano
 SUBS_PER_USER = 5
 OUTBOX_MAX = 500
 PUSH_TTL = 3600
+MEMBER_PLACES_MAX = 20                # places one member may add for their family
 FAILS_MAX = 10000                 # user names tracked for wrong passwords; when full of fresh entries, new names wait
 RANGE_MAX = 26 * 3600             # /m/locations: the page asks for one local day at most (25 h on clock-change days)
 RECORDER_MAX = 2 * 1024 * 1024    # bytes read from the Recorder per answer
@@ -195,6 +196,7 @@ class MemberApp:
             del self.pings[k]
         gone = {x["endpoint"] for x in s["subs"].pop(user, [])}
         self._unqueue(gone)
+        drop_places(s, user)
 
     def _unqueue(self, endpoints):
         """Drops queued pushes to these endpoints (a removed member's devices). Caller holds the lock."""
@@ -377,13 +379,57 @@ class MemberApp:
             return 200, {"families": [{"id": m["family"], "name": f["name"], "color": self.fa.family_color(f),
                                        "members": mem}]}
 
+    def _place_visible(self, p, fam):
+        """The admin's places are everyone's; a member's place is their family's only (§18.15)."""
+        return p.get("family") in (None, fam)
+
     def places(self, user):
         with self.store.lock:
             st = self.store.s["settings"]
-            pl = [dict(id=k, **{x: p[x] for x in ("name", "lat", "lon", "r", "icon")})
-                  for k, p in sorted(self.store.s["places"].items(), key=lambda kv: kv[1]["name"].lower())]
+            fam = self.store.s["members"][user]["family"]
+            pl = [dict(id=k, mine=p.get("by") == user, **{x: p[x] for x in ("name", "lat", "lon", "r", "icon")})
+                  for k, p in sorted(self.store.s["places"].items(), key=lambda kv: kv[1]["name"].lower())
+                  if self._place_visible(p, fam)]
+            # Alert levels stay the admin's (Noah 2026-12-13); places: anyone adds, each edits only their own.
             return 200, {"v": 1, "units": st["units"], "speed": st["speed"], "battery": st["battery"], "places": pl,
-                         "readonly": True}
+                         "readonly": False, "settings": False}
+
+    def place_save(self, user, body):
+        """§18.15 (Noah 2026-12-13: "allow people to add places whenever they want"): a new place for the member's
+        family, or an edit of one they made. Answers the member's places.json."""
+        form = {k: str(body.get(k, "")) for k in ("id", "name", "lat", "lon", "r", "icon")
+                if isinstance(body.get(k, ""), (str, int, float)) and not isinstance(body.get(k), bool)}
+        with self.store.lock:
+            s = self.store.s
+            pid = form.get("id", "")
+            if pid:
+                p = s["places"].get(pid)
+                if p is None or p.get("by") != user:
+                    return 404, {"error": "You can only change places you added."}
+            place, err = self.fa.parse_place(form)
+            if err:
+                return 400, {"error": err}
+            if not pid:
+                if len(s["places"]) >= self.fa.PLACES_MAX:
+                    return 400, {"error": "The family has %d places. Delete one first." % self.fa.PLACES_MAX}
+                if sum(1 for p in s["places"].values() if p.get("by") == user) >= MEMBER_PLACES_MAX:
+                    return 400, {"error": "You've added %d places. Delete one first." % MEMBER_PLACES_MAX}
+            place.update(by=user, family=s["members"][user]["family"])
+            s["places"][pid or secrets.token_hex(6)] = place
+            self.store.save()
+            self.store.write_rules()
+        return self.places(user)
+
+    def place_delete(self, user, body):
+        pid = body.get("id")
+        with self.store.lock:
+            p = self.store.s["places"].get(pid) if isinstance(pid, str) else None
+            if p is None or p.get("by") != user:
+                return 404, {"error": "You can only delete places you added."}
+            del self.store.s["places"][pid]
+            self.store.save()
+            self.store.write_rules()
+        return self.places(user)
 
     def last(self, user):
         with self.store.lock:
@@ -631,13 +677,20 @@ def make_member_handler(app, fa):
             user, self.renew = app.session(self.headers.get("Cookie", ""))
             if user is None:
                 return self._send(401, {"error": "Sign in first."})
-            routes = {"/m/send": app.send, "/m/push": app.push, "/m/unpush": app.unpush}
+            routes = {"/m/send": app.send, "/m/push": app.push, "/m/unpush": app.unpush,
+                      "/m/placesave": app.place_save, "/m/placedel": app.place_delete}
             fn = routes.get(path)
             if fn is None:
                 return self._send(404, {"error": "Not found"})
             return self._send(*fn(user, body))
 
     return H
+
+
+def drop_places(state, user):
+    """A removed member's places go with them (a user name can be taken again, by someone in another family)."""
+    for k in [k for k, p in state.get("places", {}).items() if p.get("by") == user]:
+        del state["places"][k]
 
 
 def vapid_public_from(path):

@@ -97,7 +97,8 @@ services:
     user: "{{ family_map_uid }}:{{ family_map_gid }}"
     command: ["python3", "-I", "/app/family_accounts.py", "--data", "/data", "--public-url", "{{ family_map_accounts_public_url }}",
               "--public-port", "{{ family_map_accounts_public_port }}", "--admin-port", "{{ family_map_accounts_admin_port }}",
-              "--admin-key-file", "/run/family-map/admin.key"{% if family_map_members_enabled %},
+              "--admin-key-file", "/run/family-map/admin.key",
+              "--admin-epoch", "{{ (family_map_web_password_hash | hash('sha256'))[:16] }}"{% if family_map_members_enabled %},
               "--member-port", "{{ family_map_accounts_member_port }}", "--member-url", "{{ family_map_member_url }}",
               "--recorder", "http://{{ family_map_recorder_ipv4 }}:{{ family_map_recorder_port }}",
               "--vapid-public-file", "/run/family-map/vapid-public"{% endif %}]

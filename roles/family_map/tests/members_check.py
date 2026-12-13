@@ -19,6 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = pathlib.Path(__file__).resolve().parent
 src, tmp = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 ADMIN = "Basic " + base64.b64encode(b"admin:s3cret").decode()
+SESS = ""
 SAME = {"Sec-Fetch-Site": "same-origin"}
 APPLE = "https://web.push.apple.com/QGuQyavXutnMH5Hd5cw5AvrfYMXCYq0D"
 
@@ -111,7 +112,7 @@ M = 29089
 
 
 def admin(method, path, form=None):
-    return req(29088, method, path, form, {"Authorization": ADMIN, "Sec-Fetch-Site": "same-origin"}, form=True)
+    return req(29088, method, path, form, {"Cookie": SESS, "Sec-Fetch-Site": "same-origin"}, form=True)
 
 
 try:
@@ -122,6 +123,8 @@ try:
         except OSError:
             pass
         time.sleep(0.1)
+    # §18.14: the admin signs in once; the session cookie stands in for the password from here on.
+    SESS = req(29088, "GET", "/fm-signin", headers={"Authorization": ADMIN})[1]["Set-Cookie"].split(";")[0]
     # Two families straight into the state through the admin site.
     for name in ("Hunters", "Others"):
         if admin("POST", "/admin/family", {"name": name})[0] != 303:

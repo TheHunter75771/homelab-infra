@@ -323,3 +323,8 @@ select,input[type=date]{width:100%;height:44px;padding:0 10px;border-radius:var(
 .pushbox p{margin:0;flex:1;font-size:13.5px;color:var(--sub)}
 .pushbox .ghost{flex:none;padding:0 12px}
 .me{display:flex;align-items:center;gap:8px;margin:12px 2px 4px;font-size:13px;color:var(--sub)}
+/* Home Screen app (Noah 2026-12-13: "fix the white banner"): the status bar is see-through (black-translucent), so the
+   map runs to the top edge. A soft shade under the clock keeps its white text readable on light map tiles. */
+body::after{content:"";position:fixed;left:0;right:0;top:0;height:calc(env(safe-area-inset-top) + 10px);pointer-events:none;z-index:30;
+  background:linear-gradient(rgba(0,0,0,.42),rgba(0,0,0,0))}
+@media (display-mode:browser){body::after{display:none}}

@@ -16,6 +16,7 @@ import urllib.request
 HERE = pathlib.Path(__file__).resolve().parent
 src, tmp = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 ADMIN = "Basic " + base64.b64encode(b"admin:s3cret").decode()
+SESS = ""
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *a, **k):
         return None
@@ -44,7 +45,8 @@ def req(port, method, path, form=None, headers=None):
 
 
 def admin(method, path, form=None):
-    return req(19088, method, path, form, {"Authorization": ADMIN, "Sec-Fetch-Site": "same-origin"})
+    global SESS
+    return req(19088, method, path, form, {"Cookie": SESS, "Sec-Fetch-Site": "same-origin"})
 
 
 hash_ = subprocess.run(["caddy", "hash-password", "--plaintext", "s3cret"], capture_output=True, text=True,
@@ -58,7 +60,8 @@ conf = re.sub(r"^:8087 \{", ":19087 {", conf, flags=re.M)
 conf = re.sub(r"^:8088 \{", ":19088 {", conf, flags=re.M)
 key = tmp / "admin.key"
 key.write_text(os.urandom(32).hex())
-if conf.count("{file./run/family-map/admin.key}") != 6:   # the admin site; the map's families.json, places.json, 3 writes
+if conf.count("{file./run/family-map/admin.key}") != 12:   # the admin site; the map's families.json, places.json, 3 writes;
+    # §18.14 sign-in, sign-out and session check on both sites
     fail("the admin key placeholder")
 conf = conf.replace("{file./run/family-map/admin.key}", "{file.%s}" % key)
 conf = conf.replace("$2a$14$ABCDEFGHIJKLMNOPQRSTUuabcdefghijklmnopqrstuvwxyz01234", hash_)
@@ -83,17 +86,61 @@ try:
         except OSError:
             pass
         time.sleep(0.1)
-    if req(19088, "GET", "/admin/")[0] != 401:
-        fail("admin pages without the admin login")
+    # §18.14: no session sends the browser to /fm-signin, which asks for the password once and sets the cookie.
+    st, hdr, _ = req(19088, "GET", "/admin/")
+    if st != 303 or hdr.get("Location") != "/fm-signin":
+        fail("admin pages without a session: %s %r" % (st, hdr.get("Location")))
+    if req(19088, "GET", "/admin/", headers={"Authorization": ADMIN})[0] != 303:
+        fail("the password alone opened an admin page (only /fm-signin takes it)")
+    if req(19088, "GET", "/fm-signin")[0] != 401 or req(19087, "GET", "/fm-signin",
+                                                        headers={"Authorization": "Basic " + base64.b64encode(
+                                                            b"admin:wrong").decode()})[0] != 401:
+        fail("sign-in without the right password")
+    st, hdr, _ = req(19088, "GET", "/fm-signin", headers={"Authorization": ADMIN})
+    ck = hdr.get("Set-Cookie", "")
+    if st != 303 or hdr.get("Location") != "/" or not re.match(r"fma=[A-Za-z0-9_-]{43}; Path=/; Max-Age=7776000; "
+                                                                  r"HttpOnly; Secure; SameSite=Strict$", ck):
+        fail("sign-in: %s %r" % (st, ck))
+    SESS = ck.split(";")[0]
+    for bad in ("fma=" + "A" * 43, "fma=x", "fm=" + SESS.split("=", 1)[1], SESS + "; fma=" + "B" * 43):
+        if req(19088, "GET", "/admin/", headers={"Cookie": bad})[0] != 303:
+            fail("a made-up session opened the admin site: %s" % bad[:12])
+    # One sign-in covers both sites (cookies ignore the port).
+    st, hdr, out = req(19087, "GET", "/families.json", headers={"Cookie": SESS})
+    if st != 200:
+        fail("the web map with the session: %s %r %s" % (st, hdr.get("Location"), out[:200]))
+    # Sign out: this browser only, then everywhere (two sessions, one sign-out ends both).
+    st, hdr, _ = req(19088, "GET", "/fm-signin", headers={"Authorization": ADMIN})
+    other = hdr["Set-Cookie"].split(";")[0]
+    st, hdr, _ = req(19088, "POST", "/fm-signout", {}, {"Cookie": other, "Sec-Fetch-Site": "same-origin"})
+    if st != 303 or hdr.get("Location") != "/fm-signedout" or "Max-Age=0" not in hdr.get("Set-Cookie", ""):
+        fail("sign out: %s %r" % (st, hdr))
+    if req(19088, "GET", "/admin/", headers={"Cookie": other})[0] != 303 or \
+            req(19088, "GET", "/admin/", headers={"Cookie": SESS})[0] != 200:
+        fail("sign out ended the wrong session")
+    if req(19088, "POST", "/fm-signout", {}, {"Cookie": SESS})[0] != 403:
+        fail("a sign-out without Sec-Fetch-Site was accepted")
+    if req(19088, "GET", "/fm-signedout")[0] != 200:
+        fail("signed-out page")
+    a = req(19088, "GET", "/fm-signin", headers={"Authorization": ADMIN})[1]["Set-Cookie"].split(";")[0]
+    b = req(19087, "GET", "/fm-signin", headers={"Authorization": ADMIN})[1]["Set-Cookie"].split(";")[0]
+    req(19088, "POST", "/fm-signout", {"all": "1"}, {"Cookie": a, "Sec-Fetch-Site": "same-origin"})
+    if any(req(19088, "GET", "/admin/", headers={"Cookie": c})[0] != 303 for c in (a, b, SESS)):
+        fail("sign out everywhere left a session")
+    SESS = req(19088, "GET", "/fm-signin", headers={"Authorization": ADMIN})[1]["Set-Cookie"].split(";")[0]
+    # The session cookie never reaches the Recorder or the page's own calls.
+    st = req(19087, "GET", "/api/0/last", headers={"Cookie": SESS})[0]
+    if st != 200:
+        fail("api with the session: %s" % st)
     # The map site no longer serves the admin pages (its origin shows member-controlled text).
-    st, _, out = req(19087, "GET", "/admin/", headers={"Authorization": ADMIN})
+    st, _, out = req(19087, "GET", "/admin/", headers={"Cookie": SESS})
     if st == 200 and "Family map accounts" in out:
         fail("admin pages on the web map site")
     # Straight to the admin listener (as another container on the network could): no key, no admin.
     if req(19091, "POST", "/admin/family", {"name": "X"}, {"Sec-Fetch-Site": "same-origin"})[0] != 403:
         fail("admin listener answered without the key")
     # A client-sent key header is replaced by Caddy's: a wrong one doesn't matter, and the right one isn't needed.
-    st = req(19088, "GET", "/admin/", headers={"Authorization": ADMIN, "X-FM-Admin": "00" * 32})[0]
+    st = req(19088, "GET", "/admin/", headers={"Cookie": SESS, "X-FM-Admin": "00" * 32})[0]
     if st != 200:
         fail("admin site with the login: %d" % st)
     if req(19086, "GET", "/admin/")[0] != 404 or req(19086, "GET", "/auth")[0] != 404:
@@ -102,7 +149,7 @@ try:
     if r[0] != 303:
         fail("create family: %s %s" % (r[0], r[2][:200]))
     for h in ({"Sec-Fetch-Site": "cross-site"}, {}):
-        if req(19088, "POST", "/admin/family", {"name": "X"}, dict(h, Authorization=ADMIN))[0] != 403:
+        if req(19088, "POST", "/admin/family", {"name": "X"}, dict(h, Cookie=SESS))[0] != 403:
             fail("admin POST accepted with %r" % h)
     fid = re.search(r"name='family' value='([a-f0-9]{12})'", admin("GET", "/admin/")[2]).group(1)
     if admin("POST", "/admin/invite", {"family": fid, "days": "7", "uses": "2"})[0] != 303:
@@ -141,22 +188,22 @@ try:
     if "already opened" not in req(19086, "POST", "/join/s/" + token, {})[2]:
         fail("setup link worked twice")
     # §18.10: the web map gets family names and members through its own site, with the admin login only.
-    st, hdr, out = req(19087, "GET", "/families.json", headers={"Authorization": ADMIN})
+    st, hdr, out = req(19087, "GET", "/families.json", headers={"Cookie": SESS})
     fam = json.loads(out)["families"] if st == 200 else None
     if not fam or fam[0]["name"] != "Fam" or fam[0]["members"] != [{"user": "sammy", "name": "Sam"}]:
         fail("families.json on the map site: %s %s" % (st, out[:200]))
     if hdr.get("Content-Security-Policy", "").count("default-src") != 1 or hdr.get("Cache-Control") != "no-store":
         fail("families.json headers: %r" % hdr)
-    if req(19087, "GET", "/families.json")[0] != 401:
+    if req(19087, "GET", "/families.json")[0] != 303:
         fail("families.json without the login")
     if req(19086, "GET", "/families.json")[0] != 404:
         fail("families.json on the phone site")
-    if req(19087, "GET", "/admin/families.json", headers={"Authorization": ADMIN})[0] != 404:
+    if req(19087, "GET", "/admin/families.json", headers={"Cookie": SESS})[0] != 404:
         fail("the admin path reachable on the map site")
-    if req(19087, "POST", "/families.json", {"x": "1"}, {"Authorization": ADMIN})[0] != 404:
+    if req(19087, "POST", "/families.json", {"x": "1"}, {"Cookie": SESS})[0] != 404:
         fail("POST families.json")
     # §18.12: the map reads places and may write only places and alert settings, from its own origin.
-    same = {"Authorization": ADMIN, "Sec-Fetch-Site": "same-origin", "Accept": "application/json"}
+    same = {"Cookie": SESS, "Sec-Fetch-Site": "same-origin", "Accept": "application/json"}
     st, hdr, out = req(19087, "POST", "/places/save", {"name": "Home", "lat": "40", "lon": "-105", "r": "100"}, same)
     if st != 200 or json.loads(out)["places"][0]["name"] != "Home" or "default-src" not in hdr.get("Content-Security-Policy", ""):
         fail("places/save on the map site: %s %s" % (st, out[:200]))
@@ -164,13 +211,13 @@ try:
     st, _, out = req(19087, "POST", "/places/settings", {"speed": "80"}, same)
     if st != 200 or json.loads(out)["speed"] != 80:
         fail("places/settings: %s %s" % (st, out[:200]))
-    st, _, out = req(19087, "GET", "/places.json", headers={"Authorization": ADMIN})
+    st, _, out = req(19087, "GET", "/places.json", headers={"Cookie": SESS})
     if st != 200 or len(json.loads(out)["places"]) != 1 or "names" in json.loads(out):
         fail("places.json: %s %s" % (st, out[:200]))
     if req(19087, "POST", "/places/save", {"name": "X", "lat": "1", "lon": "1", "r": "100"},
            dict(same, **{"Sec-Fetch-Site": "cross-site"}))[0] != 403:
         fail("a cross-site place write was not refused")
-    if req(19087, "POST", "/places/delete", {"id": pid}, {"Sec-Fetch-Site": "same-origin"})[0] != 401:
+    if req(19087, "POST", "/places/delete", {"id": pid}, {"Sec-Fetch-Site": "same-origin"})[0] != 303:
         fail("a place write without the login")
     for path in ("/places/approve", "/places/../admin/approve", "/places/family"):
         if req(19087, "POST", path, {"id": "x"}, same)[0] != 404:
