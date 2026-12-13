@@ -61,21 +61,22 @@
     for (const p of list) {
       const s = toScreen(p.lat, p.lon, v);
       const b = document.createElement("button");
-      b.className = "mk" + (now - p.tst > STALE ? " stale" : "") + (state.sel === p.key ? " sel" : "");
-      b.style.left = s.x + "px"; b.style.top = s.y + "px";
+      const age = now - p.tst;
+      b.className = "mk" + (age > STALE ? " stale" : age < 180 ? " fresh" : "") + (state.sel === p.key ? " sel" : "");
+      b.style.left = s.x + "px"; b.style.top = s.y + "px"; b.style.setProperty("--c", p.color);
       b.setAttribute("aria-label", `${p.name}, ${ago(p.tst)}`);
       const mpp = 156543.03 * Math.cos((p.lat * Math.PI) / 180) / 2 ** state.z;
-      if (p.acc && p.acc / mpp > 24) { const a = document.createElement("span"); a.className = "acc"; const d = 2 * p.acc / mpp; a.style.cssText = `width:${d}px;height:${d}px;background:${p.color}22;border:1.5px solid ${p.color}88`; b.append(a); }
-      const dot = document.createElement("span"); dot.className = "dot"; dot.style.background = p.color; dot.textContent = p.tid;
-      const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = p.name;
-      b.append(dot, nm); b.onclick = () => select(p.key, true);
+      if (p.acc && p.acc / mpp > 30) { const a = document.createElement("span"); a.className = "acc"; const d = 2 * p.acc / mpp; a.style.cssText = `width:${d}px;height:${d}px;background:${p.color}1f;border:1.5px solid ${p.color}66`; b.append(a); }
+      const pin = el("span", "pin", p.tid), foot = el("span", "foot");
+      const tag = el("span", "tag"); tag.append(el("b", "", p.name));
+      const st = status(p); tag.append(el("small", "", st ? st.short : ago(p.tst, true)));
+      b.append(pin, foot, tag); b.onclick = () => select(p.key, true);
       ov.append(b);
     }
     if (state.track && state.track.pts.length) {
       const t = state.track, q = t.pts[state.idx], s = toScreen(q.lat, q.lon, v);
-      const b = document.createElement("div"); b.className = "mk sel"; b.style.left = s.x + "px"; b.style.top = s.y + "px";
-      const dot = document.createElement("span"); dot.className = "dot"; dot.style.background = t.color; dot.textContent = t.tid;
-      b.append(dot); ov.append(b);
+      const b = document.createElement("div"); b.className = "mk sel replay"; b.style.left = s.x + "px"; b.style.top = s.y + "px"; b.style.setProperty("--c", t.color);
+      b.append(el("span", "pin", t.tid), el("span", "foot")); ov.append(b);
     }
   }
   function drawTrack(v) {
@@ -118,17 +119,33 @@
     const v = view(), at = ll(v.ox + sx, v.oy + sy, state.z), p = px(at.lat, at.lon, z), w = map.clientWidth, h = map.clientHeight;
     const c = ll(p.x - sx + w / 2, p.y - sy + h / 2, z); state.z = z; state.lat = c.lat; state.lon = c.lon; render();
   }
-  function fit(points, pad = 70) {
+  // The part of the map not covered by the floating bar, sheet and replay card.
+  function insets() {
+    const app = $("app"), r = map.getBoundingClientRect(), sh = $("panel").getBoundingClientRect(), sc = $("scrub");
+    const phone = matchMedia("(max-width:820px)").matches;
+    const i = { l: 24, r: 70, t: 120, b: 40 };
+    if (phone) i.b = r.bottom - sh.top + 30; else i.l = sh.right - r.left + 40;
+    if (!sc.hidden) i.b = Math.max(i.b, r.bottom - sc.getBoundingClientRect().top + 30);
+    return i;
+  }
+  function centerOn(lat, lon, z) {
+    const i = insets(), w = map.clientWidth, h = map.clientHeight, p = px(lat, lon, z);
+    // shift so the point sits in the middle of the uncovered area
+    const c = ll(p.x - ((i.l + (w - i.r)) / 2 - w / 2), p.y - ((i.t + (h - i.b)) / 2 - h / 2), z);
+    state.z = z; state.lat = c.lat; state.lon = c.lon; render();
+  }
+  function fit(points) {
     if (!points.length) return;
+    const i = insets(), W = Math.max(60, map.clientWidth - i.l - i.r), H = Math.max(60, map.clientHeight - i.t - i.b);
     let z = 17;
     for (; z > 3; z--) {
       const xs = points.map((q) => px(q.lat, q.lon, z));
       const w = Math.max(...xs.map((p) => p.x)) - Math.min(...xs.map((p) => p.x)), h = Math.max(...xs.map((p) => p.y)) - Math.min(...xs.map((p) => p.y));
-      if (w < map.clientWidth - pad * 2 && h < map.clientHeight - pad * 2) break;
+      if (w < W && h < H) break;
     }
     const xs = points.map((q) => px(q.lat, q.lon, z));
     const c = ll((Math.min(...xs.map((p) => p.x)) + Math.max(...xs.map((p) => p.x))) / 2, (Math.min(...xs.map((p) => p.y)) + Math.max(...xs.map((p) => p.y))) / 2, z);
-    state.z = z; state.lat = c.lat; state.lon = c.lon; render();
+    centerOn(c.lat, c.lon, z);
   }
   $("zin").onclick = () => zoomTo(state.z + 1); $("zout").onclick = () => zoomTo(state.z - 1);
   $("fit").onclick = () => state.track ? fit(state.track.pts) : fit(shown());
@@ -136,8 +153,9 @@
 
   // ---------- data ----------
   const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
-  function ago(tst) {
+  function ago(tst, short) {
     const s = Math.max(0, Date.now() / 1000 - tst);
+    if (short) return s < 60 ? "now" : s < 3600 ? Math.floor(s / 60) + " min" : s < 86400 ? Math.floor(s / 3600) + " h" : Math.floor(s / 86400) + " d";
     if (s < 60) return "just now"; if (s < 3600) return Math.floor(s / 60) + " min ago";
     if (s < 86400) return Math.floor(s / 3600) + " h ago"; return Math.floor(s / 86400) + " days ago";
   }
@@ -192,14 +210,14 @@
   const shown = () => state.people.filter((p) => fams.filter === "all" || (p.fam && p.fam.id === fams.filter));
   function liveText() {
     const l = $("live"); l.className = "live " + (state.ok ? "ok" : "bad");
-    $("liveText").textContent = state.ok ? "Live · " + ago(state.last / 1000) : "Can't reach the server";
+    $("liveText").textContent = state.ok ? "Live, updated " + ago(state.last / 1000) : "Can't reach the server";
   }
   setInterval(liveText, 5000);
 
   function status(p) {
     const moving = p.vel !== null && p.vel > 5;
-    if (p.regions.length) return { cls: "place", text: "At " + p.regions[0] };
-    if (moving) return { cls: "move", text: (p.vel > 25 ? "Driving · " : "Moving · ") + Math.round(p.vel) + " km/h" };
+    if (p.regions.length) return { cls: "place", text: "At " + p.regions[0], short: p.regions[0] };
+    if (moving) return { cls: "move", text: (p.vel > 25 ? "Driving, " : "Moving, ") + Math.round(p.vel) + " km/h", short: Math.round(p.vel) + " km/h" };
     return null;
   }
   function battery(p) {
@@ -230,12 +248,12 @@
         h.append(d, p.fam ? p.fam.name : "Not in a family"); ul.append(h); lastFam = fk;
       }
       const li = el("li"), b = el("button", "person"); b.setAttribute("aria-pressed", state.sel === p.key);
-      const av = el("span", "av", p.tid); av.style.background = p.color;
+      const av = el("span", "av", p.tid); av.style.background = p.color; if (p.fam) av.style.setProperty("--ring", p.fam.color);
       if (Date.now() / 1000 - p.tst > STALE) av.classList.add("old");
       const who = el("span", "who"); const sub = el("span");
       const st = status(p);
       if (st) { sub.append(el("span", "chip " + st.cls, st.text), " "); }
-      sub.append((p.addr ? p.addr + " · " : "") + ago(p.tst));
+      sub.append((p.addr ? p.addr + ", " : "") + ago(p.tst));
       who.append(el("b", "", p.name), sub);
       const meta = el("span", "meta");
       if (p.batt !== null) meta.append(battery(p));
@@ -249,15 +267,16 @@
   function select(key, center) {
     state.sel = key;
     const p = state.people.find((q) => q.key === key);
-    if (p && center) { state.lat = p.lat; state.lon = p.lon; if (state.z < 15) state.z = 15; }
-    render(); drawPeople(); drawDetail(); tab("people");
+    if (phone() && $("app").dataset.sheet !== "full") $("app").dataset.sheet = "half";
+    drawPeople(); drawDetail(); tab("people");
+    if (p && center) centerOn(p.lat, p.lon, Math.max(state.z, 15)); else render();
   }
   function drawDetail() {
     const p = state.people.find((q) => q.key === state.sel), box = $("detail");
     $("peopleView").hidden = !!p; box.hidden = !p; box.replaceChildren();
     if (!p) return;
     const back = el("button", "back", "‹ Everyone"); back.onclick = () => { state.sel = null; drawDetail(); render(); drawPeople(); };
-    const hd = el("div", "dhd"); const av = el("span", "av big", p.tid); av.style.background = p.color;
+    const hd = el("div", "dhd"); const av = el("span", "av big", p.tid); av.style.background = p.color; if (p.fam) av.style.setProperty("--ring", p.fam.color);
     const t = el("div"); t.append(el("h2", "", p.name));
     if (p.fam) { const f = el("span", "fam"); const d = el("i"); d.style.background = p.fam.color; f.append(d, p.fam.name); t.append(f); }
     hd.append(av, t);
@@ -266,7 +285,7 @@
     line.append(st ? "" : (Date.now() / 1000 - p.tst > STALE ? "Not updated for a while" : "Still"));
     const grid = el("dl", "dgrid");
     const add = (k, v) => { const d = el("div"); d.append(el("dt", "", k)); const dd = el("dd"); if (v instanceof Node) dd.append(v); else dd.textContent = v; d.append(dd); grid.append(d); };
-    add("Updated", hm(p.tst) + " · " + ago(p.tst));
+    add("Updated", hm(p.tst) + " (" + ago(p.tst) + ")");
     if (p.batt !== null) { const w = el("span"); w.append(battery(p)); if (p.charging) w.append(" charging"); add("Battery", w); }
     if (p.acc !== null) add("Accuracy", "±" + Math.round(p.acc) + " m");
     if (p.vel !== null) add("Speed", Math.round(p.vel) + " km/h");
@@ -321,8 +340,8 @@
       const segs = segment(pts);
       state.track = { pts, segs, color: p.color, tid: p.tid, name: p.name }; state.idx = pts.length - 1;
       $("scrub").hidden = false; $("scrubR").max = pts.length - 1; $("scrubR").value = state.idx;
-      $("scrubWho").textContent = p.name + " · " + new Date(d + "T12:00:00").toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
-      drawSummary(); document.querySelector(".layout").classList.add("hist");
+      $("scrubWho").textContent = p.name + ", " + new Date(d + "T12:00:00").toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+      drawSummary(); if (phone()) $("app").dataset.sheet = "peek";
       scrubTime(); fit(pts);
     } catch (e) { $("hMsg").textContent = "Couldn't load that day."; }
   }
@@ -339,15 +358,15 @@
       const li = el("li", s.kind), b = el("button"); b.dataset.n = n;
       const ic = el("span", "ic", s.kind === "stop" ? String(t.segs.slice(0, n + 1).filter((x) => x.kind === "stop").length) : "");
       const tx = el("span", "tx");
-      if (s.kind === "stop") { tx.append(el("b", "", s.place ? "At " + s.place : "Stopped"), el("span", "", hm(s.t0) + " to " + hm(s.t1) + " · " + dur(s.t1 - s.t0))); }
-      else { tx.append(el("b", "", (s.top > 25 ? "Drive" : "Trip") + " · " + s.dist.toFixed(1) + " km"), el("span", "", hm(s.t0) + " to " + hm(s.t1) + " · " + dur(s.t1 - s.t0) + " · top " + Math.round(s.top) + " km/h")); }
+      if (s.kind === "stop") { tx.append(el("b", "", s.place ? "At " + s.place : "Stopped"), el("span", "", hm(s.t0) + " to " + hm(s.t1) + ", " + dur(s.t1 - s.t0))); }
+      else { tx.append(el("b", "", (s.top > 25 ? "Drove " : "Moved ") + s.dist.toFixed(1) + " km"), el("span", "", hm(s.t0) + " to " + hm(s.t1) + ", " + dur(s.t1 - s.t0) + ", top speed " + Math.round(s.top) + " km/h")); }
       b.append(ic, tx); b.onclick = () => { state.idx = s.b; $("scrubR").value = s.b; scrubTime(); fit(t.pts.slice(s.a, s.b + 1)); markSeg(n); };
       li.append(b); ul.append(li);
     });
   }
   function markSeg(n) { for (const b of $("timeline").querySelectorAll("button")) b.setAttribute("aria-current", b.dataset.n === String(n)); }
   function scrubTime() {
-    const t = state.track, q = t.pts[state.idx]; $("scrubTime").textContent = hm(q.tst) + (q.vel ? " · " + Math.round(q.vel) + " km/h" : "");
+    const t = state.track, q = t.pts[state.idx]; $("scrubTime").textContent = hm(q.tst) + (q.vel ? ", " + Math.round(q.vel) + " km/h" : "");
     const n = t.segs.findIndex((s) => state.idx >= s.a && state.idx <= s.b); markSeg(n);
   }
   $("scrubR").oninput = (e) => { stopPlay(); state.idx = +e.target.value; scrubTime(); render(); };
@@ -360,7 +379,22 @@
     const step = Math.max(1, Math.round(state.track.pts.length / 120));
     timer = setInterval(() => { state.idx = Math.min(state.track.pts.length - 1, state.idx + step); $("scrubR").value = state.idx; scrubTime(); render(); if (state.idx >= state.track.pts.length - 1) stopPlay(); }, 60);
   };
-  $("closeHist").onclick = () => { stopPlay(); state.track = null; $("scrub").hidden = true; $("tlWrap").hidden = true; document.querySelector(".layout").classList.remove("hist"); tab("people"); fit(shown()); };
+  $("closeHist").onclick = () => { stopPlay(); state.track = null; $("scrub").hidden = true; $("tlWrap").hidden = true; tab("people"); fit(shown()); };
+
+  // ---------- map style and the phone sheet ----------
+  const phone = () => matchMedia("(max-width:820px)").matches;
+  const STYLES = [["standard", "Map style: standard"], ["muted", "Map style: muted, so people stand out"], ["night", "Map style: night"]];
+  function setStyle(name) {
+    const i = Math.max(0, STYLES.findIndex((x) => x[0] === name));
+    $("app").dataset.style = STYLES[i][0]; $("styleBtn").setAttribute("aria-label", STYLES[i][1]); $("styleBtn").title = STYLES[i][1];
+    try { localStorage.setItem("fm-style", STYLES[i][0]); } catch (e) { /* private mode */ }
+  }
+  let saved = null; try { saved = localStorage.getItem("fm-style"); } catch (e) { /* private mode */ }
+  setStyle(saved || (matchMedia("(prefers-color-scheme: dark)").matches ? "night" : "standard"));
+  $("styleBtn").onclick = () => setStyle(STYLES[(STYLES.findIndex((x) => x[0] === $("app").dataset.style) + 1) % STYLES.length][0]);
+  const SHEET = ["peek", "half", "full"];
+  $("app").dataset.sheet = "peek";
+  $("grab").onclick = () => { const n = SHEET[(SHEET.indexOf($("app").dataset.sheet) + 1) % SHEET.length]; $("app").dataset.sheet = n; $("grab").setAttribute("aria-label", n === "full" ? "Show less of the list" : "Show more of the list"); };
 
   // ---------- admin link (config from the proxy) ----------
   getJSON("config.json").then((c) => { if (c && Number.isInteger(c.adminPort)) { const a = $("adminLink"); a.href = `https://${location.hostname}:${c.adminPort}/admin/`; a.hidden = false; } }).catch(() => {});

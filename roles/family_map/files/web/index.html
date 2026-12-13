@@ -4,55 +4,63 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
-<meta name="color-scheme" content="dark">
-<meta name="theme-color" content="#0b1433">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111821" media="(prefers-color-scheme: dark)">
 <title>Family map</title>
 <link rel="stylesheet" href="app.css">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 </head>
 <body>
-<header class="top">
-  <img class="logo" src="icon.svg" alt="">
-  <b>Family map</b>
-  <span class="live" id="live" role="status"><i aria-hidden="true"></i><span id="liveText">Loading…</span></span>
-  <a class="admin" href="#" id="adminLink" hidden>Accounts</a>
-</header>
-<main class="layout">
+<main class="app" id="app">
   <section class="mapwrap" aria-label="Map">
     <div class="map" id="map" tabindex="0" aria-label="Map. Drag to move, plus and minus to zoom."></div>
-    <div class="mapctl" role="group" aria-label="Map controls">
-      <button id="zin" aria-label="Zoom in">+</button>
-      <button id="zout" aria-label="Zoom out">−</button>
-      <button id="fit" aria-label="Show everyone">⤢</button>
-    </div>
     <p class="attrib">© <a href="https://www.openstreetmap.org/copyright" rel="noreferrer" target="_blank">OpenStreetMap</a> contributors</p>
-    <div class="scrub" id="scrub" hidden>
-      <div class="scrubhd"><b id="scrubWho"></b><span id="scrubTime"></span><button id="closeHist" class="link">Close</button></div>
-      <div class="scrubrow"><button id="play" class="play" aria-label="Play the day">▶</button><input type="range" id="scrubR" min="0" max="0" value="0" aria-label="Replay position"></div>
-      <div class="stats" id="stats"></div>
-    </div>
   </section>
-  <aside class="panel" id="panel">
-    <div class="grab" aria-hidden="true"></div>
+
+  <header class="bar">
+    <div class="brand"><img class="logo" src="icon.svg" alt=""><b>Family map</b></div>
+    <span class="live" id="live" role="status"><i aria-hidden="true"></i><span id="liveText">Connecting</span></span>
+    <a class="admin" href="#" id="adminLink" hidden>Accounts</a>
+  </header>
+
+  <div class="mapctl" role="group" aria-label="Map controls">
+    <button id="zin" aria-label="Zoom in"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+    <button id="zout" aria-label="Zoom out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+    <button id="fit" aria-label="Show everyone"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/><circle cx="12" cy="12" r="7.5"/></svg></button>
+    <button id="styleBtn" aria-label="Map style: standard"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2.5 8 12 13l9.5-5z"/><path d="m2.5 12 9.5 5 9.5-5"/><path d="m2.5 16 9.5 5 9.5-5"/></svg></button>
+  </div>
+
+  <div class="scrub" id="scrub" hidden>
+    <div class="scrubhd"><b id="scrubWho"></b><span id="scrubTime"></span><button id="closeHist" class="link">Done</button></div>
+    <div class="scrubrow"><button id="play" class="play" aria-label="Play the day">▶</button><input type="range" id="scrubR" min="0" max="0" value="0" aria-label="Replay position"></div>
+    <div class="stats" id="stats"></div>
+  </div>
+
+  <aside class="sheet" id="panel" aria-label="People and history">
+    <button class="grab" id="grab" aria-label="Show more of the list"><span aria-hidden="true"></span></button>
     <div class="tabs" role="tablist">
       <button role="tab" id="tPeople" aria-selected="true" aria-controls="people">People</button>
-      <button role="tab" id="tHist" aria-selected="false" aria-controls="hist">History</button>
+      <button role="tab" id="tHist" aria-selected="false" aria-controls="hist">Timeline</button>
     </div>
-    <div id="people" role="tabpanel" aria-labelledby="tPeople">
-      <div id="peopleView">
-        <div class="fams" id="fams" role="group" aria-label="Show a family" hidden></div>
-        <ul class="people" id="peopleList"></ul>
-        <p class="empty" id="empty" hidden>Nobody here has shared a location yet.</p>
+    <div class="sheetbody">
+      <div id="people" role="tabpanel" aria-labelledby="tPeople">
+        <div id="peopleView">
+          <div class="fams" id="fams" role="group" aria-label="Show a family" hidden></div>
+          <ul class="people" id="peopleList"></ul>
+          <p class="empty" id="empty" hidden>Nobody here has shared a location yet. Once someone sets up OwnTracks, they appear here within a minute.</p>
+        </div>
+        <div class="detail" id="detail" hidden></div>
       </div>
-      <div class="detail" id="detail" hidden></div>
-    </div>
-    <div id="hist" role="tabpanel" aria-labelledby="tHist" hidden>
-      <label for="hWho">Person</label><select id="hWho"></select>
-      <label for="hDay">Day</label><input type="date" id="hDay">
-      <p class="hint">History is kept for 30 days.</p>
-      <button class="go" id="hShow">Show the day</button>
-      <p class="hint" id="hMsg" role="status"></p>
-      <div id="tlWrap" hidden><h3 class="tlh">Timeline</h3><ul class="timeline" id="timeline"></ul></div>
+      <div id="hist" role="tabpanel" aria-labelledby="tHist" hidden>
+        <div class="pick">
+          <label for="hWho">Person</label><select id="hWho"></select>
+          <label for="hDay">Day</label><input type="date" id="hDay">
+        </div>
+        <button class="primary" id="hShow">Show the day</button>
+        <p class="hint" id="hMsg" role="status">Each day is kept for 30 days.</p>
+        <div id="tlWrap" hidden><ul class="timeline" id="timeline"></ul></div>
+      </div>
     </div>
   </aside>
 </main>
