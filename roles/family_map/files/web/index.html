@@ -27,6 +27,7 @@
   </aside>
   <section class="mapwrap" aria-label="Map">
     <div class="map" id="map" tabindex="0" aria-label="Map. Drag to move, plus and minus to zoom."></div>
+    <div class="cross" id="cross" hidden aria-hidden="true"><span></span></div>
     <p class="attrib">© <a href="https://www.openstreetmap.org/copyright" rel="noreferrer" target="_blank">OpenStreetMap</a> contributors</p>
   </section>
 
@@ -49,11 +50,12 @@
     <div class="stats" id="stats"></div>
   </div>
 
-  <aside class="sheet" id="panel" aria-label="People and history">
+  <aside class="sheet" id="panel" aria-label="People, history and places">
     <button class="grab" id="grab" aria-label="Show more of the list"><span aria-hidden="true"></span></button>
     <div class="tabs" role="tablist">
       <button role="tab" id="tPeople" aria-selected="true" aria-controls="people">People</button>
       <button role="tab" id="tHist" aria-selected="false" aria-controls="hist">Timeline</button>
+      <button role="tab" id="tPlaces" aria-selected="false" aria-controls="places">Places</button>
     </div>
     <div class="sheetbody">
       <div id="people" role="tabpanel" aria-labelledby="tPeople">
@@ -69,9 +71,43 @@
           <label for="hWho">Person</label><select id="hWho"></select>
           <label for="hDay">Day</label><input type="date" id="hDay">
         </div>
-        <button class="primary" id="hShow">Show the day</button>
+        <div class="dayrow"><button class="ghost" id="hPrev" aria-label="Day before">‹</button><button class="primary" id="hShow">Show the day</button><button class="ghost" id="hNext" aria-label="Day after">›</button></div>
         <p class="hint" id="hMsg" role="status">Each day is kept for 30 days.</p>
         <div id="tlWrap" hidden><ul class="timeline" id="timeline"></ul></div>
+      </div>
+      <div id="places" role="tabpanel" aria-labelledby="tPlaces" hidden>
+        <div id="placesView">
+          <button class="primary" id="addPlace">Add a place</button>
+          <ul class="plist" id="placeList"></ul>
+          <p class="empty" id="placesEmpty" hidden>No places yet. Add Home, Work or School, and you'll see who's there at a glance and get an alert when someone arrives or leaves.</p>
+          <form class="alerts" id="alertsForm">
+            <h3>Alerts</h3>
+            <div class="seg" role="radiogroup" aria-label="Speed in">
+              <label><input type="radio" name="units" value="mph"> mph</label>
+              <label><input type="radio" name="units" value="kmh"> km/h</label>
+            </div>
+            <label for="aSpeed">Speeding alert above <span id="aSpeedUnit">mph</span></label>
+            <input id="aSpeed" name="speed" type="number" min="0" max="200" inputmode="numeric">
+            <label for="aBatt">Low battery alert at (%)</label>
+            <input id="aBatt" name="battery" type="number" min="0" max="50" inputmode="numeric">
+            <p class="hint">0 turns an alert off. Alerts go to you, for people who have alerts on.</p>
+            <button class="primary" type="submit">Save alerts</button>
+            <p class="hint" id="aMsg" role="status"></p>
+          </form>
+        </div>
+        <form class="editor" id="editor" hidden>
+          <button class="back" type="button" id="edBack">‹ Places</button>
+          <h2 id="edTitle">New place</h2>
+          <p class="hint">Move the map to put the pin on the spot.</p>
+          <div class="jump" id="edJump" role="group" aria-label="Put it where someone is"></div>
+          <label for="edName">Name</label>
+          <input id="edName" maxlength="32" required placeholder="Home, Work, School">
+          <fieldset class="icons" id="edIcons"><legend>Icon</legend></fieldset>
+          <label for="edR">Size: <b id="edRText"></b></label>
+          <input id="edR" type="range" min="50" max="2000" step="10">
+          <div class="edacts"><button class="primary" type="submit">Save place</button><button class="ghost danger" type="button" id="edDel" hidden>Delete</button></div>
+          <p class="hint" id="edMsg" role="status"></p>
+        </form>
       </div>
     </div>
   </aside>

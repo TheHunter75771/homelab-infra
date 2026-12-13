@@ -18,6 +18,7 @@ body{margin:0;color:var(--ink);background:var(--wash);overflow:hidden;
   font:15px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI Variable Text","Segoe UI",Roboto,system-ui,sans-serif;
   -webkit-font-smoothing:antialiased;font-feature-settings:"tnum" 1}
 button,select,input{font:inherit;color:inherit}
+[hidden]{display:none !important}
 :focus-visible{outline:3px solid var(--beacon);outline-offset:2px}
 svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .app{position:fixed;inset:0}
@@ -223,3 +224,64 @@ select,input[type=date]{width:100%;height:44px;padding:0 10px;border-radius:var(
 .a2hs .shr svg{width:18px;height:18px}
 .a2hs .x{flex:none;margin-left:auto;width:32px;height:32px;border:0;background:var(--wash);border-radius:50%;display:grid;place-items:center;cursor:pointer;color:var(--sub)}
 .a2hs .x svg{width:16px;height:16px}
+
+/* ---------- saved places (§18.12): zones on the map, the Places tab and the editor ---------- */
+.map .zones{position:absolute;inset:0;pointer-events:none}
+.zone{position:absolute;transform:translate(-50%,-50%);border-radius:50%;background:color-mix(in srgb,var(--gold) 16%,transparent);
+  border:2px solid color-mix(in srgb,var(--gold2) 70%,transparent)}
+.zone.editing{background:color-mix(in srgb,var(--gold) 26%,transparent);border:2.5px dashed var(--gold2)}
+.zlabel{position:absolute;transform:translate(-50%,0);pointer-events:auto;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;
+  border:1.5px solid var(--gold-line);background:var(--solid);color:var(--ink);border-radius:999px;padding:3px 10px 3px 6px;font-size:12.5px;font-weight:650;
+  box-shadow:var(--shadow);cursor:pointer}
+.zlabel .zi{font-size:15px;line-height:1}
+.zlabel.mini{padding:3px 5px;gap:3px}
+.zlabel .zn{min-width:18px;height:18px;border-radius:9px;background:var(--gold-grad);color:var(--gold-ink);font-size:11px;display:grid;place-items:center;padding:0 4px}
+.zlabel.busy{border-color:var(--gold)}
+.cross{position:absolute;z-index:3;width:0;height:0;pointer-events:none}
+.cross span{position:absolute;left:-17px;top:-40px;width:34px;height:34px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:var(--gold-grad);
+  border:3px solid #fff;box-shadow:0 6px 14px rgba(0,0,0,.25)}
+.cross::after{content:"";position:absolute;left:-4px;top:-4px;width:8px;height:8px;border-radius:50%;background:var(--gold-ink);border:2px solid #fff}
+.plist{list-style:none;margin:12px 0 4px;padding:0}
+.place{display:flex;gap:12px;align-items:center;width:100%;text-align:left;background:none;border:0;border-radius:var(--r-md);padding:10px 8px;cursor:pointer}
+.place:hover{background:var(--wash)}
+.place .pi{flex:none;width:44px;height:44px;border-radius:14px;display:grid;place-items:center;font-size:22px;background:color-mix(in srgb,var(--gold) 18%,var(--solid));
+  box-shadow:inset 0 0 0 1.5px var(--gold-line)}
+.place .who{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.place .who span{font-size:13px;color:var(--sub)}.place .who span.here{color:var(--ok);font-weight:600}
+.faces{display:flex}.faces .av{margin-left:-8px}
+.av.sm{width:28px;height:28px;font-size:11px;box-shadow:0 0 0 2px var(--solid)}
+.alerts{margin-top:18px;padding-top:14px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:6px}
+.alerts h3,.editor h2{margin:0 0 4px;font-size:17px}
+.alerts label,.editor label{font-size:12.5px;color:var(--sub);font-weight:600;margin-top:6px}
+.alerts input[type=number],.editor input:not([type]),.editor input[type=text]{width:100%;height:44px;padding:0 10px;border-radius:var(--r-sm);border:1px solid var(--line);background:var(--solid);box-sizing:border-box}
+.seg{display:flex;gap:4px;padding:3px;background:var(--wash);border-radius:12px;align-self:flex-start}
+.seg label{margin:0;display:flex;align-items:center;gap:6px;padding:6px 12px;border-radius:9px;color:var(--ink);cursor:pointer;font-size:14px}
+.seg label:has(input:checked){background:var(--solid);box-shadow:0 1px 3px rgba(0,0,0,.12)}
+.seg input{accent-color:var(--gold2)}
+.editor{display:flex;flex-direction:column;gap:6px}
+.editor .back{align-self:flex-start;background:none;border:0;color:var(--sub);font-weight:600;padding:6px 2px;cursor:pointer;min-height:40px}
+.editor .hint{margin:0 2px 4px}
+.jump{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding:2px 0 4px}
+.jp{flex:none;display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line);background:var(--solid);border-radius:999px;padding:3px 12px 3px 3px;font-size:13px;font-weight:600;cursor:pointer}
+.icons{border:0;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px}
+.icons legend{font-size:12.5px;color:var(--sub);font-weight:600;padding:0;margin:6px 0 6px}
+.ico{position:relative;margin:0 !important;cursor:pointer}
+.ico input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
+.ico span{display:grid;place-items:center;width:44px;height:44px;border-radius:12px;font-size:21px;background:var(--wash);border:1.5px solid transparent}
+.ico input:checked+span{background:color-mix(in srgb,var(--gold) 22%,var(--solid));border-color:var(--gold2)}
+.ico input:focus-visible+span{outline:3px solid var(--beacon);outline-offset:2px}
+.editor input[type=range]{width:100%;accent-color:var(--gold2)}
+.edacts{display:grid;grid-template-columns:1fr;gap:8px;margin-top:10px}
+.danger{color:var(--low)}
+.dayrow{display:grid;grid-template-columns:48px 1fr 48px;gap:8px;margin-top:4px}
+.dayrow .ghost{font-size:22px;padding:0}
+.chip.low{background:color-mix(in srgb,var(--low) 13%,transparent);color:var(--low)}
+.today{margin:4px 0 10px}
+.today .since{margin:0 0 8px;font-weight:650}
+.today .stats{padding:10px 12px;background:var(--wash);border-radius:var(--r-md)}
+.toast{position:absolute;left:50%;top:calc(max(12px,env(safe-area-inset-top)) + 56px);transform:translate(-50%,-8px);z-index:20;opacity:0;pointer-events:none;
+  max-width:min(92vw,440px);background:var(--ink);color:var(--solid);border-radius:14px;padding:10px 16px;font-size:14px;font-weight:600;box-shadow:var(--shadow);
+  border:1.5px solid var(--gold);transition:opacity .2s,transform .2s}
+.toast.on{opacity:1;transform:translate(-50%,0)}
+@media (prefers-reduced-motion:reduce){.toast{transition:none}}
+.acts .ghost.btn{text-decoration:none}

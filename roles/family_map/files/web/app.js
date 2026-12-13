@@ -1,5 +1,6 @@
 // Family map web view (docs/CONTRACTS.md §18.10). Plain JavaScript, no libraries, no outside requests except the
 // OpenStreetMap tiles. Reads the Recorder's API through the proxy: GET /api/0/last and /api/0/locations only.
+// Saved places and alert settings (§18.12): GET places.json; POST places/save, places/delete, places/settings.
 // Everything from the API is treated as untrusted text: it is only ever set with textContent or attributes.
 "use strict";
 (() => {
@@ -7,7 +8,14 @@
   const TILE = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
   const POLL = 15000, STALE = 60 * 60, KEEP_DAYS = 30;
   const COLORS = ["#e8452c", "#3b4fd8", "#2a9d8f", "#d1495b", "#7b2cbf", "#b35c00", "#0f8b8d", "#c05299"];
-  const state = { people: [], sel: null, z: 13, lat: 0, lon: 0, fitted: false, track: null, idx: 0, ok: false, last: 0 };
+  const state = { people: [], sel: null, z: 13, lat: 0, lon: 0, fitted: false, track: null, idx: 0, ok: false, last: 0, edit: null };
+  // Saved places and alert settings from the accounts service (§18.12); mph until it says otherwise.
+  const cfg = { units: "mph", speed: 0, battery: 15, places: [] };
+  const ICONS = { pin: "📍", home: "🏠", work: "💼", school: "🏫", shop: "🛒", gym: "🏋️", heart: "❤️", star: "⭐" };
+  const MI = 1.609344;
+  const fmtSpeed = (kmh) => (cfg.units === "kmh" ? Math.round(kmh) + " km/h" : Math.round(kmh / MI) + " mph");
+  const fmtDist = (k) => (cfg.units === "kmh" ? k.toFixed(1) + " km" : (k / MI).toFixed(1) + " mi");
+  const fmtLen = (m) => (cfg.units === "kmh" ? Math.round(m) + " m" : (m < 30 ? Math.round(m * 3.28084) : Math.round(m * 3.28084 / 10) * 10) + " ft");
 
   // ---------- web mercator ----------
   const px = (lat, lon, z) => {
@@ -25,7 +33,8 @@
   const svgNS = "http://www.w3.org/2000/svg";
   const trk = document.createElementNS(svgNS, "svg"); trk.setAttribute("class", "trk"); trk.setAttribute("aria-hidden", "true");
   const ov = document.createElement("div"); ov.className = "ov";
-  map.append(tiles, trk, ov);
+  const zl = document.createElement("div"); zl.className = "zones";
+  map.append(tiles, zl, trk, ov);
   const tileCache = new Map();
 
   function view() {
@@ -50,7 +59,32 @@
       el.style.left = (x * 256 - v.ox) + "px"; el.style.top = (y * 256 - v.oy) + "px";
     }
     for (const [k, el] of tileCache) if (!want.has(k)) { el.remove(); tileCache.delete(k); }
-    drawMarkers(v); drawTrack(v);
+    drawZones(v); drawMarkers(v); drawTrack(v);
+  }
+  const mppAt = (lat) => 156543.03 * Math.cos((lat * Math.PI) / 180) / 2 ** state.z;
+  // Saved places: a soft circle and a label (tap it to edit). While a place is being edited, it follows the crosshair.
+  function drawZones(v) {
+    zl.replaceChildren();
+    for (const pl of cfg.places) {
+      if (state.edit && state.edit.id === pl.id) continue;
+      const s = toScreen(pl.lat, pl.lon, v), d = (2 * pl.r) / mppAt(pl.lat);
+      const c = el("div", "zone"); c.style.left = s.x + "px"; c.style.top = s.y + "px"; c.style.width = c.style.height = d + "px";
+      const n = whoAt(pl).length;
+      // The label sits under the circle, clear of the pins (above their point) and name tags (just under it).
+      const lab = el("button", "zlabel" + (n ? " busy" : "")); lab.style.left = s.x + "px"; lab.style.top = s.y + (d >= 70 ? d / 2 + 6 : 30) + "px";
+      // Zoomed out (a small circle), only the icon, so labels don't pile up.
+      lab.append(el("span", "zi", ICONS[pl.icon])); if (d >= 70) lab.append(el("span", "", pl.name)); else lab.classList.add("mini");
+      if (n) lab.append(el("b", "zn", String(n)));
+      lab.setAttribute("aria-label", pl.name + (n ? ", " + n + " here now" : "") + ". Edit this place");
+      lab.onclick = () => editPlace(pl.id);
+      zl.append(c, lab);
+    }
+    if (state.edit) {
+      const at = editCenter(), s = toScreen(at.lat, at.lon, v), d = (2 * state.edit.r) / mppAt(at.lat);
+      const c = el("div", "zone editing"); c.style.left = s.x + "px"; c.style.top = s.y + "px"; c.style.width = c.style.height = d + "px";
+      zl.append(c);
+      const x = $("cross"); x.style.left = s.x + "px"; x.style.top = s.y + "px";
+    }
   }
   const toScreen = (lat, lon, v) => { const p = px(lat, lon, state.z); return { x: p.x - v.ox, y: p.y - v.oy }; };
 
@@ -101,7 +135,7 @@
 
   // pan / zoom (mouse, touch, pinch, keyboard)
   const ptrs = new Map(); let pinch = null;
-  map.addEventListener("pointerdown", (e) => { if (e.target.closest(".mk")) return; map.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); map.classList.add("drag"); if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), z: state.z }; } });
+  map.addEventListener("pointerdown", (e) => { if (e.target.closest(".mk,.zlabel")) return; map.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); map.classList.add("drag"); if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), z: state.z }; } });
   map.addEventListener("pointermove", (e) => {
     const p = ptrs.get(e.pointerId); if (!p) return;
     if (ptrs.size === 2 && pinch) { ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); const [a, b] = [...ptrs.values()]; const r = Math.hypot(a.x - b.x, a.y - b.y) / pinch.d; const nz = Math.round(pinch.z + Math.log2(r)); if (nz !== state.z) zoomTo(nz); return; }
@@ -216,7 +250,7 @@
       [...new Set(people.map((q) => q.user))].sort().forEach((u, i) => people.filter((q) => q.user === u).forEach((q) => { q.color = COLORS[i % COLORS.length]; }));
       state.people = people; state.ok = true; state.last = Date.now();
       if (!state.fitted && people.length) { state.fitted = true; fit(shown()); } else render();
-      drawPeople(); fillWho(); if (state.sel) drawDetail();
+      drawPeople(); fillWho(); if (state.sel) drawDetail(); if (!$("places").hidden && !state.edit) drawPlaces();
     } catch (e) { state.ok = false; }
     liveText();
   }
@@ -227,14 +261,20 @@
   }
   setInterval(liveText, 5000);
 
+  // Who is inside a saved place, and the (smallest) saved place a person is in.
+  const inPlace = (p, pl) => km(p, pl) * 1000 <= pl.r;
+  const whoAt = (pl) => state.people.filter((p) => inPlace(p, pl));
+  const placeOf = (p) => cfg.places.filter((pl) => inPlace(p, pl)).sort((a, b) => a.r - b.r)[0] || null;
+  const lowBatt = (p) => p.batt !== null && !p.charging && p.batt <= (cfg.battery || 20);
   function status(p) {
-    const moving = p.vel !== null && p.vel > 5;
-    if (p.regions.length) return { cls: "place", text: "At " + p.regions[0], short: p.regions[0] };
-    if (moving) return { cls: "move", text: (p.vel > 25 ? "Driving, " : "Moving, ") + Math.round(p.vel) + " km/h", short: Math.round(p.vel) + " km/h" };
+    const moving = p.vel !== null && p.vel > 5, pl = placeOf(p);
+    if (pl && !moving) return { cls: "place", text: "At " + pl.name, short: pl.name };
+    if (p.regions.length && !moving) return { cls: "place", text: "At " + p.regions[0], short: p.regions[0] };
+    if (moving) return { cls: "move", text: (p.vel > 25 ? "Driving, " : "Moving, ") + fmtSpeed(p.vel), short: fmtSpeed(p.vel) };
     return null;
   }
   function battery(p) {
-    const bt = el("span", "bat" + (p.batt < 20 ? " low" : "") + (p.charging ? " chg" : ""));
+    const bt = el("span", "bat" + (lowBatt(p) ? " low" : "") + (p.charging ? " chg" : ""));
     const i = el("i"); i.style.setProperty("--b", Math.max(0, Math.min(100, p.batt))); bt.append(i, Math.round(p.batt) + "%");
     return bt;
   }
@@ -271,11 +311,12 @@
       const who = el("span", "who"); const sub = el("span");
       const st = status(p);
       if (st) { sub.append(el("span", "chip " + st.cls, st.text), " "); }
+      if (lowBatt(p)) sub.append(el("span", "chip low", "Low battery"), " ");
       sub.append((p.addr ? p.addr + ", " : "") + ago(p.tst));
       who.append(el("b", "", p.name), sub);
       const meta = el("span", "meta");
       if (p.batt !== null) meta.append(battery(p));
-      if (p.acc !== null) meta.append("±" + Math.round(p.acc) + " m");
+      if (p.acc !== null) meta.append("±" + fmtLen(p.acc));
       b.append(av, who, meta); b.onclick = () => select(p.key, true);
       li.append(b); ul.append(li);
     }
@@ -300,14 +341,15 @@
     hd.append(av, t);
     const st = status(p), line = el("p", "dstat");
     if (st) line.append(el("span", "chip " + st.cls, st.text), " ");
+    if (lowBatt(p)) line.append(el("span", "chip low", "Low battery"), " ");
     line.append(st ? "" : (Date.now() / 1000 - p.tst > STALE ? "Not updated for a while" : "Still"));
     const grid = el("dl", "dgrid");
     const add = (k, v) => { const d = el("div"); d.append(el("dt", "", k)); const dd = el("dd"); if (v instanceof Node) dd.append(v); else dd.textContent = v; d.append(dd); grid.append(d); };
     add("Updated", hm(p.tst) + " (" + ago(p.tst) + ")");
     if (p.batt !== null) { const w = el("span"); w.append(battery(p)); if (p.charging) w.append(" charging"); add("Battery", w); }
-    if (p.acc !== null) add("Accuracy", "±" + Math.round(p.acc) + " m");
-    if (p.vel !== null) add("Speed", Math.round(p.vel) + " km/h");
-    if (p.alt !== null) add("Altitude", Math.round(p.alt) + " m");
+    if (p.acc !== null) add("Accuracy", "±" + fmtLen(p.acc));
+    if (p.vel !== null) add("Speed", fmtSpeed(p.vel));
+    if (p.alt !== null) add("Altitude", fmtLen(p.alt));
     if (p.addr) add("Address", p.addr);
     const coords = p.lat.toFixed(5) + ", " + p.lon.toFixed(5);
     add("Coordinates", coords); grid.lastChild.classList.add("span2");
@@ -318,8 +360,44 @@
     const osm = el("a", "ghost btn", "Open in OpenStreetMap");
     osm.href = `https://www.openstreetmap.org/?mlat=${p.lat.toFixed(5)}&mlon=${p.lon.toFixed(5)}#map=17/${p.lat.toFixed(5)}/${p.lon.toFixed(5)}`;
     osm.target = "_blank"; osm.rel = "noreferrer noopener";
-    acts.append(today, copy, osm);
-    box.append(back, hd, line, grid, acts);
+    const dir = el("a", "ghost btn", "Directions");
+    dir.href = `https://maps.apple.com/?daddr=${p.lat.toFixed(5)},${p.lon.toFixed(5)}`; dir.target = "_blank"; dir.rel = "noreferrer noopener";
+    const mk = el("button", "ghost", placeOf(p) ? "Edit " + placeOf(p).name : "Save as a place");
+    mk.onclick = () => { const pl = placeOf(p); editPlace(pl ? pl.id : null, pl ? null : { lat: p.lat, lon: p.lon }); };
+    acts.append(today, dir, mk, copy, osm);
+    const td = el("div", "today"); td.id = "today";
+    box.append(back, hd, line, td, grid, acts);
+    drawToday(p, td);
+  }
+  // A short summary of the person's day so far, kept for a minute (the card redraws on every poll).
+  const todayCache = new Map();
+  async function drawToday(p, box) {
+    const key = p.key + "|" + localDay(new Date());
+    let c = todayCache.get(key);
+    if (!c || Date.now() - c.t > 60000) {
+      c = { t: Date.now(), segs: null }; todayCache.set(key, c);
+      try {
+        const from = new Date(); from.setHours(0, 0, 0, 0);
+        const q = new URLSearchParams({ user: p.user, device: p.device, from: from.toISOString().slice(0, 19), to: new Date(Date.now() + 60000).toISOString().slice(0, 19), format: "json" });
+        const j = await getJSON("api/0/locations?" + q);
+        const pts = (Array.isArray(j.data) ? j.data : []).map((r) => ({ lat: num(r.lat), lon: num(r.lon), tst: num(r.tst), vel: num(r.vel), regions: [] }))
+          .filter((r) => r.lat !== null && r.lon !== null && r.tst !== null).sort((a, b) => a.tst - b.tst);
+        c.segs = pts.length ? segment(pts) : []; c.pts = pts;
+        for (const sg of c.segs) if (sg.kind === "stop") { const pl = placeOf(pts[Math.round((sg.a + sg.b) / 2)]); if (pl) sg.place = pl.name; }
+      } catch (e) { c.segs = []; }
+      if (state.sel !== p.key) return;
+      box = $("today"); if (!box) return;
+    }
+    if (!c.segs) return;
+    box.replaceChildren();
+    const moves = c.segs.filter((x) => x.kind === "move"), stops = c.segs.filter((x) => x.kind === "stop");
+    const last = c.segs[c.segs.length - 1];
+    if (last && last.kind === "stop" && last.place) box.append(el("p", "since", "At " + last.place + " since " + hm(last.t0)));
+    const row = el("div", "stats");
+    for (const [v, l] of [[fmtDist(moves.reduce((a, x) => a + x.dist, 0)), "today"], [String(stops.length), stops.length === 1 ? "stop" : "stops"], [fmtSpeed(Math.max(0, ...moves.map((x) => x.top))), "top speed"]]) {
+      const x = el("span"); x.append(el("b", "", v), l); row.append(x);
+    }
+    box.append(row);
   }
 
   // ---------- history ----------
@@ -333,11 +411,21 @@
   function dayBounds() { const n = new Date(); $("hDay").max = localDay(n); $("hDay").min = localDay(new Date(n.getTime() - (KEEP_DAYS - 1) * 864e5)); }
   $("hDay").value = localDay(new Date()); dayBounds(); $("hDay").onfocus = dayBounds;
   function tab(which) {
-    $("tPeople").setAttribute("aria-selected", which === "people"); $("tHist").setAttribute("aria-selected", which === "hist");
-    $("people").hidden = which !== "people"; $("hist").hidden = which !== "hist";
+    if (which !== "places" && state.edit) closeEditor();
+    for (const [b, pane, n] of [["tPeople", "people", "people"], ["tHist", "hist", "hist"], ["tPlaces", "places", "places"]]) {
+      $(b).setAttribute("aria-selected", which === n); $(pane).hidden = which !== n;
+    }
     if (which === "hist") dayBounds();
+    if (which === "places") drawPlaces();
   }
-  $("tPeople").onclick = () => tab("people"); $("tHist").onclick = () => tab("hist");
+  $("tPeople").onclick = () => tab("people"); $("tHist").onclick = () => tab("hist"); $("tPlaces").onclick = () => tab("places");
+  // Arrows step through the kept days.
+  function stepDay(n) {
+    dayBounds(); const d = new Date(($("hDay").value || localDay(new Date())) + "T12:00:00"); d.setDate(d.getDate() + n);
+    const v = localDay(d); if (v < $("hDay").min || v > $("hDay").max) { $("hMsg").textContent = n < 0 ? "Days older than 30 are deleted." : "That's in the future."; return; }
+    $("hDay").value = v; showDay();
+  }
+  $("hPrev").onclick = () => stepDay(-1); $("hNext").onclick = () => stepDay(1);
 
   const segment = window.FMSegment.segment;   // segment.js
   async function showDay() {
@@ -356,6 +444,7 @@
       if (!pts.length) { $("hMsg").textContent = "No points that day."; return; }
       $("hMsg").textContent = "";
       const segs = segment(pts);
+      for (const sg of segs) if (sg.kind === "stop" && !sg.place) { const pl = placeOf(pts[Math.round((sg.a + sg.b) / 2)]); if (pl) sg.place = pl.name; }
       state.track = { pts, segs, color: p.color, tid: p.tid, name: p.name }; state.idx = pts.length - 1;
       $("scrub").hidden = false; $("scrubR").max = pts.length - 1; $("scrubR").value = state.idx;
       $("scrubWho").textContent = p.name + ", " + new Date(d + "T12:00:00").toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
@@ -368,7 +457,7 @@
     const t = state.track, moves = t.segs.filter((s) => s.kind === "move"), stops = t.segs.filter((s) => s.kind === "stop");
     const dist = moves.reduce((a, s) => a + s.dist, 0), moving = moves.reduce((a, s) => a + s.t1 - s.t0, 0), top = Math.max(0, ...moves.map((s) => s.top));
     const st = $("stats"); st.replaceChildren();
-    for (const [v, l] of [[dist.toFixed(1) + " km", "travelled"], [dur(moving), "on the move"], [String(stops.length), stops.length === 1 ? "stop" : "stops"], [Math.round(top) + " km/h", "top speed"]]) {
+    for (const [v, l] of [[fmtDist(dist), "travelled"], [dur(moving), "on the move"], [String(stops.length), stops.length === 1 ? "stop" : "stops"], [fmtSpeed(top), "top speed"]]) {
       const s = el("span"); s.append(el("b", "", v), l); st.append(s);
     }
     const ul = $("timeline"); ul.replaceChildren(); $("tlWrap").hidden = false;
@@ -377,14 +466,14 @@
       const ic = el("span", "ic", s.kind === "stop" ? String(t.segs.slice(0, n + 1).filter((x) => x.kind === "stop").length) : "");
       const tx = el("span", "tx");
       if (s.kind === "stop") { tx.append(el("b", "", s.place ? "At " + s.place : "Stopped"), el("span", "", hm(s.t0) + " to " + hm(s.t1) + ", " + dur(s.t1 - s.t0))); }
-      else { tx.append(el("b", "", (s.top > 25 ? "Drove " : "Moved ") + s.dist.toFixed(1) + " km"), el("span", "", hm(s.t0) + " to " + hm(s.t1) + ", " + dur(s.t1 - s.t0) + ", top speed " + Math.round(s.top) + " km/h")); }
+      else { tx.append(el("b", "", (s.top > 25 ? "Drove " : "Moved ") + fmtDist(s.dist)), el("span", "", hm(s.t0) + " to " + hm(s.t1) + ", " + dur(s.t1 - s.t0) + ", top speed " + fmtSpeed(s.top))); }
       b.append(ic, tx); b.onclick = () => { state.idx = s.b; $("scrubR").value = s.b; scrubTime(); if (phone()) setSheet("peek"); fit(t.pts.slice(s.a, s.b + 1)); markSeg(n); };
       li.append(b); ul.append(li);
     });
   }
   function markSeg(n) { for (const b of $("timeline").querySelectorAll("button")) b.setAttribute("aria-current", b.dataset.n === String(n)); }
   function scrubTime() {
-    const t = state.track, q = t.pts[state.idx]; $("scrubTime").textContent = hm(q.tst) + (q.vel ? ", " + Math.round(q.vel) + " km/h" : "");
+    const t = state.track, q = t.pts[state.idx]; $("scrubTime").textContent = hm(q.tst) + (q.vel ? ", " + fmtSpeed(q.vel) : "");
     const n = t.segs.findIndex((s) => state.idx >= s.a && state.idx <= s.b); markSeg(n);
   }
   $("scrubR").oninput = (e) => { stopPlay(); state.idx = +e.target.value; scrubTime(); render(); };
@@ -398,6 +487,130 @@
     timer = setInterval(() => { state.idx = Math.min(state.track.pts.length - 1, state.idx + step); $("scrubR").value = state.idx; scrubTime(); render(); if (state.idx >= state.track.pts.length - 1) stopPlay(); }, 60);
   };
   $("closeHist").onclick = () => { stopPlay(); state.track = null; $("scrub").hidden = true; $("tlWrap").hidden = true; tab("people"); fit(shown()); };
+
+
+  // ---------- saved places and alert settings (§18.12) ----------
+  async function post(url, data) {
+    const r = await fetch(url, { method: "POST", credentials: "same-origin", cache: "no-store", body: new URLSearchParams(data),
+      headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" } });
+    let j = null; try { j = await r.json(); } catch (e) { /* not JSON */ }
+    if (!r.ok) throw new Error((j && typeof j.error === "string" && j.error.slice(0, 120)) || "Couldn't save. Try again.");
+    return j;
+  }
+  const intIn = (v, lo, hi, d) => (Number.isInteger(v) && v >= lo && v <= hi ? v : d);
+  function applyPlaces(j) {
+    if (!j || typeof j !== "object") return;
+    cfg.units = j.units === "kmh" ? "kmh" : "mph"; cfg.speed = intIn(j.speed, 0, 200, 0); cfg.battery = intIn(j.battery, 0, 50, 15);
+    cfg.places = (Array.isArray(j.places) ? j.places : []).slice(0, 50).map((p) => ({ id: str(p.id, 12), name: str(p.name, 32) || "Place",
+      lat: num(p.lat), lon: num(p.lon), r: num(p.r), icon: Object.prototype.hasOwnProperty.call(ICONS, p.icon) ? p.icon : "pin" }))
+      .filter((p) => /^[a-f0-9]{12}$/.test(p.id) && p.lat !== null && p.lon !== null && p.r >= 50 && p.r <= 2000)
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+  async function loadPlaces() { try { applyPlaces(await getJSON("places.json")); } catch (e) { /* the map works without places */ } }
+  function refreshAll() { render(); drawPeople(); if (state.sel) drawDetail(); if (!$("places").hidden && !state.edit) drawPlaces(); fillAlerts(); }
+
+  let toastT;
+  function toast(msg) {
+    let t = $("toast"); if (!t) { t = el("div", "toast"); t.id = "toast"; t.setAttribute("role", "status"); $("app").append(t); }
+    t.textContent = msg; t.classList.add("on"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("on"), 3200);
+  }
+  const names = (list) => (list.length < 3 ? list.join(" and ") : list.slice(0, -1).join(", ") + " and " + list[list.length - 1]);
+  function drawPlaces() {
+    const ul = $("placeList"); ul.replaceChildren(); $("placesEmpty").hidden = cfg.places.length > 0;
+    for (const pl of cfg.places) {
+      const here = whoAt(pl), li = el("li"), b = el("button", "place");
+      const who = el("span", "who"); who.append(el("b", "", pl.name),
+        el("span", here.length ? "here" : "", here.length ? names(here.map((p) => p.name)) + (here.length === 1 ? " is here" : " are here") : "Nobody here right now"));
+      const faces = el("span", "faces");
+      for (const p of here.slice(0, 3)) { const a = el("span", "av sm", p.tid); a.style.background = p.color; faces.append(a); }
+      b.append(el("span", "pi", ICONS[pl.icon]), who, faces);
+      b.setAttribute("aria-label", pl.name + ". " + (here.length ? names(here.map((p) => p.name)) + " here. " : "") + "Edit");
+      b.onclick = () => editPlace(pl.id);
+      li.append(b); ul.append(li);
+    }
+  }
+  function fillAlerts() {
+    const f = $("alertsForm"); if (f.contains(document.activeElement)) return;
+    for (const r of f.querySelectorAll("input[name=units]")) r.checked = r.value === cfg.units;
+    $("aSpeed").value = cfg.speed; $("aBatt").value = cfg.battery; $("aSpeedUnit").textContent = cfg.units === "kmh" ? "km/h" : "mph";
+  }
+  $("alertsForm").addEventListener("change", (e) => { if (e.target.name === "units") $("aSpeedUnit").textContent = e.target.value === "kmh" ? "km/h" : "mph"; });
+  $("alertsForm").onsubmit = async (e) => {
+    e.preventDefault(); const f = $("alertsForm"), u = f.querySelector("input[name=units]:checked");
+    $("aMsg").textContent = "Saving…";
+    try {
+      applyPlaces(await post("places/settings", { units: u ? u.value : cfg.units, speed: $("aSpeed").value || "0", battery: $("aBatt").value || "0" }));
+      $("aMsg").textContent = ""; document.activeElement.blur(); refreshAll();
+      toast(cfg.speed ? "Saved. Speeding alerts above " + cfg.speed + (cfg.units === "kmh" ? " km/h." : " mph.") : "Saved.");
+    } catch (err) { $("aMsg").textContent = err.message; }
+  };
+
+  // The place editor: the crosshair marks the centre; move the map under it, set the size, name and icon.
+  function crossXY() {
+    const w = map.clientWidth, h = map.clientHeight;
+    if (phone()) { const top = $("panel").getBoundingClientRect().top - map.getBoundingClientRect().top; return { x: w / 2, y: Math.max(90, top / 2 + 20) }; }
+    const l = $("panel").getBoundingClientRect().right - map.getBoundingClientRect().left;
+    return { x: (l + w - 60) / 2, y: h / 2 + 20 };
+  }
+  function editCenter() { const v = view(), c = crossXY(); return ll(v.ox + c.x, v.oy + c.y, state.z); }
+  function moveTo(lat, lon, z) {
+    const p = px(lat, lon, z), c = crossXY(), w = map.clientWidth, h = map.clientHeight, n = ll(p.x - c.x + w / 2, p.y - c.y + h / 2, z);
+    state.z = z; state.lat = n.lat; state.lon = n.lon; render();
+  }
+  function zoomFor(r, lat) {
+    const span = Math.min(map.clientWidth, map.clientHeight) / 3;
+    return Math.max(12, Math.min(18, Math.floor(Math.log2((156543.03 * Math.cos((lat * Math.PI) / 180) * span) / (2 * r)))));
+  }
+  (function icons() {
+    const fs = $("edIcons");
+    for (const [k, e] of Object.entries(ICONS)) {
+      const l = el("label", "ico"), i = el("input"); i.type = "radio"; i.name = "icon"; i.value = k; i.setAttribute("aria-label", k);
+      i.onchange = () => { if (state.edit) state.edit.icon = k; }; l.append(i, el("span", "", e)); fs.append(l);
+    }
+  })();
+  function editPlace(id, at) {
+    const pl = id ? cfg.places.find((x) => x.id === id) : null;
+    const c = at || (pl ? pl : editCenter()), base = pl || { id: "", name: "", icon: "home", r: 150 };
+    state.edit = { id: base.id, name: base.name, icon: base.icon, r: base.r };
+    if (state.track) $("closeHist").onclick();
+    tab("places"); $("placesView").hidden = true; $("editor").hidden = false; $("cross").hidden = false;
+    $("edTitle").textContent = pl ? "Edit " + pl.name : "New place"; $("edName").value = base.name; $("edR").value = base.r;
+    for (const r of $("edIcons").querySelectorAll("input")) r.checked = r.value === base.icon;
+    $("edDel").hidden = !pl; $("edDel").textContent = "Delete"; delete $("edDel").dataset.armed; $("edMsg").textContent = "";
+    edSize();
+    const jump = $("edJump"); jump.replaceChildren();
+    for (const p of shown().slice(0, 8)) {
+      const b = el("button", "jp"); b.type = "button"; const a = el("span", "av sm", p.tid); a.style.background = p.color;
+      b.append(a, "Where " + p.name + " is"); b.onclick = () => moveTo(p.lat, p.lon, Math.max(state.z, 16)); jump.append(b);
+    }
+    const go = () => moveTo(c.lat, c.lon, pl ? zoomFor(pl.r, pl.lat) : Math.max(state.z, 16));
+    if (phone() && $("app").dataset.sheet !== "half") { setSheet("half"); setTimeout(go, 320); } else go();
+    if (!phone()) $("edName").focus();
+  }
+  function edSize() { const r = +$("edR").value; $("edRText").textContent = fmtLen(r * 2) + " across"; if (state.edit) { state.edit.r = r; render(); } }
+  $("edR").oninput = edSize;
+  $("edName").oninput = () => { if (state.edit) state.edit.name = $("edName").value; };
+  function closeEditor() {
+    state.edit = null; $("editor").hidden = true; $("placesView").hidden = false; $("cross").hidden = true; drawPlaces(); render();
+  }
+  $("edBack").onclick = closeEditor;
+  $("addPlace").onclick = () => editPlace(null);
+  $("editor").onsubmit = async (e) => {
+    e.preventDefault(); if (!state.edit) return;
+    const c = editCenter(), name = $("edName").value.trim();
+    if (!name) { $("edMsg").textContent = "Give the place a name."; $("edName").focus(); return; }
+    $("edMsg").textContent = "Saving…";
+    try {
+      applyPlaces(await post("places/save", { id: state.edit.id, name, lat: c.lat.toFixed(6), lon: c.lon.toFixed(6), r: String(state.edit.r), icon: state.edit.icon }));
+      closeEditor(); refreshAll(); toast("Saved " + name + ". You'll get an alert when someone arrives or leaves.");
+    } catch (err) { $("edMsg").textContent = err.message; }
+  };
+  $("edDel").onclick = async () => {
+    const b = $("edDel");
+    if (!b.dataset.armed) { b.dataset.armed = "1"; b.textContent = "Tap again to delete"; setTimeout(() => { delete b.dataset.armed; b.textContent = "Delete"; }, 4000); return; }
+    try { const name = state.edit.name; applyPlaces(await post("places/delete", { id: state.edit.id })); closeEditor(); refreshAll(); toast("Deleted " + name + "."); }
+    catch (err) { $("edMsg").textContent = err.message; }
+  };
 
   // ---------- map style and the phone sheet ----------
   const STYLES = [["standard", "Map style: standard"], ["muted", "Map style: muted, so people stand out"], ["night", "Map style: night"]];
@@ -427,7 +640,8 @@
   getJSON("config.json").then((c) => { if (c && Number.isInteger(c.adminPort)) { const a = $("adminLink"); a.href = `https://${location.hostname}:${c.adminPort}/admin/`; a.hidden = false; } }).catch(() => {});
 
   state.lat = 39.5; state.lon = -98.35; state.z = 4; render();
-  loadFamilies().then(() => { drawFamilies(); poll(); });
-  setInterval(poll, POLL); setInterval(() => loadFamilies().then(drawFamilies), 5 * 60 * 1000);
+  Promise.all([loadFamilies(), loadPlaces()]).then(() => { drawFamilies(); fillAlerts(); poll(); });
+  setInterval(poll, POLL);
+  setInterval(() => Promise.all([loadFamilies(), loadPlaces()]).then(() => { drawFamilies(); if (!state.edit) refreshAll(); }), 5 * 60 * 1000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
 })();

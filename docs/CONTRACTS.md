@@ -3510,6 +3510,37 @@ runs in both modes.
   `api/0/locations`; the stop and trip logic is `files/web/segment.js`, tested by `tests/test_segment.js` (run.sh
   runs it when node is installed).
 
+### 18.12 Saved places, speeding and low battery alerts (Noah 2026-12-13: "saved places, place zones, highspeed alerts ... battery warnings")
+- **State:** the accounts service keeps `places` (id, name 1-32 characters, centre, radius 50-2000 m, one of 8 icons;
+  at most 50) and `settings` (`units` mph or kmh, default mph; `speed` 0-200 in that unit, 0 = off, default 0;
+  `battery` 0-50 %, 0 = off, default 15). After every change it writes `rules.json` beside `accounts.json` (0600,
+  atomic): `{"v": 1, units, speed, battery, places, names}`, where `names` maps members to their chosen names. No
+  passwords, invites or requests go in it.
+- **Admin listener:** `GET /admin/places.json` (places and settings, no names); `POST /admin/placesave` (new, or
+  edit by `id`), `/admin/placedel`, `/admin/settings` (missing fields keep their value). With `Accept:
+  application/json` they answer the new places.json, or `{"error"}` with 400/404; otherwise they redirect to the
+  admin page, which lists the places (delete only) and has the alert settings form. Same admin key and
+  `Sec-Fetch-Site: same-origin` rule as every admin POST.
+- **Web map site:** `GET /places.json` and `POST /places/save`, `/places/delete`, `/places/settings`, each rewritten
+  to its one exact admin path (4 KB body cap), behind the web map's login. The map's origin can change places and
+  alert settings, never accounts (no other admin action is reachable from it). With accounts off, Caddy answers
+  empty places with alerts off.
+- **Map:** places as circles with a label (icon only when zoomed out); a Places tab (who is at each place, add, edit
+  by moving the map under a crosshair, size, icon, delete with a second tap); the alert settings form; "At <place>"
+  from saved places first, then the phone's own regions; stops in the timeline named from saved places; speeds and
+  distances in the chosen unit (feet for lengths with mph); a low battery chip at the set level (20 % when off); the
+  details card adds today's distance, stops and top speed, "At <place> since", directions (maps.apple.com) and "Save
+  as a place"; day arrows on the timeline.
+- **Alerts (18.8), with accounts on:** the service also gets `--rules <accounts dir>/rules.json` and reads the opted-in
+  users' `_type: location` lines. Arrive when a point is inside a place, leave when it is past the radius plus
+  max(25 m, 20 %), points with `acc` over 500 m ignored for places; speeding once a point reaches the limit, again
+  only after 10 minutes below 3/4 of it; low battery once at or below the level while not charging (`bs` 2 or 3),
+  again after charging or 10 points higher. The first point of a person, and of a place just added, sets state
+  without alerting; points outside the alert window and out of order (older than the last) update state or are
+  dropped, never alert. Tags `family-<user>` (places), `family-<user>-speed`, `family-<user>-battery`. A missing
+  rules file means no rules; a malformed one keeps the last good rules and is counted in the hourly log line.
+- **Not built:** hard-braking alerts (OwnTracks sends no motion data; a guess from speed drops would cry wolf).
+
 ### 18.7 Integrator checks (on ai-box)
 - `playbooks/family-map.yml` twice; the second run `changed=0`.
 - The verify tasks pass: users, read-only roots, capabilities, the expected networks, exactly the two loopback
