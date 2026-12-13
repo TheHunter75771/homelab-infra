@@ -3436,14 +3436,15 @@ phone's latest point) is kept.
   the one-tap OwnTracks link (`owntracks:///config?inline=`: HTTP mode 3, the URL, user name, password, device
   `phone`, tid) **once**; the plain password is erased when it is shown, or after 7 days. "New setup link" replaces a
   member's password and makes a new one-time link; "Remove" ends the login at once.
-- **Limits:** a login that has worked is cached (key: the header's sha256) for 7 days or until that member's
-  password changes, so phones skip scrypt and are never locked out. At most 2 scrypt checks run at once (16 MB
-  each; a login waits up to 5 s for a slot, then 429), and at most 32 requests per listener. Failures are counted
-  only for real members: after 10 in 15 minutes, one try per 30 s (the right password still gets in on its slot;
-  a hard lockout would let a stranger shut a member out). Unknown names are checked against a dummy hash, so the
-  answer takes as long as for a member. No per-IP limit: every request reaches the service from the same proxy.
-  30 join requests per hour, 50 pending, requests expire after 7 days. Admin POSTs need
-  `Sec-Fetch-Site: same-origin`; one without the header is refused.
+- **Limits:** no per-member failure count or lockout: passwords are made by the service (144 random bits), so
+  guessing is hopeless, and a lockout would let a stranger shut a member out or tell members from non-members. A
+  login that has worked is cached (key: the header's sha256) while that member's password is unchanged, 7 days
+  from its last use, so phones skip scrypt. At most 2 scrypt checks run at once (16 MB each); a login that finds no
+  free slot gets 429 at once rather than holding a connection. At most 32 requests per listener; a form body must
+  arrive within 5 s, and Caddy buffers `/join` bodies (`request_buffers 4KB`) before passing them on. Unknown names
+  are checked against a dummy hash, so the answer takes as long as for a member. 30 join requests per hour, 50
+  pending, requests expire after 7 days. Admin POSTs need `Sec-Fetch-Site: same-origin`; one without it is refused.
+  Caddy's own (error) log gets the same URI redaction as the access logs (global `log default` filter).
 - **Friends:** everyone in a family sees everyone else in it, nobody outside. The service writes
   `friends.wanted` (ocat's dump form); `family-map-friends-sync.path` (+ a 15-minute timer) runs a root oneshot that
   checks every line strictly, loads only the differences into the Recorder with `ocat`, and fails unless a fresh dump

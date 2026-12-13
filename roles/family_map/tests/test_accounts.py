@@ -152,28 +152,28 @@ class JoinTest(Base):
 
 
 class AuthTest(Base):
-    def test_lockout_slows_but_never_shuts_out(self):
+    def test_no_lockout_and_no_member_oracle(self):
         _, _, cfg = self.approve_flow()
         bad = "Basic " + base64.b64encode(b"sammy:nope").decode()
-        for _ in range(acc.FAILS_PER_USER):
+        ghost = "Basic " + base64.b64encode(b"ghost:nope").decode()
+        for _ in range(50):
             self.assertEqual(self.app.auth(bad)[0], 401)
-        self.assertEqual(self.app.auth(bad)[0], 401)       # the slow lane's one try
+            self.assertEqual(self.app.auth(ghost)[0], 401)     # same answer for a member and a stranger
         good = "Basic " + base64.b64encode(("sammy:" + cfg["password"]).encode()).decode()
-        self.assertEqual(self.app.auth(good)[0], 429)      # inside the slow lane's wait
-        self.clock.t += acc.SLOW_LANE + 1
-        self.assertEqual(self.app.auth(good)[0], 200)      # the right password gets through on the next slot
-        self.assertNotIn("sammy", self.app.limits.fails)   # and clears the count
+        self.assertEqual(self.app.auth(good), (200, "sammy"))   # never locked out
 
-    def test_known_login_survives_attack(self):
+    def test_cache_extends_on_use(self):
         _, _, cfg = self.approve_flow()
         good = "Basic " + base64.b64encode(("sammy:" + cfg["password"]).encode()).decode()
         self.assertEqual(self.app.auth(good)[0], 200)
-        bad = "Basic " + base64.b64encode(b"sammy:nope").decode()
-        for _ in range(acc.FAILS_PER_USER + 5):
-            self.app.auth(bad)
-        self.assertEqual(self.app.auth(good), (200, "sammy"))
-        self.clock.t += acc.AUTH_CACHE_TTL - 60
-        self.assertEqual(self.app.auth(good), (200, "sammy"))
+        calls = []
+        real = acc.check_password
+        acc.check_password = lambda pw, stored: calls.append(1) or real(pw, stored)
+        self.addCleanup(setattr, acc, "check_password", real)
+        for _ in range(3):
+            self.clock.t += acc.AUTH_CACHE_TTL - 60
+            self.assertEqual(self.app.auth(good), (200, "sammy"))
+        self.assertEqual(calls, [])                             # still cached three TTLs later
 
     def test_unknown_names_cost_a_hash_and_leave_no_state(self):
         calls = []
@@ -183,7 +183,6 @@ class AuthTest(Base):
         for i in range(50):
             self.assertEqual(self.app.auth("Basic " + base64.b64encode(b"ghost%d:x" % i).decode())[0], 401)
         self.assertEqual(len(calls), 50)                   # same work as a member: no timing oracle
-        self.assertEqual(self.app.limits.fails, {})
 
     def test_parallel_burst_is_bounded(self):
         _, _, cfg = self.approve_flow()
@@ -210,8 +209,9 @@ class AuthTest(Base):
         for t in ts:
             t.join()
         self.assertLessEqual(peak[0], acc.HASH_SLOTS)
-        self.assertLessEqual(out.count(401), acc.FAILS_PER_USER + 1)
         self.assertEqual(len(out), 24)
+        self.assertEqual(set(out) - {401, 429}, set())
+        self.assertGreater(out.count(429), 0)               # no free slot: refused at once, not queued
 
     def test_garbage_headers(self):
         for h in ("", "Bearer x", "Basic !!!", "Basic " + base64.b64encode(b"nocolon").decode(),
@@ -331,6 +331,67 @@ class HttpTest(Base):
         st, hdr, _ = self.req(pub, "GET", "/auth", headers={"Authorization": "Basic eDp5"})
         self.assertEqual(st, 401)
         self.assertNotIn("X-FM-User", hdr)
+
+    def test_cached_phone_survives_unknown_name_flood(self):
+        _, _, cfg = self.approve_flow()
+        good = "Basic " + base64.b64encode(("sammy:" + cfg["password"]).encode()).decode()
+        self.assertEqual(self.app.auth(good)[0], 200)
+        real = acc.check_password
+
+        def slow(pw, stored):
+            threading.Event().wait(0.2)
+            return real(pw, stored)
+        acc.check_password = slow
+        self.addCleanup(setattr, acc, "check_password", real)
+        srv = acc.Server(("127.0.0.1", 0), acc.make_handler(self.app, False))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        stop = threading.Event()
+
+        def flood(i):
+            while not stop.is_set():
+                h = "Basic " + base64.b64encode(b"ghost%d:x" % i).decode()
+                try:
+                    self.req(srv.server_port, "GET", "/auth", headers={"Authorization": h})
+                except OSError:
+                    pass
+        ts = [threading.Thread(target=flood, args=(i,), daemon=True) for i in range(acc.MAX_CONN + 16)]
+        for t in ts:
+            t.start()
+        threading.Event().wait(0.3)
+        got = []
+        for _ in range(20):
+            try:
+                got.append(self.req(srv.server_port, "GET", "/auth", headers={"Authorization": good})[0])
+            except OSError:
+                got.append(0)
+        stop.set()
+        for t in ts:
+            t.join(5)
+        self.assertGreaterEqual(got.count(200), 16, got)
+
+    def test_slow_body_is_cut_off(self):
+        code = self.invite(self.family())
+        pub = self.serve(False)
+        import socket
+        import time as _t
+        s = socket.create_connection(("127.0.0.1", pub), timeout=10)
+        s.sendall(("POST /join/%s HTTP/1.0\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+                   "Content-Length: 100\r\n\r\n" % code).encode())
+        t0 = _t.monotonic()
+        import select
+        try:
+            for _ in range(20):
+                s.sendall(b"x")
+                if select.select([s], [], [], 0.5)[0]:
+                    break                                   # the server answered
+        except OSError:
+            pass
+        data = s.recv(4096)
+        s.close()
+        self.assertLess(_t.monotonic() - t0, acc.BODY_DEADLINE + 3)
+        self.assertIn(b" 400 ", data.split(b"\r\n")[0] + b" ")
 
     def test_join_over_http_and_headers(self):
         code = self.invite(self.family())

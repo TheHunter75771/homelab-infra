@@ -141,8 +141,16 @@ try:
     friends = (data / "friends.wanted").read_text()
     if friends != 'sammy-phone ["sammy/phone"]\n':
         fail("friends file: %r" % friends)
+    # With the accounts service gone, Caddy answers 502 and writes an error line: it must be redacted too.
+    procs[1].terminate()
+    procs[1].wait(timeout=10)
+    if req(19086, "GET", "/join/" + code + "?u=leaky")[0] != 502:
+        fail("expected 502 with the accounts service stopped")
+    time.sleep(0.3)
     log.flush()
     text = (tmp / "caddy-acc.log").read_text()
+    if "leaky" in text:
+        fail("a query reached Caddy's error log")
     if code in text or token in text or cfg["password"] in text:
         fail("an invite code, status token or password reached Caddy's log")
     if "u=bob" in text or "d=x" in text or "/pub?" not in text:

@@ -47,13 +47,12 @@ PENDING_MAX = 50
 REQUEST_TTL = 7 * 86400
 DELIVERY_TTL = 7 * 86400
 JOIN_PER_HOUR = 30
-FAILS_PER_USER = 10          # failed logins per member per window; after that one try per SLOW_LANE seconds
-FAIL_WINDOW = 900
-SLOW_LANE = 30
-AUTH_CACHE_TTL = 7 * 86400   # a login that worked keeps working (no scrypt, no lockout) until its password changes
+# No per-member failure count or lockout: passwords are made here (144 random bits), so guessing them is hopeless,
+# and any lockout would let a stranger shut a member out or tell members from non-members.
+AUTH_CACHE_TTL = 7 * 86400   # since last use: a login that worked skips scrypt until its password changes
 AUTH_CACHE_MAX = 1000
-HASH_SLOTS = 2               # scrypt takes 16 MB: at most this many at once
-HASH_WAIT = 5                # seconds a login waits for a slot before 429
+HASH_SLOTS = 2               # scrypt takes 16 MB: at most this many at once; a login that finds none free gets 429
+BODY_DEADLINE = 5            # seconds for a whole form body to arrive
 SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1, "dklen": 32, "maxmem": 64 * 1024 * 1024}
 
 
@@ -188,15 +187,12 @@ def _atomic_write(path, text):
 
 
 class Limits:
-    """Login and join limits. Failures are counted only for real members (bounded by the member count); unknown
-    names cost one scrypt each and nothing else. A login that has worked before is answered from the cache and is
-    never locked out; a member under attack still gets one fresh try every SLOW_LANE seconds."""
+    """The login cache and the join rate. A login that has worked is answered from the cache (no scrypt) while its
+    password is unchanged; each use extends it."""
 
     def __init__(self, now=time.time):
         self.now = now
         self.lock = threading.Lock()
-        self.fails = {}       # member -> [times]
-        self.last_try = {}    # member -> time of the last slow-lane try
         self.joins = []
         self.cache = {}       # sha(header) -> (user, stored hash, until)
 
@@ -205,31 +201,13 @@ class Limits:
         while times and times[0] < cut:
             times.pop(0)
 
-    def reserve(self, user):
-        """Claims a password check for a member: True if it may run now. Counts it as a failure until
-        `succeeded` takes it back, so a burst of parallel tries can't get past the limit."""
-        with self.lock:
-            now = self.now()
-            t = self.fails.get(user, [])
-            self._trim(t, FAIL_WINDOW)
-            if len(t) >= FAILS_PER_USER:
-                if now - self.last_try.get(user, 0) < SLOW_LANE:
-                    return False
-                self.last_try[user] = now
-            t.append(now)
-            self.fails[user] = t
-            for u in [u for u, v in self.fails.items() if not v]:
-                del self.fails[u]
-            return True
-
-    def succeeded(self, user):
-        with self.lock:
-            self.fails.pop(user, None)
-            self.last_try.pop(user, None)
-
     def cache_get(self, key):
         with self.lock:
-            return self.cache.get(key)
+            hit = self.cache.get(key)
+            if hit and hit[2] > self.now():
+                self.cache[key] = (hit[0], hit[1], self.now() + AUTH_CACHE_TTL)
+                return hit
+            return None
 
     def cache_put(self, key, user, stored):
         with self.lock:
@@ -295,9 +273,8 @@ class App:
         if not header or not header.startswith("Basic ") or len(header) > 512:
             return 401, None
         key = sha(header)
-        now = self.now()
         hit = self.limits.cache_get(key)
-        if hit and hit[2] > now:
+        if hit:
             with self.store.lock:
                 m = self.store.s["members"].get(hit[0])
                 if m and hmac.compare_digest(m["pw"], hit[1]):
@@ -309,9 +286,7 @@ class App:
         with self.store.lock:
             m = self.store.s["members"].get(user) if USER_RE.match(user) else None
             stored = m["pw"] if m else None
-        if stored is not None and not self.limits.reserve(user):
-            return 429, None
-        if not _HASH_SLOTS.acquire(timeout=HASH_WAIT):
+        if not _HASH_SLOTS.acquire(blocking=False):   # never hold a connection slot waiting for scrypt
             return 429, None
         try:
             ok = check_password(pw, stored if stored is not None else dummy_hash())
@@ -319,7 +294,6 @@ class App:
             _HASH_SLOTS.release()
         if stored is None or not ok:
             return 401, None
-        self.limits.succeeded(user)
         self.limits.cache_put(key, user, stored)
         return 200, user
 
@@ -541,7 +515,6 @@ class App:
             for k, v in list(self.limits.cache.items()):
                 if v[0] == user:
                     del self.limits.cache[k]
-            self.limits.fails.pop(user, None)
 
 
 def _ago(sec):
@@ -592,7 +565,25 @@ def make_handler(app, admin):
                 return None
             if not 0 <= n <= MAX_BODY:
                 return None
-            raw = self.rfile.read(n).decode("utf-8", "replace")
+            # The whole body within BODY_DEADLINE, not just each byte within the socket timeout: a slow upload
+            # can't hold one of the listener's MAX_CONN slots for long.
+            deadline = time.monotonic() + BODY_DEADLINE
+            chunks, left = [], n
+            while left:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                self.connection.settimeout(remaining)
+                try:
+                    b = self.rfile.read1(left)
+                except OSError:
+                    return None
+                if not b:
+                    return None
+                chunks.append(b)
+                left -= len(b)
+            self.connection.settimeout(self.timeout)
+            raw = b"".join(chunks).decode("utf-8", "replace")
             out = {}
             for k, v in urllib.parse.parse_qsl(raw, keep_blank_values=True, max_num_fields=8):
                 out.setdefault(k, v[:200])

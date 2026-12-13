@@ -8,6 +8,17 @@
 	servers {
 		trusted_proxies static private_ranges
 	}
+	# Caddy's own log (errors such as a 502) also prints the request URI: the same redaction as the access logs.
+	log default {
+		output stderr
+		format filter {
+			request>uri multi_regexp {
+				regexp ^/join/.* /join/[redacted]
+				regexp \?.* ?[redacted]
+			}
+			request>headers>Referer delete
+		}
+	}
 }
 
 # Phones: POST /pub only, one login per phone. The Recorder user comes from the login, never from the request:
@@ -65,7 +76,11 @@
 			max_size 4KB
 		}
 		request_header -Authorization
-		reverse_proxy {{ family_map_accounts_ipv4 }}:{{ family_map_accounts_public_port }}
+		# Caddy takes the whole (at most 4 KB) body before passing it on, so a slow upload ties up Caddy, not one of
+		# the accounts service's few request slots.
+		reverse_proxy {{ family_map_accounts_ipv4 }}:{{ family_map_accounts_public_port }} {
+			request_buffers 4KB
+		}
 	}
 {% endif %}
 	handle {
