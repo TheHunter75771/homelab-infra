@@ -118,7 +118,11 @@ class MemberApp:
             raise OSError("busy")
         try:
             with urllib.request.urlopen(req, timeout=10) as r:    # the Recorder on the internal network
-                return r.status, r.read(RECORDER_MAX + 1)
+                raw = r.read(RECORDER_MAX + 1)
+                n = r.headers.get("Content-Length")
+                if n is not None and n.isdigit() and int(n) != len(raw) and len(raw) <= RECORDER_MAX:
+                    raise OSError("short answer")                  # cut off: never passed on as a 200
+                return r.status, raw
         finally:
             _RECORDER_SLOTS.release()
 
@@ -194,25 +198,7 @@ class MemberApp:
 
     def _unqueue(self, endpoints):
         """Drops queued pushes to these endpoints (a removed member's devices). Caller holds the lock."""
-        if not endpoints:
-            return
-        try:
-            names = os.listdir(self.outbox)
-        except OSError:
-            return
-        for n in names:
-            path = os.path.join(self.outbox, n)
-            try:
-                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                with os.fdopen(fd, "rb") as fh:
-                    ep = json.loads(fh.read(16384)).get("endpoint")
-            except (OSError, ValueError, AttributeError):
-                continue
-            if ep in endpoints:
-                try:
-                    os.unlink(path)
-                except OSError:
-                    pass
+        self.fa._drop_queued(self.outbox, endpoints)
 
     def map_link_token(self, user):
         """A new one-time map link for a member (older unused ones stop working). Caller holds the lock and saves."""
@@ -405,7 +391,7 @@ class MemberApp:
         try:
             st, raw = self.fetch("/api/0/last")
             rows = json.loads(raw) if st == 200 and len(raw) <= RECORDER_MAX else None
-        except (OSError, ValueError):
+        except Exception:     # OSError, http.client errors, bad JSON: the Recorder didn't answer properly
             rows = None
         if not isinstance(rows, list):
             return 502, {"error": "The map server didn't answer."}
@@ -433,15 +419,20 @@ class MemberApp:
             {"user": who, "device": DEVICE, "from": frm, "to": to, "format": "json"})
         if not _ANSWER_SLOTS.acquire(timeout=5):
             return 503, {"error": "Busy. Try again in a moment."}
+        handed = False
         try:
-            st, raw = self.fetch(path)
-        except OSError:
-            st, raw = 0, b""
-        # Passed through as the Recorder sent it (no parse and re-serialise: memory is tight).
-        if st != 200 or len(raw) > RECORDER_MAX or raw[:64].lstrip()[:1] != b"{":
-            _ANSWER_SLOTS.release()
-            return 502, {"error": "The map server didn't answer."}
-        return 200, Raw(raw, _ANSWER_SLOTS.release)
+            try:
+                st, raw = self.fetch(path)
+            except Exception:     # OSError, http.client errors (IncompleteRead, BadStatusLine...), anything
+                st, raw = 0, b""
+            # Passed through as the Recorder sent it (no parse and re-serialise: memory is tight).
+            if st != 200 or len(raw) > RECORDER_MAX or raw[:64].lstrip()[:1] != b"{":
+                return 502, {"error": "The map server didn't answer."}
+            handed = True
+            return 200, Raw(raw, _ANSWER_SLOTS.release)
+        finally:
+            if not handed:
+                _ANSWER_SLOTS.release()
 
     def _visible(self, user, fam, msg):
         """Only messages of the member's own family (a user name freed by a removal can't read old ones)."""

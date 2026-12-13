@@ -950,7 +950,8 @@ class App:
                     for k in ("sessions", "mapstart"):
                         for key in [key for key, v in s.get(k, {}).items() if v[0] == u]:
                             del s[k][key]
-                    s.get("subs", {}).pop(u, None)
+                    _drop_queued(os.path.join(os.path.dirname(self.store.path) or ".", "outbox"),
+                                 {x["endpoint"] for x in s.get("subs", {}).pop(u, [])})
                     if "messages" in s:
                         s["messages"] = [x for x in s["messages"] if x["from"] != u and x["to"] != u]
                 self.store.write_friends()
@@ -1028,6 +1029,29 @@ class App:
             for k, v in list(self.store.s["logins"].items()):
                 if v[0] == user:
                     del self.store.s["logins"][k]
+
+
+def _drop_queued(outbox, endpoints):
+    """Removes queued pushes (§18.13 outbox files) to these endpoints: a removed member's devices."""
+    if not endpoints:
+        return
+    try:
+        names = os.listdir(outbox)
+    except OSError:
+        return
+    for n in names:
+        path = os.path.join(outbox, n)
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as fh:
+                ep = json.loads(fh.read(16384)).get("endpoint")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if ep in endpoints:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
 
 
 def _ago(sec):

@@ -3586,7 +3586,8 @@ runs in both modes.
   and `to` in `YYYY-MM-DDTHH:MM:SS` at most 26 hours apart (400 otherwise; the page asks for one local day), and
   the service builds the Recorder query itself and passes the answer through unparsed. At most 2 Recorder calls at
   once, 2 MB per answer, and at most 4 answers held until written to the client (then 503), so members can't run
-  the container (which also checks phone logins) out of memory; `/m/families` is the member's
+  the container (which also checks phone logins) out of memory; any Recorder failure, a cut-off answer included
+  (shorter than its Content-Length), is 502 and frees its slot; `/m/families` is the member's
   family only; `/m/places` is the saved places and units, read only (no write path exists on this site: places and
   alert settings stay with the admin map). The accounts container reaches the Recorder on the internal network.
 - **Messages and pings:** `POST /m/send {to, kind, text}`: `to` is a family member (not oneself) or `"*"` (the

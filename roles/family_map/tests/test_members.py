@@ -215,6 +215,13 @@ class SignInTest(Base):
         self.assertNotIn("alex", self.store.s["subs"])
         self.assertEqual(self.m.messages("alex", "")[1]["messages"], [])
 
+    def test_removed_while_site_off_drops_queued_pushes(self):
+        self.assertEqual(self.m.push("alex", {"endpoint": APPLE, "p256dh": P256, "auth": AUTH})[0], 200)
+        self.m.send("sammy", {"to": "alex", "kind": "ping"})
+        self.app.members = None
+        self.app.admin_post("remove", {"user": "alex"})
+        self.assertEqual(os.listdir(self.dir / "outbox"), [])
+
     def test_stale_session_or_subscription_never_matches_a_new_member(self):
         c = self.signed_in("alex")
         self.assertEqual(self.m.push("alex", {"endpoint": APPLE, "p256dh": P256, "auth": AUTH})[0], 200)
@@ -279,6 +286,16 @@ class DataTest(Base):
         self.assertEqual((st, json.loads(data.data)), (200, {"data": [{"lat": 1, "lon": 2, "tst": 3}]}))
         for _ in range(6):                                              # slots come back after each answer
             self.m.locations("sammy", q)[1].release()
+        import http.client
+        def broken(path):
+            raise http.client.IncompleteRead(b"{")
+        self.m.fetch = broken
+        for _ in range(6):                                              # a failing Recorder doesn't leak slots
+            self.assertEqual(self.m.locations("sammy", q)[0], 502)
+        self.m.fetch = self.rec
+        st, data = self.m.locations("sammy", q)
+        data.release()
+        self.assertEqual(st, 200)
         self.assertEqual(self.rec.calls[-1], "/api/0/locations?user=alex&device=phone&from=2026-12-13T05%3A00%3A00"
                                              "&to=2026-12-14T05%3A00%3A00&format=json")
         n = len(self.rec.calls)
