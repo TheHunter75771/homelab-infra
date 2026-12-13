@@ -1,0 +1,13 @@
+{
+  "name": "Family map",
+  "short_name": "Family map",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#111821",
+  "theme_color": "#111821",
+  "icons": [
+    { "src": "apple-touch-icon.png", "sizes": "180x180", "type": "image/png" },
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

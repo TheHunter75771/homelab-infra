@@ -1,0 +1,59 @@
+---
+# §18.13 push sender: a long-running host service as the family map uid (after compose made the outbox).
+- name: Push | outbox and gone directories (family map uid)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ family_map_uid }}"
+    group: "{{ family_map_gid }}"
+    mode: "0700"
+  loop:
+    - "{{ family_map_accounts_dir }}/outbox"
+    - "{{ family_map_accounts_dir }}/gone"
+  when: family_map_members_enabled | bool
+
+- name: Push | service unit
+  ansible.builtin.template:
+    src: family-map-push.service.j2
+    dest: "{{ family_map_unit_dir }}/family-map-push.service"
+    owner: "{{ family_map_owner }}"
+    group: "{{ family_map_owner }}"
+    mode: "0644"
+    follow: false
+  when: family_map_members_enabled | bool
+  notify:
+    - Reload systemd for family map
+    - Restart family map push
+
+- name: Push | units loaded before the service starts
+  ansible.builtin.meta: flush_handlers
+
+- name: Push | the service is enabled and running
+  ansible.builtin.systemd_service:
+    name: family-map-push.service
+    enabled: true
+    state: "{{ 'restarted' if family_map_push_script is changed else 'started' }}"
+  when: family_map_members_enabled | bool and not ansible_check_mode
+
+- name: "Push | off: service stopped and disabled"
+  ansible.builtin.systemd_service:
+    name: family-map-push.service
+    enabled: false
+    state: stopped
+  register: family_map_push_stop
+  failed_when:
+    - family_map_push_stop is failed
+    - "'not found' not in (family_map_push_stop.msg | default('')) | lower"
+    - "'could not find' not in (family_map_push_stop.msg | default('')) | lower"
+  when: not family_map_members_enabled | bool
+
+- name: "Push | off: unit, script and member app removed (the key and accounts state are kept)"
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ family_map_unit_dir }}/family-map-push.service"
+    - "{{ family_map_push_bin }}"
+    - "{{ family_map_members_app }}"
+  when: not family_map_members_enabled | bool
+  notify: Reload systemd for family map

@@ -1,0 +1,14 @@
+---
+# Good inputs for test_family_map.yml (sample names and a throwaway bcrypt hash of "test").
+ansible_managed: "managed by test"
+test_hash: "$2a$14$ABCDEFGHIJKLMNOPQRSTUuabcdefghijklmnopqrstuvwxyz01234"
+family_map_phones:
+  - { user: alice, password_hash: "{{ test_hash }}" }
+  - { user: bob, password_hash: "{{ test_hash }}" }
+family_map_friends: { alice: [bob], bob: [alice] }
+family_map_web_user: admin
+family_map_web_password_hash: "{{ test_hash }}"
+family_map_alerts_enabled: true
+family_map_alert_users: [alice]
+family_map_alert_names: { alice: Ally }
+family_map_alerts_token: "test-token-not-real-0123456789abcdef"

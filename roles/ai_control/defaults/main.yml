@@ -87,6 +87,10 @@ ai_control_serve_port: 443
 # `http://127.0.0.1:<port>` that isn't AI Control's (preflight.yml refuses anything else).
 #   ai-box: [{port: 8443, mount: /, backend: "http://127.0.0.1:8097"}]
 ai_control_serve_extra_handlers: []
+# Extra handlers whose backend may be a non-loopback IPv4 (http://<a.b.c.d>:<port>, no path), named by port. Shared
+# with role mission_control and passed to role tailscale_serve. ai-box: [8448] (Open WebUI, published only on the
+# tailnet address; Noah's decision 2026-12-13). Default []: every extra must proxy to 127.0.0.1.
+ai_control_serve_remote_backend_ports: []
 
 # --- Local-access guard (Reviewer Q; README "Local-access guard") ---
 # S trusts the Tailscale-User-Login header that tailscale serve sets, and ai-box is Noah's node, so a connection that

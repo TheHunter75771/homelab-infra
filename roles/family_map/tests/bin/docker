@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Fake docker for the offline test: `docker network ls --quiet` lists the networks in $FAMILY_MAP_TEST_NETWORKS
+# (one "name subnet" per line), and `docker network inspect --format ...` prints those lines back.
+set -euo pipefail
+case "${1:-} ${2:-}" in
+  "network ls") cut -d' ' -f1 "$FAMILY_MAP_TEST_NETWORKS" ;;
+  "network inspect") cat "$FAMILY_MAP_TEST_NETWORKS" ;;
+  *) echo "fake docker: unexpected call: $*" >&2; exit 2 ;;
+esac

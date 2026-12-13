@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111821" media="(prefers-color-scheme: dark)">
+<title>Family map</title>
+<link rel="stylesheet" href="app.css">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Family map">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+</head>
+<body>
+<main class="app" id="app">
+  <aside class="a2hs" id="a2hs" hidden aria-labelledby="a2hsT">
+    <img src="apple-touch-icon.png" alt="" width="44" height="44">
+    <div><b id="a2hsT">Put the map on your Home Screen</b>
+      <ol><li>Tap <span class="shr" aria-label="Share"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M8 7l4-4 4 4"/><path d="M6 11H5v10h14V11h-1"/></svg></span> <b>Share</b> at the bottom of Safari.</li>
+      <li>Scroll down and tap <b>Add to Home Screen</b>, then <b>Add</b>.</li></ol>
+      <p>It opens full screen, like an app.</p></div>
+    <button class="x" id="a2hsX" aria-label="Hide this tip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+  </aside>
+  <section class="mapwrap" aria-label="Map">
+    <div class="map" id="map" tabindex="0" aria-label="Map. Drag to move, plus and minus to zoom."></div>
+    <div class="cross" id="cross" hidden aria-hidden="true"><span></span></div>
+    <p class="attrib">© <a href="https://www.openstreetmap.org/copyright" rel="noreferrer" target="_blank">OpenStreetMap</a> contributors</p>
+  </section>
+
+  <header class="bar">
+    <div class="brand"><img class="logo" src="icon.svg" alt=""><b>Family map</b></div>
+    <span class="live" id="live" role="status"><i aria-hidden="true"></i><span id="liveText">Connecting</span></span>
+    <a class="admin" href="#" id="adminLink" hidden>Accounts</a>
+  </header>
+
+  <div class="mapctl" role="group" aria-label="Map controls">
+    <button id="zin" aria-label="Zoom in"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+    <button id="zout" aria-label="Zoom out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+    <button id="fit" aria-label="Show everyone"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/><circle cx="12" cy="12" r="7.5"/></svg></button>
+    <button id="styleBtn" aria-label="Map style: standard"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2.5 8 12 13l9.5-5z"/><path d="m2.5 12 9.5 5 9.5-5"/><path d="m2.5 16 9.5 5 9.5-5"/></svg></button>
+  </div>
+
+  <div class="scrub" id="scrub" hidden>
+    <div class="scrubhd"><div class="who"><b id="scrubWho"></b><span id="scrubTime"></span></div><button id="closeHist" class="link">Done</button></div>
+    <div class="scrubrow"><button id="play" class="play" aria-label="Play the day">▶</button><input type="range" id="scrubR" min="0" max="0" value="0" aria-label="Replay position"></div>
+    <div class="stats" id="stats"></div>
+  </div>
+
+  <aside class="sheet" id="panel" aria-label="People, history and places">
+    <button class="grab" id="grab" aria-label="Show more of the list"><span aria-hidden="true"></span></button>
+    <div class="tabs" role="tablist">
+      <button role="tab" id="tPeople" aria-selected="true" aria-controls="people">People</button>
+      <button role="tab" id="tHist" aria-selected="false" aria-controls="hist">Timeline</button>
+      <button role="tab" id="tPlaces" aria-selected="false" aria-controls="places">Places</button>
+      <button role="tab" id="tMsg" aria-selected="false" aria-controls="msgs" hidden>Messages<span class="badge" id="unread" hidden></span></button>
+    </div>
+    <div class="sheetbody">
+      <div id="people" role="tabpanel" aria-labelledby="tPeople">
+        <div id="peopleView">
+          <div class="fams" id="fams" role="group" aria-label="Show a family" hidden></div>
+          <ul class="people" id="peopleList"></ul>
+          <p class="empty" id="empty" hidden>Nobody here has shared a location yet. Once someone sets up OwnTracks, they appear here within a minute.</p>
+        </div>
+        <div class="detail" id="detail" hidden></div>
+      </div>
+      <div id="hist" role="tabpanel" aria-labelledby="tHist" hidden>
+        <div class="pick">
+          <label for="hWho">Person</label><select id="hWho"></select>
+          <label for="hDay">Day</label><input type="date" id="hDay">
+        </div>
+        <div class="dayrow"><button class="ghost" id="hPrev" aria-label="Day before">‹</button><button class="primary" id="hShow">Show the day</button><button class="ghost" id="hNext" aria-label="Day after">›</button></div>
+        <p class="hint" id="hMsg" role="status">Each day is kept for 30 days.</p>
+        <div id="tlWrap" hidden><ul class="timeline" id="timeline"></ul></div>
+      </div>
+      <div id="places" role="tabpanel" aria-labelledby="tPlaces" hidden>
+        <div id="placesView">
+          <button class="primary adminonly" id="addPlace">Add a place</button>
+          <ul class="plist" id="placeList"></ul>
+          <p class="empty" id="placesEmpty" hidden>No places yet. <span class="adminonly">Add Home, Work or School, and you'll see who's there at a glance and get an alert when someone arrives or leaves.</span><span class="memberonly">Your family admin adds places like Home and Work, and they show up here.</span></p>
+          <form class="alerts adminonly" id="alertsForm">
+            <h3>Alerts</h3>
+            <div class="seg" role="radiogroup" aria-label="Speed in">
+              <label><input type="radio" name="units" value="mph"> mph</label>
+              <label><input type="radio" name="units" value="kmh"> km/h</label>
+            </div>
+            <label for="aSpeed">Speeding alert above <span id="aSpeedUnit">mph</span></label>
+            <input id="aSpeed" name="speed" type="number" min="0" max="200" inputmode="numeric">
+            <label for="aBatt">Low battery alert at (%)</label>
+            <input id="aBatt" name="battery" type="number" min="0" max="50" inputmode="numeric">
+            <p class="hint">0 turns an alert off. Alerts go to you, for people who have alerts on.</p>
+            <button class="primary" type="submit">Save alerts</button>
+            <p class="hint" id="aMsg" role="status"></p>
+          </form>
+        </div>
+        <form class="editor" id="editor" hidden>
+          <button class="back" type="button" id="edBack">‹ Places</button>
+          <h2 id="edTitle">New place</h2>
+          <p class="hint">Move the map to put the pin on the spot.</p>
+          <div class="jump" id="edJump" role="group" aria-label="Put it where someone is"></div>
+          <label for="edName">Name</label>
+          <input id="edName" maxlength="32" required placeholder="Home, Work, School">
+          <fieldset class="icons" id="edIcons"><legend>Icon</legend></fieldset>
+          <label for="edR">Size: <b id="edRText"></b></label>
+          <input id="edR" type="range" min="50" max="2000" step="10">
+          <div class="edacts"><button class="primary" type="submit">Save place</button><button class="ghost danger" type="button" id="edDel" hidden>Delete</button></div>
+          <p class="hint" id="edMsg" role="status"></p>
+        </form>
+      </div>
+      <div id="msgs" role="tabpanel" aria-labelledby="tMsg" hidden>
+        <div class="chats" id="chats" role="group" aria-label="Conversation"></div>
+        <ul class="thread" id="thread"></ul>
+        <p class="empty" id="threadEmpty">No messages yet. Say hi, or send a ping to check in.</p>
+        <div class="quick" id="quick" role="group" aria-label="Quick messages"></div>
+        <form class="compose" id="compose">
+          <input id="mText" maxlength="300" autocomplete="off" enterkeyhint="send" placeholder="Message" aria-label="Message">
+          <button class="primary" id="mSend">Send</button>
+        </form>
+        <div class="pushbox" id="pushBox" hidden><p id="pushText"></p><button class="ghost" type="button" id="pushBtn">Turn on notifications</button></div>
+        <p class="me" id="meLine"><span id="meName"></span><button class="link" type="button" id="signOut">Sign out</button></p>
+      </div>
+    </div>
+  </aside>
+
+  <div class="gate" id="gate" hidden role="dialog" aria-modal="true" aria-labelledby="gateT">
+    <form class="gatecard" id="gateForm">
+      <img src="icon.svg" alt="" width="56" height="56">
+      <h1 id="gateT">Sign in to the family map</h1>
+      <p class="hint" id="gateText">Use the user name you picked when you joined, and your map password.</p>
+      <div id="gUserRow"><label for="gUser">User name</label><input id="gUser" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="16"></div>
+      <label for="gPw">Password</label><input id="gPw" type="password" autocomplete="current-password" maxlength="128">
+      <div id="gPw2Row" hidden><label for="gPw2">Type it again</label><input id="gPw2" type="password" autocomplete="new-password" maxlength="128"></div>
+      <button class="primary" id="gBtn">Sign in</button>
+      <p class="hint err" id="gMsg" role="status"></p>
+      <p class="hint" id="gHelp">Forgot it? Ask whoever runs the map for a new map link.</p>
+    </form>
+  </div>
+</main>
+<script src="segment.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

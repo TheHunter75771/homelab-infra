@@ -238,6 +238,44 @@
               - {port: 8443, mount: /, backend: "http://127.0.0.1:8097"}
               - {port: 8443, mount: /, backend: "http://127.0.0.1:8097"}
           task: "Preflight | the extra serve handlers keep off AI Control's origin and proxy to loopback ports"
+        - name: a non-loopback extra on a port not named remote
+          vars: {ai_control_serve_extra_handlers: [{port: 8448, mount: /, backend: "http://192.0.2.10:8080"}]}
+          task: "Preflight | the extra serve handlers keep off AI Control's origin and proxy to loopback ports"
+        - name: a remote port that no extra uses
+          vars:
+            ai_control_serve_extra_handlers: [{port: 8443, mount: /, backend: "http://127.0.0.1:8097"}]
+            ai_control_serve_remote_backend_ports: [8448]
+          task: "Preflight | the extra serve handlers keep off AI Control's origin and proxy to loopback ports"
+        - name: a named remote extra with a path
+          vars:
+            ai_control_serve_extra_handlers: [{port: 8448, mount: /, backend: "http://192.0.2.10:8080/x"}]
+            ai_control_serve_remote_backend_ports: [8448]
+          task: "Preflight | the extra serve handlers keep off AI Control's origin and proxy to loopback ports"
+        - name: a named remote extra, port over 65535
+          vars:
+            ai_control_serve_extra_handlers: [{port: 8448, mount: /, backend: "http://192.0.2.10:99999"}]
+            ai_control_serve_remote_backend_ports: [8448]
+          task: "Preflight | the extra serve handlers keep off AI Control's origin and proxy to loopback ports"
+        - name: a named remote extra, 0.0.0.0 on AI Control's listen port
+          vars:
+            ai_control_serve_extra_handlers: [{port: 8448, mount: /, backend: "http://0.0.0.0:8095"}]
+            ai_control_serve_remote_backend_ports: [8448]
+          task: "Preflight | the extra serve handlers keep off AI Control's origin and proxy to loopback ports"
+        - name: a named remote extra, 127.0.0.2
+          vars:
+            ai_control_serve_extra_handlers: [{port: 8448, mount: /, backend: "http://127.0.0.2:8080"}]
+            ai_control_serve_remote_backend_ports: [8448]
+          task: "Preflight | the extra serve handlers keep off AI Control's origin and proxy to loopback ports"
+        - name: a named remote extra, userinfo
+          vars:
+            ai_control_serve_extra_handlers: [{port: 8448, mount: /, backend: "http://a@192.0.2.10:8080"}]
+            ai_control_serve_remote_backend_ports: [8448]
+          task: "Preflight | the extra serve handlers keep off AI Control's origin and proxy to loopback ports"
+        - name: remote ports a string
+          vars:
+            ai_control_serve_extra_handlers: [{port: 8448, mount: /, backend: "http://192.0.2.10:8080"}]
+            ai_control_serve_remote_backend_ports: "8448"
+          task: "Preflight | the extra serve handlers keep off AI Control's origin and proxy to loopback ports"
         - name: an extra without a port
           vars: {ai_control_serve_extra_handlers: [{mount: /, backend: "http://127.0.0.1:8097"}]}
           task: "Preflight | the extra serve handlers keep off AI Control's origin and proxy to loopback ports"

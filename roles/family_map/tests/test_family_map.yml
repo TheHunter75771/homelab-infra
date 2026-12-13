@@ -1,0 +1,264 @@
+---
+# Offline test for role family_map (no root, no Docker): preflight passes on good inputs and refuses bad ones,
+# and the templates render with what the contract (§18) requires. Run through tests/run.sh.
+- name: Family map offline test
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - ../../../inventory/group_vars/all/versions.yml
+    - ../defaults/main.yml
+    - ../vars/main.yml
+    # Last, so the test's people override the role's empty defaults (vars_files beat play vars).
+    - test_vars.yml
+  tasks:
+    - name: Good inputs pass preflight
+      ansible.builtin.include_tasks: ../tasks/preflight.yml
+
+    - name: Render the templates
+      ansible.builtin.set_fact:
+        caddyfile: "{{ lookup('template', '../templates/Caddyfile.j2') }}"
+        compose: "{{ lookup('template', '../templates/compose.yaml.j2') | from_yaml }}"
+        nginx: "{{ lookup('template', '../templates/nginx.conf.j2') }}"
+        unit: "{{ lookup('template', '../templates/family-map-prune.service.j2') }}"
+        alerts_unit: "{{ lookup('template', '../templates/family-map-alerts.service.j2') }}"
+
+    - name: Write the Caddyfile for run.sh's caddy validate (when a caddy binary is available)
+      ansible.builtin.copy:
+        content: "{{ caddyfile }}"
+        dest: "{{ test_tmp }}/Caddyfile"
+        mode: "0600"
+
+    - name: Write the Caddyfile with the optional Tailscale login check, for proxy_check.sh
+      vars:
+        family_map_web_tailscale_login: noah@example.test
+      ansible.builtin.copy:
+        content: "{{ lookup('template', '../templates/Caddyfile.j2') }}"
+        dest: "{{ test_tmp }}/Caddyfile-ts"
+        mode: "0600"
+
+    - name: The compose file holds the contract
+      vars:
+        s: "{{ compose.services }}"
+      ansible.builtin.assert:
+        that:
+          - s.keys() | sort == ['frontend', 'proxy', 'recorder']
+          - s.recorder.ports is not defined and s.frontend.ports is not defined
+          - s.proxy.ports | sort == ['127.0.0.1:8086:8086', '127.0.0.1:8087:8087']
+          - s.values() | rejectattr('read_only', 'sameas', true) | list == []
+          - s.values() | map(attribute='cap_drop') | unique | list == [['ALL']]
+          - s.recorder.cap_add is not defined and s.frontend.cap_add is not defined
+          - s.proxy.cap_add == ['NET_BIND_SERVICE']
+          - s.values() | map(attribute='security_opt') | unique | list == [['no-new-privileges:true']]
+          - s.recorder.user == '10210:10210' and s.proxy.user == '10210:10210' and s.frontend.user == '101:101'
+          - "'--norevgeo' in s.recorder.command and s.recorder.command[:2] == ['--port', '0']"
+          - "'--quiet' in s.recorder.command"
+          - s.values() | map(attribute='image') | list | reject('search', '@sha256:[0-9a-f]{64}$') | list == []
+          - compose.networks.familymap.ipam.config[0].subnet == '172.29.17.0/28'
+          - compose.networks.familymap.internal is sameas true
+          - compose.networks.familymap.driver_opts['com.docker.network.bridge.gateway_mode_ipv4'] == 'isolated'
+          - compose.networks['familymap-pub'].internal is not defined
+          - compose.networks['familymap-pub'].ipam.config[0].subnet == '172.29.17.16/28'
+          - s.recorder.networks.keys() | list == ['familymap'] and s.frontend.networks.keys() | list == ['familymap']
+          - s.proxy.networks.keys() | sort == ['familymap', 'familymap-pub']
+          - s.proxy.cpus is defined
+          - s.proxy.tmpfs | select('match', '^/(data|config):') | list | length == 2
+          - s.recorder.tmpfs | select('match', '^/config:') | list | length == 1
+        quiet: true
+
+    - name: The Caddyfile pins the user to the login and exposes only POST /pub
+      ansible.builtin.assert:
+        that:
+          - caddyfile is search('admin off')
+          - caddyfile is search('auto_https off')
+          - caddyfile is search('method POST\n\s+path /pub\n')
+          - caddyfile is search('request_header X-Limit-U \{http\.auth\.user\.id\}')
+          - caddyfile is search('request_header X-Limit-D phone')
+          - caddyfile is search('-u\n\s+-d\n')
+          - caddyfile is search('request_header -Authorization')
+          - caddyfile is search('\n\t\t\talice ' ~ test_hash | regex_escape ~ '\n\t\t\tbob ')
+          - caddyfile is search('handle \{\n\s+respond 404')
+          - caddyfile is not search('hunter2')
+          - caddyfile is not search('Tailscale-User-Login')
+        quiet: true
+
+    - name: The nginx config and the prune unit
+      ansible.builtin.assert:
+        that:
+          - nginx is search('pid /tmp/nginx.pid;')
+          - nginx is search('listen 8080;')
+          - nginx is search('server 172.29.17.2:8083;')
+          - nginx is not search('\buser\s')
+          - unit is search('User=10210')
+          - unit is search('--days 30')
+          - unit is search('PrivateNetwork=yes')
+          - unit is search('ReadWritePaths=-/srv/family-map/store/rec\n')
+        quiet: true
+
+    - name: The alerts unit and config
+      ansible.builtin.assert:
+        that:
+          - alerts_unit is search('User=10210')
+          - alerts_unit is search('IPAddressDeny=any\nIPAddressAllow=localhost\n')
+          - alerts_unit is search('ProtectSystem=strict')
+          - alerts_unit is not search('ReadWritePaths')
+          - alerts_unit is search('--max-age 900 --interval 15')
+          - alerts_unit is search('Environment=TZ=America/New_York\n')
+          - family_map_alerts_config.url == 'http://127.0.0.1:8097/api/notify'
+          - family_map_alerts_config.token_file == '/etc/family-map/alerts-token'
+          - family_map_alerts_config.users == ['alice']
+          - family_map_alerts_config.names.alice == 'Ally' and family_map_alerts_config.names | length == 1
+          - family_map_alerts_config.keys() | sort == ['names', 'token_file', 'url', 'users']
+        quiet: true
+
+    - name: The rendered alerts config passes the daemon's own check
+      ansible.builtin.copy:
+        content: "{{ family_map_alerts_config | combine({'token_file': test_tmp ~ '/alerts-token'}) | to_nice_json }}"
+        dest: "{{ test_tmp }}/alerts.json"
+        mode: "0600"
+
+    - name: Token for the daemon check
+      ansible.builtin.copy:
+        content: "{{ family_map_alerts_token }}\n"
+        dest: "{{ test_tmp }}/alerts-token"
+        mode: "0600"
+      no_log: true
+
+    - name: Daemon --check
+      ansible.builtin.command:
+        argv: [python3, "{{ playbook_dir }}/../files/family_map_alerts.py", --check, --config,
+               "{{ test_tmp }}/alerts.json", --store, "{{ test_tmp }}"]
+      changed_when: false
+
+    - name: Accounts on | preflight passes with no static phones
+      ansible.builtin.include_tasks: ../tasks/preflight.yml
+      vars: &acc
+        family_map_accounts_enabled: true
+        family_map_accounts_public_url: https://box.example.ts.net:8451/pub
+        family_map_phones: []
+        family_map_friends: {}
+
+    - name: Accounts on | render
+      vars: *acc
+      ansible.builtin.set_fact:
+        acc_caddyfile: "{{ lookup('template', '../templates/Caddyfile.j2') }}"
+        acc_compose: "{{ lookup('template', '../templates/compose.yaml.j2') | from_yaml }}"
+        acc_sync_unit: "{{ lookup('template', '../templates/family-map-friends-sync.service.j2') }}"
+
+    - name: Accounts on | the contract
+      ansible.builtin.assert:
+        that:
+          - acc_compose.services.accounts.image == images.python_base
+          - acc_compose.services.accounts.read_only is sameas true
+          - acc_compose.services.accounts.cap_drop == ['ALL']
+          - acc_compose.services.accounts.ports is not defined
+          - acc_compose.services.accounts.networks.keys() | list == ['familymap']
+          - acc_compose.services.accounts.user == '10210:10210'
+          - "'https://box.example.ts.net:8451/pub' in acc_compose.services.accounts.command"
+          - acc_compose.services.proxy.depends_on.accounts.condition == 'service_healthy'
+          - acc_caddyfile is search('forward_auth 172\.29\.17\.5:8090')
+          - acc_caddyfile is search('copy_headers X-FM-User')
+          - acc_caddyfile is search('request_header -X-FM-User')
+          - acc_caddyfile is not search('basic_auth \{\n\t\t\talice')
+          - acc_caddyfile is search('\n:8088 \{')
+          - acc_caddyfile is search('request_header X-FM-Admin \{file\./run/family-map/admin\.key\}')
+          - acc_caddyfile is search('reverse_proxy 172\.29\.17\.5:8091')
+          - acc_caddyfile is not search('reverse_proxy @accounts')
+          - acc_caddyfile is search('multi_regexp')
+          - acc_caddyfile is search('rewrite \* /admin/families\.json')
+          - caddyfile is search('respond @fam `\{"families"')
+          - "'127.0.0.1:8088:8088' in acc_compose.services.proxy.ports"
+          - acc_compose.services.proxy.ports | length == 3
+          - "'/run/family-map/admin.key' in acc_compose.services.accounts.command"
+          - (acc_compose.services.proxy.volumes | selectattr('target', '==', '/run/family-map/admin.key')
+             | map(attribute='read_only') | list) == [true]
+          - (acc_compose.services.accounts.volumes | selectattr('target', '==', '/run/family-map/admin.key')
+             | map(attribute='read_only') | list) == [true]
+          - compose.services.proxy.ports | length == 2
+          - compose.services.proxy.volumes | length == 2
+          - (compose.services.proxy.volumes | selectattr('target', '==', '/srv/web') | map(attribute='read_only') | list) == [true]
+          - caddyfile is search('path /api/0/last /api/0/locations')
+          - caddyfile is search('rewrite @last /api/0/last\n')
+          - caddyfile is search('rewrite @locations /api/0/locations\n')
+          - caddyfile is search('header_down -Cache-Control')
+          - caddyfile is search("script-src 'self'")
+          - caddyfile is not search('reverse_proxy 172\.29\.17\.3:8080')
+          - acc_caddyfile is search('/join/\[redacted\]')
+          - acc_sync_unit is search('--uid 10210')
+          - caddyfile is not search('forward_auth')
+          - compose.services.accounts is not defined
+        quiet: true
+
+    - name: Members on | preflight passes
+      ansible.builtin.include_tasks: ../tasks/preflight.yml
+      vars: &mem
+        family_map_accounts_enabled: true
+        family_map_accounts_public_url: https://box.example.ts.net:8451/pub
+        family_map_phones: []
+        family_map_friends: {}
+        family_map_members_enabled: true
+        family_map_member_url: https://box.example.ts.net:8454
+        family_map_push_subject: mailto:someone@example.com
+        family_map_push_python: "{{ playbook_dir }}/bin/fake-venv-python"
+
+    - name: Members on | render
+      vars: *mem
+      ansible.builtin.set_fact:
+        mem_caddyfile: "{{ lookup('template', '../templates/Caddyfile.j2') }}"
+        mem_compose: "{{ lookup('template', '../templates/compose.yaml.j2') | from_yaml }}"
+        mem_unit: "{{ lookup('template', '../templates/family-map-push.service.j2') }}"
+
+    - name: Members on | the contract (§18.13)
+      ansible.builtin.assert:
+        that:
+          - "'127.0.0.1:8089:8089' in mem_compose.services.proxy.ports"
+          - mem_compose.services.proxy.ports | length == 4
+          - mem_compose.services.accounts.ports is not defined
+          - "'--member-port' in mem_compose.services.accounts.command"
+          - "'https://box.example.ts.net:8454' in mem_compose.services.accounts.command"
+          - "'http://172.29.17.2:8083' in mem_compose.services.accounts.command"
+          - (mem_compose.services.accounts.volumes | selectattr('target', '==', '/app/family_members.py')
+             | map(attribute='read_only') | list) == [true]
+          - (mem_compose.services.accounts.volumes | selectattr('target', '==', '/run/family-map/vapid-public')
+             | map(attribute='read_only') | list) == [true]
+          - mem_caddyfile is search('\n:8089 \{')
+          - mem_caddyfile is search("manifest-src 'self'; worker-src 'self'")
+          - mem_caddyfile is search('rewrite \* /m/last\n')
+          - mem_caddyfile is search('rewrite \* /m/locations\n')
+          - mem_caddyfile is search('reverse_proxy 172\.29\.17\.5:8092')
+          - mem_caddyfile is search('"member". true')
+          - mem_unit is search('User=10210')
+          - mem_unit is search('IPAddressDeny=localhost')
+          - mem_unit is search('IPAddressAllow=127\.0\.0\.53/32')
+          - mem_unit is search('ReadWritePaths=/srv/family-map/accounts/outbox /srv/family-map/accounts/gone')
+          - mem_unit is search('/opt/mission-control/venv/bin/python3|fake-venv-python')
+          - acc_caddyfile is not search(':8089')
+          - "'--member-port' not in acc_compose.services.accounts.command"
+        quiet: true
+
+    - name: Members on | Caddyfile for run.sh's member check
+      ansible.builtin.copy:
+        content: "{{ mem_caddyfile }}"
+        dest: "{{ test_tmp }}/Caddyfile-mem"
+        mode: "0600"
+
+    - name: Classic web map | render
+      ansible.builtin.set_fact:
+        cl_caddyfile: "{{ lookup('template', '../templates/Caddyfile.j2') }}"
+        cl_compose: "{{ lookup('template', '../templates/compose.yaml.j2') | from_yaml }}"
+      vars:
+        family_map_web_ui: classic
+
+    - name: Classic web map | the stock frontend, no web view files
+      ansible.builtin.assert:
+        that:
+          - cl_caddyfile is search('reverse_proxy 172\.29\.17\.3:8080')
+          - cl_caddyfile is not search('/srv/web')
+          - cl_caddyfile is not search('/api/0/last')
+          - cl_compose.services.proxy.volumes | selectattr('target', '==', '/srv/web') | list | length == 0
+        quiet: true
+
+    - name: Accounts on | Caddyfile for run.sh's proxy check
+      ansible.builtin.copy:
+        content: "{{ acc_caddyfile }}"
+        dest: "{{ test_tmp }}/Caddyfile-acc"
+        mode: "0600"

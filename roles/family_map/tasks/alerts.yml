@@ -1,0 +1,96 @@
+---
+# §18.8 arrive and leave alerts: a long-running host service as the family map uid. It reads the store, talks only
+# to Mission Control on loopback, and holds its token in a root-owned file only its group can read.
+- name: Alerts | the script
+  ansible.builtin.copy:
+    src: family_map_alerts.py
+    dest: "{{ family_map_alerts_bin }}"
+    owner: "{{ family_map_owner }}"
+    group: "{{ family_map_owner }}"
+    mode: "0755"
+    follow: false
+  when: family_map_alerts_enabled | bool
+  notify: Restart family map alerts
+
+- name: Alerts | config directory
+  ansible.builtin.file:
+    path: "{{ family_map_alerts_dir }}"
+    state: directory
+    owner: "{{ family_map_owner }}"
+    group: "{{ family_map_gid }}"
+    mode: "0750"
+  when: family_map_alerts_enabled | bool
+
+- name: Alerts | token (vault)
+  ansible.builtin.copy:
+    content: "{{ family_map_alerts_token }}\n"
+    dest: "{{ family_map_alerts_dir }}/alerts-token"
+    owner: "{{ family_map_owner }}"
+    group: "{{ family_map_gid }}"
+    mode: "0640"
+    follow: false
+  no_log: true
+  diff: false
+  when: family_map_alerts_enabled | bool
+  notify: Restart family map alerts
+
+- name: Alerts | config
+  ansible.builtin.copy:
+    content: "{{ family_map_alerts_config | to_nice_json }}\n"
+    dest: "{{ family_map_alerts_dir }}/alerts.json"
+    owner: "{{ family_map_owner }}"
+    group: "{{ family_map_gid }}"
+    mode: "0640"
+    follow: false
+  when: family_map_alerts_enabled | bool
+  notify: Restart family map alerts
+
+- name: Alerts | service unit
+  ansible.builtin.template:
+    src: family-map-alerts.service.j2
+    dest: "{{ family_map_unit_dir }}/family-map-alerts.service"
+    owner: "{{ family_map_owner }}"
+    group: "{{ family_map_owner }}"
+    mode: "0644"
+    follow: false
+  when: family_map_alerts_enabled | bool
+  notify:
+    - Reload systemd for family map
+    - Restart family map alerts
+
+- name: Alerts | units loaded before the service starts
+  ansible.builtin.meta: flush_handlers
+
+- name: Alerts | the service is enabled and running
+  ansible.builtin.systemd_service:
+    name: family-map-alerts.service
+    enabled: true
+    state: started
+  # In check mode on a host where alerts were just turned on, the unit file isn't written yet.
+  when: family_map_alerts_enabled | bool and not ansible_check_mode
+
+# Turned off: stop it and remove what it holds (the token above all). Absent units are fine.
+- name: "Alerts | off: service stopped and disabled"
+  ansible.builtin.systemd_service:
+    name: family-map-alerts.service
+    enabled: false
+    state: stopped
+  register: family_map_alerts_stop
+  failed_when:
+    - family_map_alerts_stop is failed
+    - "'not found' not in (family_map_alerts_stop.msg | default('')) | lower"
+    - "'could not find' not in (family_map_alerts_stop.msg | default('')) | lower"
+  when: not family_map_alerts_enabled | bool
+
+- name: "Alerts | off: files removed"
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ family_map_unit_dir }}/family-map-alerts.service"
+    - "{{ family_map_alerts_dir }}/alerts-token"
+    - "{{ family_map_alerts_dir }}/alerts.json"
+    - "{{ family_map_alerts_bin }}"
+    - "{{ family_map_alerts_dir }}"
+  when: not family_map_alerts_enabled | bool
+  notify: Reload systemd for family map

@@ -1,0 +1,203 @@
+---
+# Role inputs, checked before anything is written.
+- name: Preflight | role docker's defaults (container range, pools, avoid list)
+  ansible.builtin.include_vars:
+    file: "{{ family_map_docker_defaults_file }}"
+    name: family_map_docker_role_defaults
+
+- name: Preflight | images pinned by tag and digest (versions.yml)
+  ansible.builtin.assert:
+    that:
+      - images.owntracks_recorder is defined
+      - images.owntracks_recorder is match('^owntracks/recorder:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}\Z')
+      - images.owntracks_frontend is defined
+      - images.owntracks_frontend is match('^owntracks/frontend:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}\Z')
+      - images.caddy is defined
+      - images.caddy is match('^caddy:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}\Z')
+    fail_msg: images.owntracks_recorder, images.owntracks_frontend and images.caddy must be name:tag@sha256:<digest> in versions.yml.
+    quiet: true
+
+- name: Preflight | layout, ports and ids
+  ansible.builtin.assert:
+    that:
+      - family_map_dir is abs
+      - family_map_publish_host == '127.0.0.1'
+      - family_map_network is match('^[a-z][a-z0-9-]{0,30}$')
+      - family_map_bridge_name is match('^[a-z][a-z0-9-]{0,14}$')
+      - family_map_pub_network is match('^[a-z][a-z0-9-]{0,30}$')
+      - family_map_pub_bridge_name is match('^[a-z][a-z0-9-]{0,14}$')
+      - family_map_pub_network != family_map_network and family_map_pub_bridge_name != family_map_bridge_name
+      - family_map_uid | int > 999 and family_map_gid | int > 999
+      - family_map_frontend_uid | int > 0 and family_map_frontend_gid | int > 0
+      - ([family_map_recorder_port, family_map_frontend_port, family_map_phone_port, family_map_web_port]
+         | map('int') | select('gt', 1023) | select('lt', 65536) | list | length) == 4
+      - ([family_map_phone_publish_port, family_map_web_publish_port] | map('int') | unique | list | length) == 2
+      - ([family_map_phone_port, family_map_web_port] | map('int') | unique | list | length) == 2
+      - family_map_retention_days | int >= 1
+      - family_map_web_ui in ['family', 'classic']
+    fail_msg: >-
+      Check the family_map inputs: absolute dir, loopback-only publish, plain network and bridge names, a system-range-free
+      uid/gid above 999, container ports 1024-65535, distinct ports, retention of at least one day.
+    quiet: true
+
+# People: one login per phone, valid Recorder names, bcrypt hashes only (never a plain password), friends that exist.
+- name: Preflight | phone logins and the web map login
+  ansible.builtin.assert:
+    that:
+      - family_map_phones is sequence and family_map_phones is not string
+      - (family_map_phones | length > 0) != (family_map_accounts_enabled | bool)
+      - family_map_phones | rejectattr('user', 'defined') | list | length == 0
+      - family_map_phones | map(attribute='user') | reject('family_map_user') | list | length == 0
+      - family_map_phones | map(attribute='user') | unique | list | length == family_map_phones | length
+      - family_map_phones | rejectattr('password_hash', 'defined') | list | length == 0
+      - family_map_phones | map(attribute='password_hash') | reject('match', '^\$2[aby]\$1[0-4]\$[./A-Za-z0-9]{53}\Z') | list | length == 0
+      - family_map_friends is mapping
+      - family_map_web_user is family_map_user
+      - family_map_web_password_hash is match('^\$2[aby]\$1[0-4]\$[./A-Za-z0-9]{53}\Z')
+      - family_map_web_tailscale_login is string and family_map_web_tailscale_login is not search('[\s"\\{}]')
+    fail_msg: >-
+      family_map_phones must list at least one {user, password_hash} (and be empty when family_map_accounts_enabled):
+      users are a lower-case letter then letters or digits (at most 32), unique; every hash is bcrypt (cost 10-14)
+      from `caddy hash-password`, never a plain password. The web map needs family_map_web_user and
+      family_map_web_password_hash the same way. Hashes live in the vault.
+    quiet: true
+  no_log: true
+
+- name: Preflight | the friends lists name declared phones only
+  ansible.builtin.set_fact:
+    family_map_friends_checked: "{{ family_map_friends_lines }}"
+
+- name: Preflight | both pinned networks fit role docker's address plan and don't overlap each other
+  vars:
+    family_map_net_issues: >-
+      {{ (family_map_subnet | family_map_net_problems(family_map_gateway,
+          [family_map_recorder_ipv4, family_map_frontend_ipv4, family_map_proxy_ipv4]
+          + ([family_map_accounts_ipv4] if family_map_accounts_enabled | bool else []),
+          family_map_docker_container_range, family_map_docker_pools, family_map_docker_avoid))
+         + (family_map_pub_subnet | family_map_net_problems(family_map_pub_gateway, [family_map_pub_proxy_ipv4],
+          family_map_docker_container_range, family_map_docker_pools, family_map_docker_avoid + [family_map_subnet])) }}
+  ansible.builtin.assert:
+    that: family_map_net_issues | length == 0
+    fail_msg: "{{ family_map_net_issues | join('; ') }}"
+    quiet: true
+
+- name: Preflight | subnets of the Docker networks on the host
+  ansible.builtin.shell:
+    cmd: |
+      set -o pipefail
+      docker network ls --quiet | xargs --no-run-if-empty docker network inspect \
+        --format '{% raw %}{{.Name}} {{range .IPAM.Config}}{{.Subnet}} {{end}}{% endraw %}'
+    executable: /bin/bash
+  register: family_map_host_networks
+  changed_when: false
+  check_mode: false
+
+- name: Preflight | no existing Docker network overlaps the pinned subnets
+  vars:
+    family_map_host_overlaps: >-
+      {{ (family_map_subnet | family_map_network_overlaps(family_map_host_networks.stdout_lines, family_map_network))
+         + (family_map_pub_subnet | family_map_network_overlaps(family_map_host_networks.stdout_lines,
+            family_map_pub_network)) }}
+  ansible.builtin.assert:
+    that: family_map_host_overlaps | length == 0
+    fail_msg: >-
+      A family map subnet overlaps existing Docker networks: {{ family_map_host_overlaps | join(', ') }}. Pick another /28
+      (the subnet, its gateway and its container addresses).
+    quiet: true
+
+# The off path deletes this directory recursively, so it is held to its own name whether alerts are on or off.
+- name: Preflight | alerts directory is the family map's own
+  ansible.builtin.assert:
+    that: family_map_alerts_dir is match('^/etc/family-map\Z')
+    fail_msg: family_map_alerts_dir must stay /etc/family-map (turning alerts off removes it).
+    quiet: true
+
+# §18.8: alerts only for phones that exist and whose owner agreed; Mission Control on loopback only.
+- name: Preflight | alerts settings
+  ansible.builtin.assert:
+    that:
+      - family_map_alert_users is sequence and family_map_alert_users is not string
+      - family_map_alert_users | length > 0
+      - family_map_accounts_enabled | bool or family_map_alert_users | difference(family_map_users) | length == 0
+      - family_map_alert_users | reject('family_map_user') | list | length == 0
+      - family_map_alert_users | unique | length == family_map_alert_users | length
+      - family_map_alert_names is mapping
+      - family_map_alert_names.keys() | difference(family_map_alert_users) | length == 0
+      - family_map_alert_names.values() | reject('family_map_alert_name') | list | length == 0
+      - family_map_alerts_url is match('^http://(127\.0\.0\.1|\[::1\]):[0-9]{1,5}/api/notify\Z')
+      - family_map_alerts_max_age_seconds | int >= 60 and family_map_alerts_max_age_seconds | int <= 86400
+      - family_map_alerts_interval_seconds | int >= 2 and family_map_alerts_interval_seconds | int <= 300
+      - family_map_alerts_bin is abs
+      - family_map_alerts_timezone is match('^[A-Za-z_]+(/[A-Za-z0-9_+-]+)+\Z')
+    fail_msg: >-
+      With family_map_alerts_enabled, family_map_alert_users must list declared phones (each person agreed), once
+      each; family_map_alert_names maps some of them to 1-24 printable characters (no double spaces or spaces at
+      the ends); the URL is Mission Control on
+      loopback (http://127.0.0.1:<port>/api/notify); max age 60-86400 s, interval 2-300 s; the time zone an
+      Area/City name such as America/New_York.
+    quiet: true
+  when: family_map_alerts_enabled | bool
+
+- name: Preflight | alerts token (vault)
+  ansible.builtin.assert:
+    that:
+      - family_map_alerts_token is string
+      - family_map_alerts_token is match('^[\x21-\x7e]{32,256}\Z')
+    fail_msg: >-
+      family_map_alerts_token must be 32-256 visible ASCII characters from the vault, the same value as
+      mission_control_notify_tokens['family-map'].
+    quiet: true
+  no_log: true
+  when: family_map_alerts_enabled | bool
+
+# §18.9: accounts own the phone logins and the friends database, so host_vars must not declare any.
+- name: Preflight | accounts settings
+  ansible.builtin.assert:
+    that:
+      - family_map_friends | length == 0
+      - family_map_accounts_public_url is match('^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/pub\Z')
+      - ([family_map_accounts_public_port, family_map_accounts_admin_port] | map('int') | unique | list | length) == 2
+      - family_map_accounts_public_port | int > 1023 and family_map_accounts_admin_port | int > 1023
+      - family_map_accounts_dir is abs
+      - ([family_map_phone_port, family_map_web_port, family_map_admin_port] | map('int') | unique | list | length) == 3
+      - ([family_map_phone_publish_port, family_map_web_publish_port, family_map_admin_publish_port]
+         | map('int') | unique | list | length) == 3
+      - family_map_admin_port | int > 1023 and family_map_admin_port | int < 65536
+      - family_map_web_user | length > 0
+    fail_msg: >-
+      With family_map_accounts_enabled, family_map_phones and family_map_friends must be empty (people join through
+      invite links), family_map_accounts_public_url is the phones' https URL ending in /pub
+      (https://<ai-box tailnet name>:8451/pub), the two accounts ports differ, the admin site's ports differ from
+      the phone and web ports, and the web map login is set (it guards the admin site).
+    quiet: true
+  when: family_map_accounts_enabled | bool
+
+# §18.13: the member site rides on accounts and Mission Control's venv (for pywebpush).
+- name: Preflight | member site settings
+  ansible.builtin.assert:
+    that:
+      - family_map_accounts_enabled | bool
+      - family_map_web_ui == 'family'
+      - family_map_member_url is match('^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?\Z')
+      - family_map_push_subject is match('^(mailto:[^@\s]+@[^@\s]+|https://[A-Za-z0-9.-]+)\Z')
+      - ([family_map_phone_port, family_map_web_port, family_map_admin_port, family_map_member_port]
+         | map('int') | unique | list | length) == 4
+      - ([family_map_phone_publish_port, family_map_web_publish_port, family_map_admin_publish_port,
+          family_map_member_publish_port] | map('int') | unique | list | length) == 4
+      - ([family_map_accounts_public_port, family_map_accounts_admin_port, family_map_accounts_member_port]
+         | map('int') | unique | list | length) == 3
+      - family_map_member_port | int > 1023 and family_map_member_port | int < 65536
+      - family_map_accounts_member_port | int > 1023 and family_map_accounts_member_port | int < 65536
+      - family_map_push_python is abs
+    fail_msg: >-
+      family_map_members_enabled needs family_map_accounts_enabled and the family web UI, family_map_member_url as
+      https://<ai-box tailnet name>:8454, family_map_push_subject as mailto:<address> or https://<host>, and ports
+      that differ from the other sites' and listeners'.
+    quiet: true
+  when: family_map_members_enabled | bool
+
+- name: Preflight | Mission Control's venv has pywebpush (the push sender uses it)
+  ansible.builtin.command:
+    argv: ["{{ family_map_push_python }}", "-I", "-c", "import pywebpush, py_vapid, cryptography"]
+  changed_when: false
+  when: family_map_members_enabled | bool

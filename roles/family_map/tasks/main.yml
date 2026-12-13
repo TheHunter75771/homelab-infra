@@ -1,0 +1,141 @@
+---
+# Role family_map (docs/CONTRACTS.md §18). Order: checks -> layout (symlink-guarded) -> config files -> compose.yaml
+# (validated by docker compose) -> up --wait -> the friends database -> the retention timer -> the alerts service
+# (when enabled) -> read-only checks.
+# A re-run is changed=0: files change only with their inputs, compose acts only on a real difference, and the
+# friends database is loaded only when its dump differs from the declared lines.
+
+- name: Preflight checks
+  ansible.builtin.import_tasks: preflight.yml
+
+- name: Account (the host services run as family_map_uid)
+  ansible.builtin.import_tasks: account.yml
+
+- name: Layout
+  ansible.builtin.import_tasks: layout.yml
+
+# The phone and admin bcrypt hashes are in it (from the vault): no_log. Root 0640 with the family map group, so
+# only Caddy (that uid) reads it. Its validate runs the pinned image as root inside a throwaway container with no
+# network, no capability beyond the one the binary needs and a read-only root, only so it can read the root-owned
+# temp file. nginx's validate runs as its real uid: as root, `nginx -t` chowns its temp dirs to the worker user,
+# which needs CAP_CHOWN (the temp file is already 0644 when validate runs).
+- name: Config | Caddyfile (validated by the pinned Caddy image)
+  ansible.builtin.template:
+    src: Caddyfile.j2
+    dest: "{{ family_map_caddyfile }}"
+    owner: "{{ family_map_owner }}"
+    group: "{{ family_map_gid }}"
+    mode: "0640"
+    follow: false
+    validate: >-
+      docker run --rm --network none --user 0:0 --read-only --cap-drop ALL
+      --cap-add NET_BIND_SERVICE --security-opt no-new-privileges:true --tmpfs /tmp
+      --env XDG_DATA_HOME=/tmp/d --env XDG_CONFIG_HOME=/tmp/c
+      --mount type=bind,source=%s,target=/etc/caddy/Caddyfile,readonly
+      {{ images.caddy }} caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+  no_log: true
+
+- name: Config | nginx.conf for the frontend (validated by the pinned frontend image)
+  ansible.builtin.template:
+    src: nginx.conf.j2
+    dest: "{{ family_map_nginx_conf }}"
+    owner: "{{ family_map_owner }}"
+    group: "{{ family_map_owner }}"
+    mode: "0644"
+    follow: false
+    validate: >-
+      docker run --rm --network none --user {{ family_map_frontend_uid }}:{{ family_map_frontend_gid }} --read-only
+      --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:uid={{ family_map_frontend_uid }}
+      --mount type=bind,source=%s,target=/etc/family-map/nginx.conf,readonly
+      {{ images.owntracks_frontend }} nginx -t -c /etc/family-map/nginx.conf
+
+# §18.9: the key that proves an admin request came through Caddy's admin site (after the admin login). Made once,
+# never in the repo or the vault; only the family map uid reads it. Removed when accounts are off.
+- name: Config | the admin key (made once)
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -I
+      - -c
+      - >-
+        import os, secrets, sys;
+        fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o400);
+        os.write(fd, secrets.token_hex(32).encode()); os.close(fd)
+      - "{{ family_map_admin_key_file }}"
+    creates: "{{ family_map_admin_key_file }}"
+  when: family_map_accounts_enabled | bool
+
+- name: Config | the admin key's owner and mode
+  ansible.builtin.file:
+    path: "{{ family_map_admin_key_file }}"
+    state: "{{ 'file' if family_map_accounts_enabled | bool else 'absent' }}"
+    owner: "{{ family_map_uid }}"
+    group: "{{ family_map_gid }}"
+    mode: "0400"
+    follow: false
+  when: not (ansible_check_mode and family_map_accounts_enabled | bool)
+
+- name: Config | the accounts app (§18.9)
+  ansible.builtin.copy:
+    src: family_accounts.py
+    dest: "{{ family_map_accounts_app }}"
+    owner: "{{ family_map_owner }}"
+    group: "{{ family_map_owner }}"
+    mode: "0644"
+    follow: false
+  when: family_map_accounts_enabled | bool
+
+# §18.10: the web view's static files, read-only in the proxy at /srv/web. Read live, so a change needs no restart.
+- name: Config | the web view's files
+  ansible.builtin.copy:
+    src: web/
+    dest: "{{ family_map_web_dir }}/"
+    owner: "{{ family_map_owner }}"
+    group: "{{ family_map_owner }}"
+    mode: "0644"
+    directory_mode: "0755"
+    follow: false
+
+- name: Member site and push key (§18.13)
+  ansible.builtin.import_tasks: members.yml
+  when: family_map_members_enabled | bool
+
+- name: Compose | compose.yaml
+  ansible.builtin.template:
+    src: compose.yaml.j2
+    dest: "{{ family_map_compose_file }}"
+    owner: "{{ family_map_owner }}"
+    group: "{{ family_map_owner }}"
+    mode: "0644"
+    follow: false
+    validate: docker compose --project-directory {{ family_map_dir }} -f %s config --quiet
+
+- name: Compose | the family map is up and healthy
+  community.docker.docker_compose_v2:
+    project_src: "{{ family_map_dir }}"
+    state: present
+    pull: missing
+    remove_orphans: true
+    wait: true
+    wait_timeout: "{{ family_map_compose_wait_timeout }}"
+
+# The friends database comes from host_vars (accounts off) or from the accounts service (on, §18.9).
+- name: Friends database
+  ansible.builtin.import_tasks: friends.yml
+  when: not ansible_check_mode and not family_map_accounts_enabled | bool
+
+- name: Friends sync from the accounts service
+  ansible.builtin.import_tasks: friends_sync.yml
+
+- name: Retention timer
+  ansible.builtin.import_tasks: prune.yml
+
+- name: Arrive and leave alerts
+  ansible.builtin.import_tasks: alerts.yml
+
+- name: Push sender (§18.13)
+  ansible.builtin.import_tasks: push.yml
+
+- name: Read-only checks after start
+  ansible.builtin.include_tasks: verify.yml
+  when: not ansible_check_mode

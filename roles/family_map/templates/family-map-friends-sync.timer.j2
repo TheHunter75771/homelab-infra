@@ -1,0 +1,12 @@
+# {{ ansible_managed }}
+# Backstop for the .path unit (a missed change, a Recorder restart that lost nothing but should be checked).
+[Unit]
+Description=Family map: friends sync every 15 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+Unit=family-map-friends-sync.service
+
+[Install]
+WantedBy=timers.target

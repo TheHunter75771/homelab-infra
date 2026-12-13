@@ -2527,6 +2527,7 @@ In chat, "research the APA 7 citation rules" → the AI calls `propose_research`
 - **Module changes assigned:**
   - H2 adds `mission_control: 128m` and `mission_control_briefing: 128m` to `ai_stack_mem_host_services`.
   - New Builder H13 (roles/ai_control) adds `ai_control_serve_extra_handlers` (default `[]`, appended after AI Control's 443 handler, preflight refusals) so ai-control.yml and mission-control.yml declare the same serve set.
+  - 2026-12-13 (Noah, decision card): `ai_control_serve_remote_backend_ports` (default `[]`, shared, passed to role tailscale_serve as `tailscale_serve_remote_backend_ports`) names extra-handler ports whose backend may be `http://<IPv4>:<port>` (no path) instead of 127.0.0.1. ai-box sets `[8448]` for the hand-added Open WebUI handler, whose container publishes only on the tailnet address. Every other handler still needs a loopback backend; the dashboard/AI Control origin can't be named.
 - **Lead answers to H12's open questions:**
   - (1) Egress is limited by address, not by port: accepted for v1. A 443-only cgroup nftables rule is queued for role firewall.
   - (2) The ACL for Noah's devices → ai-box:8443 and ai-box → edge-vps:443 is checked at the Integrator step; ERAU 200 was already seen from ai-box.
@@ -3296,3 +3297,369 @@ Phone apps log in with the Navidrome username and password (Subsonic API).
 - Lidarr's metadata service is marked "recovering" upstream; searches may be slow.
 - MusicBrainz tagging quality decides Explo's match rate; duplicates are possible. Review after the first week.
 - Explo's next release should update playlists in place (merged upstream after v1.2.0). Re-pin when it ships.
+
+## 18. Family map on ai-box (Noah 2026-12-12: "build phase 1")
+Replaces Life360 for the family. Decided 2026-12-12 (Noah): self-host an existing stack, the free **OwnTracks** app on
+every phone (iPhone and Android), **OwnTracks Recorder** in HTTP mode and **OwnTracks Frontend**, on **ai-box**.
+Location history is kept **30 days**. Traccar was rejected (viewers need a second app), and an own iPhone app needs
+Apple's $99/yr program. Crash detection and SOS stay with the phones' built-in features. Life360 is cancelled only
+after a month of gap-free family use (Phase 3 gate).
+
+### 18.1 Modules
+| Module | Owns | Runs |
+|---|---|---|
+| **FM** family map | `roles/family_map/` | compose project `/srv/family-map` on ai-box: `recorder`, `frontend`, `proxy` (Caddy), optional `accounts` (18.9); host timer `family-map-prune.timer`; optional host service `family-map-alerts.service` (18.8) and `family-map-friends-sync` units (18.9) |
+| Lead | `playbooks/family-map.yml`, versions (three images pinned by digest), this section | |
+
+### 18.2 Network and exposure (Phase 1: tailnet only, nothing public)
+- Two pinned bridges. **`familymap`** (kernel `br-familymap`), `172.29.17.0/28`: recorder `.2`, frontend `.3`, proxy
+  `.4`. It is `internal: true` with `com.docker.network.bridge.gateway_mode_ipv4: isolated`, so the host holds no
+  address on it: no process on ai-box can reach the Recorder's API (every user's history, no login), and the Recorder
+  and frontend have no internet. **`familymap-pub`** (`br-familymappub`), `172.29.17.16/28`, carries only the proxy
+  (`.18`) so Docker can publish its ports. Preflight checks both against role docker's pools, each other and the host's
+  networks, as role searxng does; verify proves a host request to the Recorder fails.
+- **Only the proxy publishes, only on loopback:** `127.0.0.1:8086` (phones) and `127.0.0.1:8087` (web map). The Recorder
+  and the frontend publish nothing.
+- **Tailnet HTTPS through `tailscale serve`**, declared in `ai_control_serve_extra_handlers` (host_vars, Lead), so the
+  AI Control converge keeps them: `{port: 8451, mount: /, backend: "http://127.0.0.1:8086"}` (phones) and
+  `{port: 8452, mount: /, backend: "http://127.0.0.1:8087"}` (web map). 8443 to 8447 are already used by the media
+  server's serve ports and Mission Control. Never funnel. In Phase 1 each phone runs the Tailscale app; Phase 2
+  replaces that with the public endpoint (18.6).
+- **Tailnet policy (private copy, Lead):** family phones (today `tag:family`, which may reach only ai-box:8080 per
+  12.29) get one more grant, ai-box `tcp:8451`, and nothing else. `tcp:8452` is for `group:admins` only. Optional
+  second factor on the web map: `family_map_web_tailscale_login` (host_vars) makes Caddy require serve's
+  `Tailscale-User-Login` header to equal Noah's login before the password, as Mission Control does. A process on
+  ai-box can forge that header on 127.0.0.1:8087, so it is a second factor only; the password stays required.
+- `--check` on a fresh ai-box fails at the config and prune-script steps (their directories don't exist yet); this is
+  accepted, as for the gaming PC. Check mode is meaningful once the first real run has happened.
+
+### 18.3 Containers (all: read-only root, `cap_drop: [ALL]`, `no-new-privileges`, mem and pids limits, healthcheck, `homelab.watch`)
+- **recorder** (`images.owntracks_recorder`): uid/gid `10210`, store bind `/srv/family-map/store` (10210, 0700), tmpfs
+  `/tmp`. Flags `--port 0` (no MQTT), `--http-host 0.0.0.0 --http-port 8083`, **`--norevgeo`** (no location ever leaves
+  ai-box for an address lookup), **`--quiet`** (otherwise it prints every point to stdout, and the container log would
+  keep history outside the store and the 30-day prune). Healthcheck `GET /api/0/version`. The image's declared
+  `/config` volume is a 1 MB tmpfs, so no anonymous volume exists and a second converge is changed=0 (so no
+  `timezone16.bin`: replies carry no `tzname`/`isolocal`, which nothing uses).
+- **frontend** (`images.owntracks_frontend`): nginx as uid 101 with the role's own `nginx.conf` (the image's CMD writes
+  `/etc/nginx/nginx.conf`, which a read-only root forbids): port 8080, `/api/` and `/ws/` to the Recorder, temp paths
+  and pid in `/tmp`.
+- **proxy** (`images.caddy`): uid 10210, `cap_add: [NET_BIND_SERVICE]` only (the binary's file capability makes exec
+  fail without it in the bounding set), no admin API, no auto HTTPS, no persisted state (`/data` and `/config` are
+  tmpfs), `cpus: 0.5` so bcrypt on a flood of bad logins can't starve the AI stack. Two sites:
+  - `:8086` phones: `POST /pub` only, everything else 404 (plus `GET /healthz`). One bcrypt login per phone. The
+    Recorder user comes **from the login**: the `u`/`d` query parameters are deleted, `X-Limit-U` is set to the login
+    name and `X-Limit-D` to `phone`, `Authorization` is not forwarded. Body capped at 256 KB.
+  - `:8087` web map: one admin bcrypt login (plus the optional Tailscale login match, 18.2), then the frontend. It
+    shows every user's data, so it is admin only.
+- Config files are validated by the pinned images before install (`caddy validate`, `nginx -t`); their hashes are
+  container labels, so a change recreates the container in the same `compose up`.
+
+### 18.4 People (host_vars and the vault; identifiers never in the repo)
+- `family_map_phones: [{user, password_hash}]`: users are `^[a-z][a-z0-9]{0,31}$`, unique; hashes are bcrypt from
+  `caddy hash-password` and live in the vault. Preflight refuses anything else.
+- `family_map_friends: {user: [user, ...]}`: who each phone sees in the app. Default nobody; every phone always sees
+  itself. Loaded into the Recorder's `friends` LMDB with `ocat --load=friends` inside the container, only when the dump
+  differs; a phone that is no longer declared has its key deleted. `ocat --load` exits 0 even when a key fails, so the
+  role fails on any stderr and re-dumps to prove the database equals the declared lines. Skipped in check mode.
+- Removing a phone removes its login and friends entry. Its `last/`, `rec/` and `cards/` entries stay until the prune
+  takes the history; delete `store/{last,rec,cards}/<user>` by hand to drop the rest at once.
+- Known limit: a phone's payload may carry a `topic` member that the Recorder shows to friends as a label. It cannot
+  change where the point is filed (that is the login), only how it is labelled. Phase 2 can strip it with a Lua hook.
+- `family_map_web_user`, `family_map_web_password_hash`: the web map's admin login.
+
+### 18.5 Retention (30 days)
+**Host account (fixed 2026-12-13 after the first deploy):** the host units (prune, alerts, push) run as uid/gid
+10210, and systemd refuses a numeric `User=` with no passwd entry (217/USER), so the role first creates the system
+group and user `family_map_account` (default `family-map`) with that id: no home (`/nonexistent`), `nologin`,
+locked. If the id already belongs to another name the run fails there rather than sharing it.
+
+`family-map-prune.timer` (daily, persistent) runs `/usr/local/libexec/family-map-prune` as uid 10210 with no network,
+`ProtectSystem=strict` and write access to `store/rec` only. The Recorder files each point in the month of the
+**phone's** timestamp, so a phone that was offline appends to an older month's file when it reconnects. The script
+therefore never touches the current month's file, skips any file modified in the last hour, compares size and mtime
+before reading and again before the atomic rename (a change means: leave it for tomorrow), deletes an older month's
+file whose lines are all past the cutoff, rewrites the rest, and drops lines stamped more than a day in the future
+(a wrong phone clock; it lands in a later month's file, which the script also checks). History lives 30 to 31 days; a late upload can briefly outlive that by a day. `last/` (each
+phone's latest point) is kept.
+
+### 18.6 Later phases (design only; not built)
+- **Phase 2, public endpoint:** a cloudflared connector on ai-box (the existing tunnel runs on the media server) with
+  a new hostname routed **only** to the proxy's phone site; WAF rate limit; per-phone payload encryption keys
+  (`ocat --load=keys`); a kill switch that removes the hostname without touching other services. The web map stays
+  on the tailnet.
+- **Phase 2b, families and invite links (Noah 2026-12-12):** "we can create families with invite codes so anyone can
+  join. The codes come with links so anyone can click it and I can approve them to be added", and "let people choose
+  their own usernames when they use the link". Built, see 18.9. Apple-account sign-in was asked for and declined:
+  OwnTracks has no such login, and Sign in with Apple on our own page needs Apple's paid developer program.
+- **Phase 4, alerts (Noah 2026-12-12: "i want the alerts"):** built early, see 18.8 (a host daemon, not a Lua hook:
+  the Recorder's network has no route out, by design). Still to come: places defined once and sent to phones in the
+  Phase 2b config link, instead of set by hand on each phone.
+
+### 18.8 Arrive and leave alerts (Noah 2026-12-12: "i want the alerts"; module FM)
+- Phones send `_type: transition` (`event` enter or leave, `desc` the place name) when they cross one of **their own**
+  places. The Recorder writes each to the phone's `.rec` file like any point.
+- `family-map-alerts.service` (host, uid 10210, `files/family_map_alerts.py`, stdlib only) polls the `.rec` files of
+  the **opted-in** users (`family_map_alert_users`, each person asked first) every 15 s and sends each new transition
+  to Mission Control's `POST /api/notify` on `127.0.0.1:8097` with its own sender token (`family-map`, 12.31), which
+  pushes "Alice arrived at Home" / "Alice left Home" with the body "at HH:MM" (the event's own time in `family_map_alerts_timezone`, default America/New_York,
+  set as the unit's TZ; it also
+  keeps Mission Control's 30-minute dedupe from swallowing a real second arrival) to Noah's subscribed devices. Tag
+  `family-<user>`: a newer alert about the same person replaces the older one. Mission Control's rate limit and
+  quiet hours apply; a 4xx (429 included) is not retried. Mission Control's journal logs the tag, so Recorder user
+  names appear there, never places.
+- Only fresh events alert: the event's own time within 15 minutes of now and at most 5 minutes ahead. It starts at
+  the end of every existing file (no replay on restart), reads files that appear later from their start, re-anchors a
+  file the prune replaced, and alerts each (user, time, event, place) once.
+- Place names come from phones: control, format and line-break characters are removed and the name is cut to 40
+  characters before it reaches a push. The daemon logs only counts and HTTP outcomes, never a name or place.
+- Sandbox: read-only everywhere (`ProtectSystem=strict`, no write path), `IPAddressAllow=localhost` only, no
+  capabilities, `@system-service` syscalls, 64 MB. Its token is `/etc/family-map/alerts-token` root:10210 0640, from
+  the vault, `no_log`. Config `alerts.json` is exactly `{url, token_file, users, names}` and the daemon refuses
+  anything else (a loopback http URL only). Preflight holds alert names to the daemon's own cleaning rule (test
+  plugin `family_map_alert_name`). `family_map_alerts_enabled: false` (default) stops the service and removes the
+  unit, script, config, token and `/etc/family-map/`. In check mode the start and restart are skipped.
+- Limits: alerts go to Noah only (Mission Control's devices), not between family members; a place exists only on the
+  phone that defined it until the Phase 2b config link carries shared places.
+
+### 18.9 Accounts: families, invite links, approval (module FM; `family_map_accounts_enabled`, default off)
+- **accounts** container (`images.python_base`, `files/family_accounts.py` mounted read-only, stdlib only), uid
+  10210, read-only root, `cap_drop: [ALL]`, internal network `.5`, nothing published, state in
+  `/srv/family-map/accounts` (10210, 0700). Two listeners: public 8090 (`/auth`, `/join/...`) and admin 8091
+  (`/admin/...`).
+- **Proxy:** on the phone site, `POST /pub` uses `forward_auth` to `/auth` instead of the static bcrypt list; the
+  answer's `X-FM-User` (copied over any client value) becomes `X-Limit-U` and is then dropped. The phone site also
+  passes `GET|POST /join/<code>` and `GET /join/s/<token>` (22-64 URL-safe characters) and nothing else of the
+  service. The admin pages are on their **own proxy site** (container 8088, published `127.0.0.1:8088`, tailscale
+  serve 8453, tailnet admin only), not the web map's origin, because the map shows text members control. That site
+  has the web map's gates (admin login, optional Tailscale login), then adds `X-FM-Admin` from
+  `/srv/family-map/config/admin.key` (64 hex digits, made once on the host, 10210 0400, removed when accounts are
+  off; Caddy reads it with `{file.*}`). The admin listener refuses any request without that key, so other
+  containers on the network can't use it. Caddy's log uses one `multi_regexp` on the URI (a second filter on the
+  same field would replace the first): `/join/...` and any query are redacted; Referer and Location are dropped.
+- **Flow:** Noah creates a family and an invite link (1-30 days, 1-20 uses) on `/admin/`. The link's page asks for a
+  name (1-24 characters, cleaned) and a user name the person picks (`^[a-z][a-z0-9]{2,15}$`, not reserved, not taken
+  by a member or a pending request). It answers with a private status link. Noah approves or denies. On approval the
+  service creates the login (password: 18 random bytes, stored only as scrypt n=2^14, r=8), and the status link shows
+  the one-tap OwnTracks link (`owntracks:///config?inline=`: HTTP mode 3, the URL, user name, password, device
+  `phone`, tid) **once**; the plain password is erased when it is shown, or after 7 days. "New setup link" replaces a
+  member's password and makes a new one-time link; "Remove" ends the login at once.
+- **Limits:** no per-member failure count or lockout: passwords are made by the service (144 random bits), so
+  guessing is hopeless, and a lockout would let a stranger shut a member out or tell members from non-members. A
+  login that has worked is kept in the state file (key: the header's sha256, never the password) while that
+  member's password is unchanged, 7 days from its last use, so phones skip scrypt, also after a restart. At most 2
+  scrypt checks run at once (16 MB each); up to 8 more logins wait up to 2 s for a slot, and past that a login gets
+  429 at once rather than holding a connection. At most 32 requests per listener; a form body must arrive within
+  5 s, Caddy buffers `/join` bodies (`request_buffers 4KB`) before passing them on, and Caddy's `read_body` timeout
+  is 30 s. Accepted residual: about 8 or more looping unknown-name requests can still keep a login with no saved
+  entry (a new member, or one just given a new setup link) at 429 until they stop; phones with a saved login are
+  unaffected. The service is reached only through the tailnet in Phase 1, and Phase 2's public exposure revisits
+  this (per-client limits at the edge). Unknown names
+  are checked against a dummy hash, so the answer takes as long as for a member. 30 join requests per hour, 50
+  pending, requests expire after 7 days. Admin POSTs need `Sec-Fetch-Site: same-origin`; one without it is refused.
+  Caddy's own (error) log gets the same URI redaction as the access logs (global `log default` filter).
+- **Friends:** everyone in a family sees everyone else in it, nobody outside. The service writes
+  `friends.wanted` (ocat's dump form); `family-map-friends-sync.path` (+ a 15-minute timer) runs a root oneshot that
+  checks every line strictly, loads only the differences into the Recorder with `ocat`, and fails unless a fresh dump
+  equals the file. With accounts on, `family_map_phones` and `family_map_friends` must be empty and the role's own
+  friends tasks are skipped; switching from static phones means each person joins once through a link.
+- Turning accounts off removes the sync units; the state dir is kept so turning them back on loses nobody.
+
+### 18.10 The family's own web map (Noah 2026-12-13: "Restyle the parts we own"; module FM; `family_map_web_ui`, default `family`)
+The phones keep the stock OwnTracks app (not ours to restyle). The web map on :8452 becomes our own page, served by
+the proxy from `roles/family_map/files/web/` (copied to `family_map_web_dir`, bound read-only at `/srv/web`). It shows
+each person's last place with battery, accuracy, place or speed and age, and one person's day as a line with a replay
+slider and distance. `family_map_web_ui: classic` keeps the stock OwnTracks Frontend at `/`; the frontend container
+runs in both modes.
+- **Same login as before.** The page, its files and its API sit behind the web map's existing basic auth (and the
+  optional Tailscale-login check, 18.2). Nothing new is reachable without the login.
+- **API allow-list:** only `GET /api/0/last` and `GET /api/0/locations` are proxied to the Recorder. Every other
+  Recorder path (`/api/0/list`, `/api/0/version`, the Recorder's own pages, `/ws`) is 404 from the page's site.
+  Each allowed call is rewritten to its exact path before proxying, because Caddy's matcher sees the cleaned path but
+  would forward the raw one (`/api/0/list/../last`); the Recorder only ever receives those two paths.
+  `GET /config.json` is answered by Caddy itself with `{"adminPort": <8453 when accounts are on, else null>}` so the
+  page can link the admin site; it holds no identifier (the page builds the link from its own hostname).
+- **No markup from data.** Every value from the API (names, `tid`, places, addresses) is written with `textContent`
+  or as SVG attributes set through `setAttribute`; the page has no `innerHTML` with data. A strict CSP backs this up:
+  `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https://tile.openstreetmap.org;
+  connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`, plus `nosniff`,
+  `Referrer-Policy: no-referrer` and `Cache-Control: no-store`, on every reply after the login (files, 404s, `config.json`
+  and the API; the proxy drops the Recorder's own copies of those headers).
+- **Tiles:** OpenStreetMap's tile server sees the viewer's IP and which tiles are viewed, the same as the stock
+  frontend. No location data or credentials go to it (no referrer). The phones send nothing to OpenStreetMap.
+- **Tests:** `tests/proxy_check.sh` proves against a real Caddy that the page is served, both calls are proxied with
+  their exact paths (raw `..` and `%2f` paths included), `api/0/list` is 404, the API without a login is 401, and the
+  four headers are on the API, `config.json` and a 404. `tests/test_family_map.yml` checks the rendered
+  compose and Caddyfile in both modes; `refusal_cases.yml` refuses an unknown `family_map_web_ui`.
+
+### 18.11 Families, join and setup pages, map details (Noah 2026-12-13: "let me name familys/groups", "more features")
+- **Families:** each has a name and a colour (one of 8 fixed colours, stored as an index). The admin page creates,
+  renames and recolours them. Older state without a colour shows the first colour.
+- **families.json:** the admin listener answers `GET /admin/families.json` (admin key required, like every admin path)
+  with each family's id, name, colour and its members' user and chosen names. The web map site proxies only
+  `GET /families.json` to it, rewritten to that exact path, behind the web map's login, with the site's headers; the
+  Recorder's own headers and the accounts service's are dropped. With accounts off, Caddy answers
+  `{"families": []}`. Names are data: the map writes them with `textContent` only.
+- **Join page:** shows the family's colour and the members' initials and count, never their names (an invite link can
+  be passed on). A store button for the visitor's phone (App Store or Google Play, both when unknown, from the
+  User-Agent).
+- **Setup page:** iPhone or Android permission steps, a "check it works" step and what gets shared. Once approved,
+  `GET /join/s/<token>` only shows a "Show my setup button" form; the one-time setup link is shown, and spent, only
+  by that form's `POST` (Caddy already allows `POST /join/s/<token>`). So a messenger's link preview, a crawler or a
+  computer opening the page never uses it up. A clear desktop browser (Windows, Macintosh, X11, ChromeOS in the
+  User-Agent) also gets a warning to press it on the phone.
+- **Web map:** family filter chips and grouping, each person's chosen name, a details card (updated, battery and
+  charging, accuracy, speed, altitude, address, coordinates with copy, a link to the spot on openstreetmap.org), and
+  a day timeline: stops (within 150 m of their first point for 5 min or more, one stray fix allowed, named from the
+  Recorder's `inregions` when present) and the trips between them (from the last point of one stop to the first of
+  the next: distance, time, top speed), a summary and play-back. Everything is computed in the browser from
+  `api/0/locations`; the stop and trip logic is `files/web/segment.js`, tested by `tests/test_segment.js` (run.sh
+  runs it when node is installed).
+
+### 18.12 Saved places, speeding and low battery alerts (Noah 2026-12-13: "saved places, place zones, highspeed alerts ... battery warnings")
+- **State:** the accounts service keeps `places` (id, name 1-32 characters, centre, radius 50-2000 m, one of 8 icons;
+  at most 50) and `settings` (`units` mph or kmh, default mph; `speed` 0-200 in that unit, 0 = off, default 0;
+  `battery` 0-50 %, 0 = off, default 15; ASCII digits only). Forms send `speed_units`, the unit their number is
+  in (the admin form: the saved unit; the map converts the field when the unit is switched and sends the new one);
+  when it differs from `units` the number is converted, so the real speed stays the same (70 mph saved as km/h is
+  113). After every change it writes `rules.json` beside `accounts.json` (0600,
+  atomic): `{"v": 1, units, speed, battery, places, names}`, where `names` maps members to their chosen names. No
+  passwords, invites or requests go in it.
+- **Admin listener:** `GET /admin/places.json` (places and settings, no names); `POST /admin/placesave` (new, or
+  edit by `id`), `/admin/placedel`, `/admin/settings` (missing fields keep their value). With `Accept:
+  application/json` they answer the new places.json, or `{"error"}` with 400/404; otherwise they redirect to the
+  admin page, which lists the places (delete only) and has the alert settings form. Same admin key and
+  `Sec-Fetch-Site: same-origin` rule as every admin POST.
+- **Web map site:** `GET /places.json` and `POST /places/save`, `/places/delete`, `/places/settings`, each rewritten
+  to its one exact admin path (4 KB body cap), behind the web map's login. The map's origin can change places and
+  alert settings, never accounts (no other admin action is reachable from it). With accounts off, Caddy answers
+  empty places with alerts off.
+- **Map:** places as circles with a label (icon only when zoomed out); a Places tab (who is at each place, add, edit
+  by moving the map under a crosshair, size, icon, delete with a second tap; on phones the sheet goes only between half and
+  peek while editing so the crosshair stays on the visible map); the alert settings form; "At <place>"
+  from saved places first, then the phone's own regions; stops in the timeline named from saved places; speeds and
+  distances in the chosen unit (feet for lengths with mph); a low battery chip at the set level (20 % when off); the
+  details card adds today's distance, stops and top speed, "At <place> since", directions (maps.apple.com) and "Save
+  as a place"; day arrows on the timeline.
+- **Alerts (18.8), with accounts on:** the service also gets `--rules <accounts dir>/rules.json` and reads the opted-in
+  users' `_type: location` lines (points with `acc` over 500 m are ignored for places). Arrive when a point is
+  inside a place. With m = the radius plus max(25 m, 20 %) and e = distance less `acc` (the accuracy circle's near
+  edge), leave at once when e > m + max(250 m, the radius), or when the point is inside another place that doesn't
+  touch this one (centres further apart than the two radii) and e > the radius; leave on the second point in a row
+  with e > m; otherwise stay (a vague indoor fix can't make someone leave; with sparse points a slow leave can wait
+  for the next point). A place that was moved or resized starts again as new. Speeding once a point reaches the
+  limit, again only after 10 minutes with no point at 3/4 of it or more (so a drive whose points are over 10 minutes
+  apart can alert twice). Low battery once at or below the level while not charging (`bs` 2 or 3), again after
+  charging or 10 points higher. The first point of a person, and of a place just added, sets state
+  without alerting; points outside the alert window and out of order (older than the last) update state or are
+  dropped, never alert. Tags `family-<user>` (places), `family-<user>-speed`, `family-<user>-battery`. A missing
+  rules file means no rules; a malformed one keeps the last good rules and is counted in the hourly log line.
+- **Not built:** hard-braking alerts (OwnTracks sends no motion data; a guess from speed drops would cry wolf).
+
+### 18.13 Everyone's own map, messages and pings (Noah 2026-12-13: "interactive buttons to send each other messages/notifications", card "Everyone gets the web map"; module FM; `family_map_members_enabled`, default off)
+- **Needs** accounts (18.9) and the family web UI (18.10). Preflight refuses it otherwise, and checks that Mission
+  Control's venv (`family_map_push_python`, default `/opt/mission-control/venv/bin/python3`) imports `pywebpush`,
+  `py_vapid` and `cryptography`: the push sender uses that venv rather than a second copy of the same pins (Lead:
+  this ties FM to MC's venv path; MC already is FM's alert target).
+- **Member site:** a fourth proxy site, container `8089`, published `127.0.0.1:8089`, tailscale serve `8454`
+  (host_vars handler). Family phones (`tag:family`) get one more grant, ai-box `tcp:8454`. It serves the same
+  `files/web/` page with no basic auth; `GET /config.json` answers `{"adminPort": null, "member": true}`, which puts
+  the page in member mode. Headers as 18.10 plus `manifest-src 'self'; worker-src 'self'` in the CSP (the Home
+  Screen manifest and the push service worker). The page's own calls are rewritten to exact member paths:
+  `GET /api/0/last` to `/m/last`, `/api/0/locations` to `/m/locations` (query kept), `/families.json` to
+  `/m/families`, `/places.json` to `/m/places`; any other `GET|POST /m/*` (4 KB body cap, buffered) goes to the
+  accounts service's third listener (`8092`, internal network only), which has exact routes only, so an unknown or
+  uncleaned path is 404. The site's log redacts queries and drops Cookie, Set-Cookie and Referer.
+- **Sign-in:** each member has their own map password (scrypt, as phone logins; 10-128 characters, at least 4
+  different characters), separate from the phone's generated one. It is set through a **one-time map link**
+  (`<member url>/#start=<token>`, 7 days, only its sha256 kept, the token in the fragment so no server or proxy
+  sees it in a URL) made by the admin page's "Map link" button per member, and offered on the setup page once a
+  join is approved. Using a link sets the password, signs out every other session of that member, and signs this
+  browser in. After that, user name plus password signs in on any device. The session is a cookie (`fm`,
+  32 random bytes, `HttpOnly; Secure; SameSite=Strict; Path=/`, 90 days from last use, at most 10 per member,
+  stored as sha256). Once a day of use the server moves the session's expiry and sends the cookie again with a new
+  `Max-Age`, so both sides count from the last use. Wrong passwords: after 5 in 15 minutes for a user name, one try
+  a minute (memory only, up to 10,000 names; when every tracked name failed within the window, untracked names wait
+  too; a stranger can slow a member's new sign-in, not end a session). Unknown names are checked against the dummy
+  hash. Map sign-ins have their own scrypt slot (1, with 4 waiters, then 429), so they can't take the phones' slots
+  (18.9). Every POST must be JSON and carry `Sec-Fetch-Site: same-origin`. Removing a member ends their sessions,
+  map links and push subscriptions at once, deletes the messages to and from them (a user name can be taken again
+  later, by someone in another family) and drops pushes still queued for their devices; this also happens while
+  the member site is off. Sessions, map links and subscriptions also record the member's join time and stop
+  matching once the name belongs to someone else.
+- **What a member sees:** only their own family. `/m/last` is the Recorder's `/api/0/last` with every row not of
+  a family member's `phone` removed; `/m/locations` is answered only for a family member, device `phone`, `from`
+  and `to` in `YYYY-MM-DDTHH:MM:SS` at most 26 hours apart (400 otherwise; the page asks for one local day), and
+  the service builds the Recorder query itself and passes the answer through unparsed. At most 2 Recorder calls at
+  once, 2 MB per answer, and at most 4 answers held until written to the client (then 503), so members can't run
+  the container (which also checks phone logins) out of memory; any Recorder failure, a cut-off answer included
+  (shorter than its Content-Length), is 502 and frees its slot; `/m/families` is the member's
+  family only; `/m/places` is the saved places and units, read only (no write path exists on this site: places,
+  alert settings (speed, battery, units), family names and colours, invites and map links stay with Noah's admin
+  map and admin site; Noah 2026-12-13: "only I can set certain settings like speed notification thresholds").
+  members_check signs in as a member and POSTs to every such path, admin spellings included, as JSON and as a
+  form, each aimed at something real (a live invite, a saved place): every answer is 400 or more and
+  places.json, families.json and the admin page are unchanged. The member page shows places but offers no editor. The accounts container reaches the Recorder on the internal network.
+- **Messages and pings:** `POST /m/send {to, kind, text}`: `to` is a family member (not oneself) or `"*"` (the
+  whole family); `kind` `msg` (text cleaned as names are, 1-300 characters) or `ping` (no text; shown as "X pinged
+  you"). 60 sends an hour per member; a ping to the same person at most every 2 minutes. Kept 30 days, at most 3000
+  in all. `GET /m/messages?after=<id>` gives the last 200 the member may see: of their own family, and to, from, or to the
+  whole family. The page polls every 15 s, keeps a read mark per conversation in the browser, and shows unread
+  counts. Signing out on the page also ends that device's push subscription.
+- **Pushes:** each member's browsers subscribe (`POST /m/push {endpoint, p256dh, auth}`, at most 5 per member, one
+  browser belongs to one member). An endpoint must be `https`, default port, on a known push service
+  (`push.apple.com`, `fcm.googleapis.com`, `push.services.mozilla.com`, `notify.windows.com` or their subdomains);
+  keys must be 65 and 16 bytes. A send writes one file per recipient device into `<accounts dir>/outbox/` (atomic,
+  0600; nothing queued past 500 files). `family-map-push.service` (host, uid 10210, `files/family_map_push.py`)
+  polls it every 2 s and sends each as a Web Push `{title, body, tag, url}` (`url` a path on the member site, opened
+  by the service worker `files/web/sw.js`) with the family map's own VAPID key, then deletes it: 404/410 writes
+  `<accounts dir>/gone/<sha256 of the endpoint>`, which the accounts service turns into a removed subscription;
+  429/5xx/network errors are retried after 15 s, doubling to 10 min, until the item is an hour old; other 4xx
+  drop it. It re-checks every item (endpoint rule, key sizes, url a local path with no backslash) and reads only
+  regular files, opened non-blocking without following links; the service worker also opens only its own origin. It logs counts and status codes,
+  never an endpoint or a message. Sandbox: `ProtectSystem=strict` with write access to `outbox/` and `gone/` only,
+  `IPAddressDeny` loopback, `0.0.0.0/8`, link-local, multicast, `192.0.0.0/24`, `198.18.0.0/15`, RFC 1918, CGNAT
+  (the tailnet) and ULA, `IPAddressAllow`
+  `127.0.0.53` (the DNS stub), no capabilities, 128 MB. iPhones get pushes only from the map added to the Home Screen
+  (iOS 16.4+); the page says so.
+- **VAPID key:** `/etc/family-map-push/vapid.json` (root:10210 0640), made once by the sender's `--keygen` (P-256,
+  as RFC 8292 requires) and never replaced, so subscriptions survive converges. Its public half is
+  `<config dir>/vapid-public` (0644), mounted read-only into the accounts container. `family_map_push_subject`
+  (host_vars) is the VAPID `sub`: `mailto:<address>` or `https://<host>`.
+- **Off:** the sender is stopped and its unit, script and member app removed; the key and the accounts state
+  (sessions, messages, subscriptions) are kept, so turning it back on loses nothing.
+- **Not built:** read receipts; locations requested on demand (OwnTracks in HTTP mode can't be asked to report);
+  arrive, leave, speeding and battery alerts to members (they still go to Noah only, 18.8 and 18.12).
+
+### 18.7 Integrator checks (on ai-box)
+- `playbooks/family-map.yml` twice; the second run `changed=0`.
+- The verify tasks pass: users, read-only roots, capabilities, the expected networks, exactly the two loopback
+  publishes, no host route to the Recorder; `/healthz` 200, `POST /pub` without a login 401, `GET /pub` and
+  `/api/0/list` on the phone port 404; the web map 401 (403 without the Tailscale login when
+  `family_map_web_tailscale_login` is set, then 401 with it).
+- `docker logs family-map-recorder` after a test post shows no coordinates.
+- With a test login: `POST /pub?u=other&d=x` with a location lands under the **login's** user and `phone`, not
+  `other/x`; the reply lists only that phone's friends.
+- `tailscale serve status` shows :8451 and :8452 to the loopback ports; neither answers from the LAN; a family
+  phone reaches :8451 and not :8452.
+- `systemctl start family-map-prune.service` succeeds on a store with a seeded two-month-old `.rec` file and removes it.
+- Alerts (when enabled): `systemctl is-active family-map-alerts`; a test phone with a place set and crossing it (or
+  a hand-posted transition with a fresh `tst` through the proxy) gives one push on Noah's phone and one
+  `notify: family-map family-<user>: sent` line in Mission Control's journal (`held for after quiet hours` inside them); the alerts journal holds no place name.
+- Accounts (when enabled): the verify tasks pass (accounts container hardened, three loopback publishes, `/auth` and
+  `/admin/` on the phone port 404, `/admin/` on the admin port asks for the login, the last friends sync
+  `success`). `tailscale serve status` also shows :8453, and the grant doesn't give family phones tcp:8453. The
+  friends-sync unit's sandbox still lets `docker exec` work (its first run is `success`). One real join from a
+  phone: invite, request, approve, tap the setup link, the phone posts and sees its family; `ocat --dump=friends`
+  shows the family's lines; Caddy's log holds no invite code or token.
+- Web map (18.10): with the login, `https://<ai-box tailnet name>:8452/` shows everyone's last place; `api/0/list`
+  is 404; the browser console shows no CSP errors. With accounts on, `/families.json` lists the families (18.11)
+  and the people list is grouped by them.
+- An iPhone running OwnTracks in HTTP mode against `https://<ai-box tailnet name>:8451/pub` posts and shows its friend.
+- Member site (18.13, when enabled): `systemctl is-active family-map-push`; `tailscale serve status` shows :8454; a
+  family phone reaches :8454 and not :8452 or :8453. From Noah's phone: "Map link" on the admin page, open it, set a
+  password, add to the Home Screen, turn on notifications; a second member's ping arrives as a notification and the
+  journal of `family-map-push` shows counts only. `/m/last` shows only the member's family. With the unit's address
+  rules, loopback is refused and DNS works: `systemd-run --wait -p User=10210 -p IPAddressDeny=127.0.0.0/8
+  -p IPAddressDeny=::1/128 -p IPAddressAllow=127.0.0.53/32 curl -sS -m5 http://127.0.0.1:8097/` fails (systemd-run
+  takes ranges, not the unit file's `localhost`/`link-local`/`multicast` keywords; found on ai-box 2026-12-13), and the same with
+  `https://web.push.apple.com/` gets an HTTP answer.

@@ -1,0 +1,157 @@
+---
+# Role family_map (docs/CONTRACTS.md §18, module FM): the self-hosted family location map on ai-box.
+# OwnTracks Recorder + OwnTracks Frontend + a Caddy login proxy, in their own compose project on their own
+# bridge network with a pinned subnet. Phase 1: everything is on loopback; `tailscale serve` (handlers declared
+# through ai_control_serve_extra_handlers, host_vars) gives phones and the web map HTTPS on the tailnet.
+# Nothing is public in Phase 1. Images only from versions.yml (images.owntracks_recorder, images.owntracks_frontend,
+# images.caddy).
+
+family_map_dir: /srv/family-map
+family_map_project: family-map
+family_map_network: familymap
+# Kernel bridge name (<= 15 chars).
+family_map_bridge_name: br-familymap
+
+# --- Pinned networks: two /28s inside role docker's docker_address_pools_container, beside searxng's 172.29.16.0/28 ---
+# `familymap` is internal with an isolated gateway: the host has no address on it, so no process on ai-box can reach
+# the Recorder's API (everyone's history, no login) and the Recorder and frontend have no internet. The proxy is also
+# on `familymap-pub`, an ordinary bridge, only so Docker can publish its two loopback ports.
+family_map_subnet: 172.29.17.0/28
+family_map_gateway: 172.29.17.1
+family_map_recorder_ipv4: 172.29.17.2
+family_map_frontend_ipv4: 172.29.17.3
+family_map_proxy_ipv4: 172.29.17.4
+family_map_pub_network: familymap-pub
+family_map_pub_bridge_name: br-familymappub
+family_map_pub_subnet: 172.29.17.16/28
+family_map_pub_gateway: 172.29.17.17
+family_map_pub_proxy_ipv4: 172.29.17.18
+
+# Container ports (inside the network).
+family_map_recorder_port: 8083
+family_map_frontend_port: 8080
+family_map_phone_port: 8086
+family_map_web_port: 8087
+
+# Host publishes: loopback only. tailscale serve maps https:<family_map_serve_phone_port> and
+# https:<family_map_serve_web_port> on ai-box's tailnet name to these.
+family_map_publish_host: 127.0.0.1
+family_map_phone_publish_port: 8086
+family_map_web_publish_port: 8087
+# 8443-8447 are the media server's serve ports (tailscale/policy.example.hujson); these stay clear of them.
+family_map_serve_phone_port: 8451
+family_map_serve_web_port: 8452
+
+# Unprivileged ids. The recorder runs as family_map_uid and owns the store; Caddy runs as the same uid (it
+# owns nothing on the host); the frontend's nginx runs as the image's nginx user (101).
+family_map_uid: 10210
+family_map_gid: 10210
+# Name of the system account for that id (the host units need a passwd entry; §18 Account).
+family_map_account: family-map
+family_map_frontend_uid: 101
+family_map_frontend_gid: 101
+
+# --- People (host_vars; identifiers never in the repo) ---
+# Phone logins. One per phone; the user name becomes the Recorder user, the device is always "phone".
+#   family_map_phones:
+#     - { user: "<name>", password_hash: "{{ vault_family_map_<name>_hash }}" }   # bcrypt, from `caddy hash-password`
+family_map_phones: []
+# Who each user may see in the app (the Recorder's friends database). Default: nobody. Each list names other
+# users from family_map_phones; the user is always added to their own list so they see themselves.
+#   family_map_friends: { alice: [bob], bob: [alice] }
+family_map_friends: {}
+# The web map's login (admin only). bcrypt hash from the vault.
+family_map_web_user: ""
+family_map_web_password_hash: ""
+# Optional second factor for the web map, as Mission Control does: when set, Caddy also requires tailscale serve's
+# Tailscale-User-Login header to equal this login (host_vars). Empty: the admin password alone.
+family_map_web_tailscale_login: ""
+
+# The web map at :8452 (§18.10): `family` is the role's own view (files/web: live people, 30-day history replay);
+# `classic` is the stock OwnTracks Frontend, which keeps running either way so switching back is one setting.
+family_map_web_ui: family
+
+# --- Retention (Noah 2026-12-12: 30 days) ---
+family_map_retention_days: 30
+family_map_prune_on_calendar: "*-*-* 03:40:00"
+
+# Limits. ai-box has 8 GB; these three are small.
+family_map_recorder_mem: 128m
+family_map_frontend_mem: 64m
+family_map_proxy_mem: 128m
+# bcrypt runs on every phone POST; a CPU cap keeps failed-login floods from starving the AI stack.
+family_map_proxy_cpus: 0.5
+family_map_pids_limit: 64
+family_map_tmpfs_size: 16m
+
+family_map_compose_wait_timeout: 180
+family_map_verify_retries: 10
+family_map_verify_delay: 3
+
+# Role docker's defaults, read with include_vars for the network checks (inventory wins).
+family_map_docker_defaults_file: "{{ role_path }}/../docker/defaults/main.yml"
+
+# Owner of the role's root files (the tests run unprivileged and override these).
+family_map_owner: root
+family_map_unit_dir: /etc/systemd/system
+family_map_prune_bin: /usr/local/libexec/family-map-prune
+family_map_alerts_bin: /usr/local/libexec/family-map-alerts
+family_map_alerts_dir: /etc/family-map
+
+# --- Arrive and leave alerts (Noah 2026-12-12: "i want the alerts"; §18.8) ---
+# A host daemon reads the opted-in phones' new transition lines and sends each one to Mission Control's notify API,
+# which pushes it to Noah's subscribed devices. Off until a token exists and at least one person has agreed.
+family_map_alerts_enabled: false
+# Opt-in list: only these phones' arrive and leave events alert. Ask each person first.
+family_map_alert_users: []
+# Optional friendly names in the alert ("Dad arrived at Home"), {user: name}. Default: the user name, capitalised.
+family_map_alert_names: {}
+# VAULT ONLY: the sender token; the same value is mission_control_notify_tokens['family-map'] for ai-box.
+family_map_alerts_token: ""
+# Mission Control on loopback (role mission_control's listen port). Loopback http only.
+family_map_alerts_url: "http://127.0.0.1:8097/api/notify"
+# A transition older than this (an offline phone catching up) doesn't alert.
+family_map_alerts_max_age_seconds: 900
+family_map_alerts_interval_seconds: 15
+# The time zone of the "at HH:MM" in each alert (the unit's TZ), as Mission Control's mission_control_timezone.
+family_map_alerts_timezone: America/New_York
+
+# --- Accounts: families, invite links, approvals (Noah 2026-12-12: "invite codes ... I can approve them"; §18.9) ---
+# Off: phones are family_map_phones (above). On: the accounts service owns phone logins and the friends database,
+# family_map_phones and family_map_friends must be empty, and people join through invite links you approve on the
+# web map at /admin/.
+family_map_accounts_enabled: false
+# The URL phones post to, as OwnTracks will use it: https://<ai-box tailnet name>:8451/pub (host_vars).
+family_map_accounts_public_url: ""
+family_map_accounts_ipv4: 172.29.17.5
+family_map_accounts_public_port: 8090
+family_map_accounts_admin_port: 8091
+family_map_accounts_mem: 96m
+# The accounts admin pages get their own proxy site (own origin): container port, loopback publish, and the
+# tailscale serve port for its handler (host_vars ai_control_serve_extra_handlers), tailnet-admin only.
+family_map_admin_port: 8088
+family_map_admin_publish_port: 8088
+family_map_serve_admin_port: 8453
+family_map_friends_sync_bin: /usr/local/libexec/family-map-friends-sync
+
+# --- Member site: everyone's own map, messages and pings (Noah 2026-12-13: "Everyone gets the web map"; §18.13) ---
+# Needs accounts. Each member signs in with their own map password (set through a one-time map link), sees only their
+# own family, and can message and ping them; pushes go to the members' own Home Screen apps.
+family_map_members_enabled: false
+# The member site as members open it: https://<ai-box tailnet name>:8454 (host_vars).
+family_map_member_url: ""
+# Container port, loopback publish, and the tailscale serve port (host_vars ai_control_serve_extra_handlers). Family
+# phones (tag:family) get a grant for this serve port too.
+family_map_member_port: 8089
+family_map_member_publish_port: 8089
+family_map_serve_member_port: 8454
+# The accounts service's third listener (internal network only).
+family_map_accounts_member_port: 8092
+# Push sender (host service, uid 10210). It runs with Mission Control's venv, which already has pywebpush pinned
+# (roles/mission_control/files/requirements.lock); preflight checks it exists.
+family_map_push_python: /opt/mission-control/venv/bin/python3
+family_map_push_bin: /usr/local/libexec/family-map-push
+family_map_push_dir: /etc/family-map-push
+# The VAPID subject: mailto:<address> or https://<host> (host_vars; an identifier).
+family_map_push_subject: ""
+family_map_push_mem: 128M

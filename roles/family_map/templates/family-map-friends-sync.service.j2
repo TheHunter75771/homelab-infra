@@ -1,0 +1,27 @@
+# {{ ansible_managed }}
+# Family map friends sync (docs/CONTRACTS.md §18.9): the accounts service's friends.wanted -> the Recorder's friends
+# database, via `docker exec ... ocat`. Root only because it talks to the Docker socket; it writes nothing on disk.
+[Unit]
+Description=Family map: load the accounts' friends lists into the Recorder
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart={{ family_map_friends_sync_bin }} --file {{ family_map_accounts_dir }}/friends.wanted --container {{ family_map_recorder_container }} --uid {{ family_map_uid }}
+TimeoutStartSec=180
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+UMask=0077
+Environment=DOCKER_CONFIG=/tmp/docker

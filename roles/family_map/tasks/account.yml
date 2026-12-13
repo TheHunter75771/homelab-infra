@@ -1,0 +1,22 @@
+---
+# The host services (alerts, push, prune) run as family_map_uid. systemd refuses User= with a numeric id that has no
+# passwd entry ("Failed to determine credentials ... Unknown user", 217/USER), so the id gets a system account: no
+# home, no login shell, locked. The containers use the same numbers and need no entry.
+- name: Account | group
+  ansible.builtin.group:
+    name: "{{ family_map_account }}"
+    gid: "{{ family_map_gid }}"
+    system: true
+    state: present
+
+- name: Account | user
+  ansible.builtin.user:
+    name: "{{ family_map_account }}"
+    uid: "{{ family_map_uid }}"
+    group: "{{ family_map_account }}"
+    system: true
+    create_home: false
+    home: /nonexistent
+    shell: /usr/sbin/nologin
+    password_lock: true
+    state: present

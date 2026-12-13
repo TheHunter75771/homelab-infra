@@ -1,0 +1,11 @@
+---
+galaxy_info:
+  author: homelab-infra
+  description: Family location map on ai-box (OwnTracks Recorder, OwnTracks Frontend, Caddy login proxy; loopback publish, tailnet via tailscale serve)
+  license: MIT
+  min_ansible_version: "2.17"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - all
+dependencies: []

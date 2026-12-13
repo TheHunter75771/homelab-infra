@@ -35,3 +35,8 @@ tailscale_serve_dashboard_backend: "http://127.0.0.1:8085"
 
 # Upper bound for one `tailscale` CLI call (it must never sit waiting on an interactive prompt).
 tailscale_serve_command_timeout: 60
+
+# Ports whose handler may proxy to a non-loopback IPv4 backend (http://<a.b.c.d>:<port>, no path) instead of
+# 127.0.0.1. Named one by one; empty by default. ai-box: Open WebUI's :8448, whose container publishes only on the
+# tailnet address (Noah's decision, 2026-12-13). Every other handler still needs a loopback backend.
+tailscale_serve_remote_backend_ports: []

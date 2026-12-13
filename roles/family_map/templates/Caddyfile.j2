@@ -1,0 +1,356 @@
+{#- §18.14: the admin's sign-in. With accounts on, the password is asked once at /fm-signin (Caddy checks it, then
+    the accounts service sets a 90-day `fma` session cookie); every other request needs that cookie, checked by
+    forward_auth against the admin listener. Without accounts there is no session store: plain basic auth. -#}
+{% macro admin_gate() %}
+{% if family_map_accounts_enabled %}
+		@signin path /fm-signin
+		handle @signin {
+			basic_auth {
+				{{ family_map_web_user }} {{ family_map_web_password_hash }}
+			}
+			request_header -Authorization
+			rewrite * /admin/session/new
+			request_header X-FM-Admin {file./run/family-map/admin.key}
+			reverse_proxy {{ family_map_accounts_ipv4 }}:{{ family_map_accounts_admin_port }}
+		}
+		@signout {
+			method POST
+			path /fm-signout
+		}
+		handle @signout {
+			request_body {
+				max_size 4KB
+			}
+			rewrite * /admin/session/end
+			request_header X-FM-Admin {file./run/family-map/admin.key}
+			reverse_proxy {{ family_map_accounts_ipv4 }}:{{ family_map_accounts_admin_port }}
+		}
+		@signedout path /fm-signedout
+		handle @signedout {
+			header Content-Type "text/plain; charset=utf-8"
+			respond "Signed out. Close this tab (or quit the browser) so it forgets the password too." 200
+		}
+		# Anything else needs a live session; without one the admin listener answers 303 to /fm-signin, which
+		# forward_auth passes to the browser. The cookie goes no further than this check.
+		forward_auth {{ family_map_accounts_ipv4 }}:{{ family_map_accounts_admin_port }} {
+			uri /admin/session/check
+			header_up X-FM-Admin {file./run/family-map/admin.key}
+		}
+		request_header -Cookie
+		request_header -Authorization
+{% else %}
+		basic_auth {
+			{{ family_map_web_user }} {{ family_map_web_password_hash }}
+		}
+		request_header -Authorization
+{% endif %}
+{% endmacro %}
+# {{ ansible_managed }}
+# Family map login proxy (docs/CONTRACTS.md §18). No admin API, no automatic HTTPS (tailscale serve terminates TLS
+# in Phase 1), no state kept between starts.
+{
+	admin off
+	auto_https off
+	persist_config off
+	servers {
+		trusted_proxies static private_ranges
+		# A slow upload can't hold a request open forever (phone posts are a few KB).
+		timeouts {
+			read_body 30s
+		}
+	}
+	# Caddy's own log (errors such as a 502) also prints the request URI: the same redaction as the access logs.
+	log default {
+		output stderr
+		format filter {
+			request>uri multi_regexp {
+				regexp ^/join/.* /join/[redacted]
+				regexp \?.* ?[redacted]
+			}
+			request>headers>Referer delete
+		}
+	}
+}
+
+# Phones: POST /pub only, one login per phone. The Recorder user comes from the login, never from the request:
+# the client's u/d query parameters are deleted and X-Limit-U/X-Limit-D are overwritten.
+:{{ family_map_phone_port }} {
+	handle /healthz {
+		respond "ok" 200
+	}
+	@pub {
+		method POST
+		path /pub
+	}
+	handle @pub {
+{% if family_map_accounts_enabled %}
+		# §18.9: the accounts service checks the phone's login and answers with its user name in X-FM-User (a
+		# client-sent X-FM-User is replaced by forward_auth's copy, and dropped before the Recorder).
+		forward_auth {{ family_map_accounts_ipv4 }}:{{ family_map_accounts_public_port }} {
+			uri /auth
+			copy_headers X-FM-User
+		}
+{% else %}
+		basic_auth {
+{% for p in family_map_phones | sort(attribute='user') %}
+			{{ p.user }} {{ p.password_hash }}
+{% endfor %}
+		}
+{% endif %}
+		request_body {
+			max_size 256KB
+		}
+		# Path matching is case-insensitive: always hand the Recorder exactly /pub.
+		rewrite * /pub
+		uri query {
+			-u
+			-d
+		}
+{% if family_map_accounts_enabled %}
+		request_header X-Limit-U {http.request.header.X-FM-User}
+		request_header -X-FM-User
+{% else %}
+		request_header X-Limit-U {http.auth.user.id}
+{% endif %}
+		request_header X-Limit-D {{ family_map_device }}
+		request_header -Authorization
+		reverse_proxy {{ family_map_recorder_ipv4 }}:{{ family_map_recorder_port }}
+	}
+{% if family_map_accounts_enabled %}
+	# Invite pages: GET and POST /join/<code> and /join/s/<token> (its POST shows the setup link), nothing else.
+	@join {
+		path_regexp join ^/join/(s/)?[A-Za-z0-9_-]{22,64}$
+		method GET POST
+	}
+	handle @join {
+		request_body {
+			max_size 4KB
+		}
+		request_header -Authorization
+		# Caddy takes the whole (at most 4 KB) body before passing it on, so a slow upload ties up Caddy, not one of
+		# the accounts service's few request slots.
+		reverse_proxy {{ family_map_accounts_ipv4 }}:{{ family_map_accounts_public_port }} {
+			request_buffers 4KB
+		}
+	}
+{% endif %}
+	handle {
+		respond 404
+	}
+	log {
+		output stdout
+		# Caddy already redacts Authorization. One filter per field (a second one replaces the first), so one
+		# multi_regexp: invite codes and status tokens are secrets, and a query may carry user/device names.
+		format filter {
+			request>uri multi_regexp {
+				regexp ^/join/.* /join/[redacted]
+				regexp \?.* ?[redacted]
+			}
+			request>headers>Referer delete
+			resp_headers>Location delete
+		}
+	}
+}
+
+# Web map: the admin login only, then the OwnTracks Frontend (which proxies /api and /ws to the Recorder).
+:{{ family_map_web_port }} {
+	# route keeps this order (Caddy would otherwise run basic_auth before respond).
+	route {
+{% if family_map_web_tailscale_login %}
+		# tailscale serve sets this header from the signed-in tailnet user and drops any the client sent.
+		@not_admin not header Tailscale-User-Login "{{ family_map_web_tailscale_login }}"
+		respond @not_admin 403
+{% endif %}
+{{ admin_gate() }}{% if family_map_web_ui == 'family' %}
+		# §18.10: the family map's own web view (static files) plus the two read-only Recorder API calls it uses.
+		# Headers first, so they land on every reply (files, 404s, config.json, the API). The proxy drops the ones the
+		# Recorder could also send, so only ours go out.
+		header {
+			Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https://tile.openstreetmap.org; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+			X-Content-Type-Options nosniff
+			Referrer-Policy no-referrer
+			Cache-Control no-store
+		}
+		# The matcher sees the cleaned path but the proxy would forward the raw one (/api/0/list/../last), so each
+		# call is rewritten to its exact path: the Recorder only ever receives these two.
+		@last {
+			method GET
+			path /api/0/last
+		}
+		rewrite @last /api/0/last
+		@locations {
+			method GET
+			path /api/0/locations
+		}
+		rewrite @locations /api/0/locations
+		@api {
+			method GET
+			path /api/0/last /api/0/locations
+		}
+		reverse_proxy @api {{ family_map_recorder_ipv4 }}:{{ family_map_recorder_port }} {
+			header_down -Cache-Control
+			header_down -X-Content-Type-Options
+			header_down -Referrer-Policy
+			header_down -Content-Security-Policy
+		}
+		@cfg path /config.json
+		respond @cfg `{"adminPort": {{ family_map_serve_admin_port if family_map_accounts_enabled else 'null' }}}` 200
+		# Family names, colours and members' names for the map (§18.10), from the accounts admin listener.
+		@fam {
+			method GET
+			path /families.json
+		}
+{% if family_map_accounts_enabled %}
+		handle @fam {
+			rewrite * /admin/families.json
+			request_header X-FM-Admin {file./run/family-map/admin.key}
+			reverse_proxy {{ family_map_accounts_ipv4 }}:{{ family_map_accounts_admin_port }} {
+				header_down -Cache-Control
+				header_down -X-Content-Type-Options
+				header_down -Referrer-Policy
+				header_down -Content-Security-Policy
+				header_down -X-Frame-Options
+			}
+		}
+		# §18.12: saved places and alert settings. The map reads them and may change only them (never accounts): each
+		# call is rewritten to one exact admin path. The admin listener also requires Sec-Fetch-Site: same-origin,
+		# which the browser sets only for the map's own pages.
+		@places {
+			method GET
+			path /places.json
+		}
+		handle @places {
+			rewrite * /admin/places.json
+			request_header X-FM-Admin {file./run/family-map/admin.key}
+			reverse_proxy {{ family_map_accounts_ipv4 }}:{{ family_map_accounts_admin_port }} {
+				header_down -Cache-Control
+				header_down -X-Content-Type-Options
+				header_down -Referrer-Policy
+				header_down -Content-Security-Policy
+				header_down -X-Frame-Options
+			}
+		}
+{% for src, dst in [('save', 'placesave'), ('delete', 'placedel'), ('settings', 'settings')] %}
+		@place_{{ src }} {
+			method POST
+			path /places/{{ src }}
+		}
+		handle @place_{{ src }} {
+			request_body {
+				max_size 4KB
+			}
+			rewrite * /admin/{{ dst }}
+			request_header X-FM-Admin {file./run/family-map/admin.key}
+			reverse_proxy {{ family_map_accounts_ipv4 }}:{{ family_map_accounts_admin_port }} {
+				header_down -Cache-Control
+				header_down -X-Content-Type-Options
+				header_down -Referrer-Policy
+				header_down -Content-Security-Policy
+				header_down -X-Frame-Options
+			}
+		}
+{% endfor %}
+{% else %}
+		respond @fam `{"families": []}` 200
+		@places {
+			method GET
+			path /places.json
+		}
+		respond @places `{"v": 1, "units": "mph", "speed": 0, "battery": 0, "places": []}` 200
+{% endif %}
+		root * /srv/web
+		file_server
+{% else %}
+		reverse_proxy {{ family_map_frontend_ipv4 }}:{{ family_map_frontend_port }}
+{% endif %}
+	}
+}
+{% if family_map_accounts_enabled %}
+
+# §18.9: the accounts admin pages (families, invites, approvals) on their own site, so their origin is not the map's
+# (the map shows text members control). Same gates as the web map, then the shared key the admin listener requires.
+:{{ family_map_admin_port }} {
+	route {
+{% if family_map_web_tailscale_login %}
+		@not_admin not header Tailscale-User-Login "{{ family_map_web_tailscale_login }}"
+		respond @not_admin 403
+{% endif %}
+{{ admin_gate() }}		@admin path /admin /admin/*
+		handle @admin {
+			request_body {
+				max_size 4KB
+			}
+			request_header X-FM-Admin {file./run/family-map/admin.key}
+			reverse_proxy {{ family_map_accounts_ipv4 }}:{{ family_map_accounts_admin_port }}
+		}
+		redir / /admin/
+		respond 404
+	}
+}
+{% endif %}
+{% if family_map_members_enabled %}
+
+# §18.13: every member's own map (family phones on the tailnet). No basic auth: the page signs in with the member's
+# own map password and gets a session cookie from the accounts service, which answers only for the member's own
+# family. The page's calls are rewritten to exact member paths; the rest of /m/ goes to the member listener, which
+# has exact routes only (an unknown or uncleaned path is 404 there).
+:{{ family_map_member_port }} {
+	header {
+		Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https://tile.openstreetmap.org; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		Cache-Control no-store
+	}
+	handle /healthz {
+		respond "ok" 200
+	}
+	@cfg path /config.json
+	handle @cfg {
+		respond `{"adminPort": null, "member": true}` 200
+	}
+{% for src, dst in [('/api/0/last', '/m/last'), ('/api/0/locations', '/m/locations'), ('/families.json', '/m/families'), ('/places.json', '/m/places')] %}
+	@get_{{ loop.index }} {
+		method GET
+		path {{ src }}
+	}
+	handle @get_{{ loop.index }} {
+		# The query (locations: user, from, to) is kept; the member listener checks it.
+		rewrite * {{ dst }}
+		request_header -Authorization
+		reverse_proxy {{ family_map_accounts_ipv4 }}:{{ family_map_accounts_member_port }} {
+			header_down -Cache-Control
+			header_down -X-Content-Type-Options
+		}
+	}
+{% endfor %}
+	@m {
+		path /m/*
+		method GET POST
+	}
+	handle @m {
+		request_body {
+			max_size 4KB
+		}
+		request_header -Authorization
+		reverse_proxy {{ family_map_accounts_ipv4 }}:{{ family_map_accounts_member_port }} {
+			request_buffers 4KB
+			header_down -Cache-Control
+			header_down -X-Content-Type-Options
+		}
+	}
+	handle {
+		root * /srv/web
+		file_server
+	}
+	log {
+		output stdout
+		# Session cookies are request headers (not logged); a query may carry user names and times.
+		format filter {
+			request>uri regexp \?.* ?[redacted]
+			request>headers>Referer delete
+			request>headers>Cookie delete
+			resp_headers>Set-Cookie delete
+		}
+	}
+}
+{% endif %}

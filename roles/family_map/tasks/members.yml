@@ -1,0 +1,69 @@
+---
+# §18.13 member site: the push key (made once) before compose mounts its public half, then (members.yml, after
+# compose) the push sender service. Turning members off stops the sender and removes its unit and script; the key
+# and the accounts state are kept, so turning it back on keeps everyone's sign-in and notifications.
+- name: Members | the member site app
+  ansible.builtin.copy:
+    src: family_members.py
+    dest: "{{ family_map_members_app }}"
+    owner: "{{ family_map_owner }}"
+    group: "{{ family_map_owner }}"
+    mode: "0644"
+    follow: false
+
+- name: Members | the push sender script
+  ansible.builtin.copy:
+    src: family_map_push.py
+    dest: "{{ family_map_push_bin }}"
+    owner: "{{ family_map_owner }}"
+    group: "{{ family_map_owner }}"
+    mode: "0755"
+    follow: false
+  # No handler here: on a first enable the unit doesn't exist until push.yml (a flush in between would fail).
+  # push.yml restarts the service when this changed.
+  register: family_map_push_script
+
+- name: Members | push key directory
+  ansible.builtin.file:
+    path: "{{ family_map_push_dir }}"
+    state: directory
+    owner: "{{ family_map_owner }}"
+    group: "{{ family_map_gid }}"
+    mode: "0750"
+
+# Never replaces an existing key (a new pair would orphan every device's subscription); rewrites the public file
+# from it when that differs. Prints created / exists, never key material.
+- name: Members | push key pair (made once) and its public half
+  ansible.builtin.command:
+    argv:
+      - "{{ family_map_push_python }}"
+      - -I
+      - -B
+      - "{{ family_map_push_bin }}"
+      - --keygen
+      - "{{ family_map_push_vapid }}"
+      - "{{ family_map_push_public }}"
+      - "{{ family_map_push_subject }}"
+  register: family_map_push_keygen
+  changed_when: "'created' in family_map_push_keygen.stdout or 'written' in family_map_push_keygen.stdout"
+  when: not ansible_check_mode
+
+- name: Members | push key owner and mode (only the family map uid reads it)
+  ansible.builtin.file:
+    path: "{{ family_map_push_vapid }}"
+    state: file
+    owner: "{{ family_map_owner }}"
+    group: "{{ family_map_gid }}"
+    mode: "0640"
+    follow: false
+  when: not ansible_check_mode
+
+- name: Members | the public half
+  ansible.builtin.file:
+    path: "{{ family_map_push_public }}"
+    state: file
+    owner: "{{ family_map_owner }}"
+    group: "{{ family_map_owner }}"
+    mode: "0644"
+    follow: false
+  when: not ansible_check_mode

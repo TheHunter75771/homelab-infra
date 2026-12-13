@@ -1,0 +1,153 @@
+---
+# Read-only checks (not in check mode). Field-limited inspects only.
+- name: Verify | each container's hardening and network (field-limited, never Config.Env)
+  ansible.builtin.command:
+    argv:
+      - docker
+      - inspect
+      - --format
+      - >-
+        {% raw %}{"user":{{json .Config.User}},"ro":{{json .HostConfig.ReadonlyRootfs}},"drop":{{json .HostConfig.CapDrop}},
+        "add":{{json .HostConfig.CapAdd}},"priv":{{json .HostConfig.Privileged}},
+        "nets":[{{range $k, $v := .NetworkSettings.Networks}}{{json $k}},{{json $v.IPAddress}},{{end}}""]}{% endraw %}
+      - "{{ item.name }}"
+  register: family_map_inspect
+  changed_when: false
+  loop: "{{ family_map_verify_containers + (family_map_verify_accounts if family_map_accounts_enabled | bool else []) }}"
+  vars:
+    family_map_verify_containers:
+      - name: "{{ family_map_recorder_container }}"
+        user: "{{ family_map_uid }}:{{ family_map_gid }}"
+        nets: ["{{ family_map_network }}", "{{ family_map_recorder_ipv4 }}", ""]
+        caps: []
+      - name: "{{ family_map_frontend_container }}"
+        user: "{{ family_map_frontend_uid }}:{{ family_map_frontend_gid }}"
+        nets: ["{{ family_map_network }}", "{{ family_map_frontend_ipv4 }}", ""]
+        caps: []
+      - name: "{{ family_map_proxy_container }}"
+        user: "{{ family_map_uid }}:{{ family_map_gid }}"
+        # Go templates range over a map in key order: familymap sorts before familymap-pub.
+        nets: >-
+          {{ ([[family_map_network, family_map_proxy_ipv4], [family_map_pub_network, family_map_pub_proxy_ipv4]]
+              | sort(attribute='0') | flatten) + [''] }}
+        caps: [NET_BIND_SERVICE]
+    family_map_verify_accounts:
+      - name: "{{ family_map_accounts_container }}"
+        user: "{{ family_map_uid }}:{{ family_map_gid }}"
+        nets: ["{{ family_map_network }}", "{{ family_map_accounts_ipv4 }}", ""]
+        caps: []
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Verify | unprivileged, read-only, only the expected capability, only the expected networks
+  vars:
+    f: "{{ item.stdout | from_json }}"
+  ansible.builtin.assert:
+    that:
+      - f.user == item.item.user
+      - f.ro is sameas true
+      - f.priv is sameas false
+      - (f.drop | default([], true) | map('regex_replace', '^CAP_', '') | list) == ['ALL']
+      - (f.add | default([], true) | map('regex_replace', '^CAP_', '') | list | sort) == item.item.caps
+      - f.nets == item.item.nets
+    fail_msg: >-
+      {{ item.item.name }}: expected user {{ item.item.user }}, read-only, CapDrop [ALL], CapAdd {{ item.item.caps }},
+      networks {{ item.item.nets }}; got: {{ item.stdout }}
+    quiet: true
+  loop: "{{ family_map_inspect.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+
+- name: Verify | only the proxy publishes, and only on loopback
+  ansible.builtin.command:
+    argv: [docker, port, "{{ item }}"]
+  register: family_map_ports
+  changed_when: false
+  failed_when: false
+  loop:
+    - "{{ family_map_recorder_container }}"
+    - "{{ family_map_frontend_container }}"
+    - "{{ family_map_proxy_container }}"
+
+- name: Verify | the publishes are exactly the loopback ports (two, three with accounts, four with the member site)
+  ansible.builtin.assert:
+    that:
+      - family_map_ports.results[0].stdout == ''
+      - family_map_ports.results[1].stdout == ''
+      - family_map_ports.results[2].stdout_lines | sort ==
+        ([family_map_phone_port ~ '/tcp -> ' ~ family_map_publish_host ~ ':' ~ family_map_phone_publish_port,
+          family_map_web_port ~ '/tcp -> ' ~ family_map_publish_host ~ ':' ~ family_map_web_publish_port]
+         + ([family_map_admin_port ~ '/tcp -> ' ~ family_map_publish_host ~ ':' ~ family_map_admin_publish_port]
+            if family_map_accounts_enabled | bool else [])
+         + ([family_map_member_port ~ '/tcp -> ' ~ family_map_publish_host ~ ':' ~ family_map_member_publish_port]
+            if family_map_members_enabled | bool else [])) | sort
+    fail_msg: "Unexpected publishes: {{ family_map_ports.results | map(attribute='stdout') | list }}"
+    quiet: true
+
+# The phone port answers 401 without a login, 404 for anything but POST /pub, and the web map asks for a login
+# (403 first when family_map_web_tailscale_login is set and the request lacks that login).
+- name: Verify | the proxy refuses what it must
+  ansible.builtin.uri:
+    url: "{{ item.url }}"
+    method: "{{ item.method }}"
+    status_code: "{{ item.status }}"
+    body_format: raw
+    body: "{{ item.body | default(omit) }}"
+    headers: "{{ item.headers | default({}) }}"
+  loop:
+    - { url: "http://127.0.0.1:{{ family_map_phone_publish_port }}/healthz", method: GET, status: 200 }
+    - { url: "http://127.0.0.1:{{ family_map_phone_publish_port }}/pub", method: POST, status: 401, body: "{}" }
+    - { url: "http://127.0.0.1:{{ family_map_phone_publish_port }}/pub", method: GET, status: 404 }
+    - { url: "http://127.0.0.1:{{ family_map_phone_publish_port }}/api/0/list", method: GET, status: 404 }
+    - { url: "http://127.0.0.1:{{ family_map_web_publish_port }}/", method: GET,
+        status: "{{ 403 if family_map_web_tailscale_login else 401 }}" }
+    # With the right Tailscale login (or none configured) the password is still asked for.
+    - { url: "http://127.0.0.1:{{ family_map_web_publish_port }}/", method: GET, status: 401,
+        headers: { Tailscale-User-Login: "{{ family_map_web_tailscale_login | default('', true) }}" } }
+  retries: "{{ family_map_verify_retries }}"
+  delay: "{{ family_map_verify_delay }}"
+  register: family_map_http
+  until: family_map_http is succeeded
+
+# The internal network's gateway is isolated: nothing on the host (any local process) reaches the Recorder API.
+- name: Verify | the host can't reach the Recorder directly
+  ansible.builtin.uri:
+    url: "http://{{ family_map_recorder_ipv4 }}:{{ family_map_recorder_port }}/api/0/version"
+    timeout: 3
+  register: family_map_direct
+  failed_when: family_map_direct.status | default(-1) != -1
+
+# §18.9: only the invite pages of the accounts service are on the phone site; its admin pages are only on the admin
+# site, behind the admin login (and the Tailscale login when set).
+- name: Verify | accounts routes (when enabled)
+  ansible.builtin.uri:
+    url: "{{ item.url }}"
+    status_code: "{{ item.status }}"
+  loop:
+    - { url: "http://127.0.0.1:{{ family_map_phone_publish_port }}/auth", status: 404 }
+    - { url: "http://127.0.0.1:{{ family_map_phone_publish_port }}/admin/", status: 404 }
+    - { url: "http://127.0.0.1:{{ family_map_admin_publish_port }}/admin/", status: "{{ 403 if family_map_web_tailscale_login else 401 }}" }
+  retries: "{{ family_map_verify_retries }}"
+  delay: "{{ family_map_verify_delay }}"
+  register: family_map_acc_http
+  until: family_map_acc_http is succeeded
+  when: family_map_accounts_enabled | bool
+
+- name: Verify | the last friends sync succeeded (when accounts are on)
+  ansible.builtin.command:
+    argv: [systemctl, show, --property=Result, --value, family-map-friends-sync.service]
+  register: family_map_sync_result
+  changed_when: false
+  failed_when: family_map_sync_result.stdout != 'success'
+  when: family_map_accounts_enabled | bool
+
+- name: Verify | the alerts service is running (when enabled)
+  ansible.builtin.command:
+    argv: [systemctl, is-active, family-map-alerts.service]
+  changed_when: false
+  when: family_map_alerts_enabled | bool
+
+- name: Verify | the retention timer is active
+  ansible.builtin.command:
+    argv: [systemctl, is-active, family-map-prune.timer]
+  changed_when: false

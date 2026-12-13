@@ -1,0 +1,147 @@
+---
+# Bad inputs: each one alone (over test_vars.yml, as extra vars) must make preflight fail. `networks` replaces the
+# host's Docker networks for that case. Run by run.sh through expect_refusal.yml.
+- name: plain password
+  vars: { family_map_phones: [{ user: alice, password_hash: hunter2 }] }
+- name: hash with a trailing newline
+  vars: { family_map_web_password_hash: "$2a$14$ABCDEFGHIJKLMNOPQRSTUuabcdefghijklmnopqrstuvwxyz01234\n" }
+- name: bad user name
+  vars: { family_map_phones: [{ user: Alice, password_hash: "$2a$14$ABCDEFGHIJKLMNOPQRSTUuabcdefghijklmnopqrstuvwxyz01234" }] }
+- name: user name with a trailing newline
+  vars: { family_map_phones: [{ user: "alice\n", password_hash: "$2a$14$ABCDEFGHIJKLMNOPQRSTUuabcdefghijklmnopqrstuvwxyz01234" }] }
+- name: duplicate user
+  vars:
+    family_map_phones:
+      - { user: alice, password_hash: "$2a$14$ABCDEFGHIJKLMNOPQRSTUuabcdefghijklmnopqrstuvwxyz01234" }
+      - { user: alice, password_hash: "$2a$14$ABCDEFGHIJKLMNOPQRSTUuabcdefghijklmnopqrstuvwxyz01234" }
+- name: no phones
+  vars: { family_map_phones: [] }
+- name: public publish
+  vars: { family_map_publish_host: 0.0.0.0 }
+- name: unpinned image
+  vars: { images: { owntracks_recorder: "owntracks/recorder:latest", owntracks_frontend: x, caddy: y } }
+- name: friend not a phone
+  vars: { family_map_friends: { alice: [mallory] } }
+- name: subnet in a docker pool
+  vars:
+    family_map_subnet: 172.20.9.0/28
+    family_map_gateway: 172.20.9.1
+    family_map_recorder_ipv4: 172.20.9.2
+    family_map_frontend_ipv4: 172.20.9.3
+    family_map_proxy_ipv4: 172.20.9.4
+- name: overlapping host network
+  networks: "other 172.29.17.0/24"
+- name: published subnet overlaps the internal one
+  vars:
+    family_map_pub_subnet: 172.29.17.0/28
+    family_map_pub_gateway: 172.29.17.1
+    family_map_pub_proxy_ipv4: 172.29.17.5
+- name: host network overlaps the published subnet
+  networks: "other 172.29.17.16/29"
+- name: tailscale login that could break out of the Caddyfile string
+  vars: { family_map_web_tailscale_login: 'a" }' }
+- name: same name for both networks
+  vars: { family_map_pub_network: familymap }
+- name: alerts for someone who is not a phone
+  vars: { family_map_alert_users: [alice, mallory] }
+- name: alerts on with nobody opted in
+  vars: { family_map_alert_users: [] }
+- name: alerts name for someone not opted in
+  vars: { family_map_alert_names: { bob: Bobby } }
+- name: alerts name with a newline
+  vars: { family_map_alert_names: { alice: "Al\nice" } }
+- name: alerts name with a trailing space
+  vars: { family_map_alert_names: { alice: "Ally " } }
+- name: alerts name with a zero-width space
+  vars: { family_map_alert_names: { alice: "Al\u200bly" } }
+- name: alerts directory moved to /etc
+  vars: { family_map_alerts_dir: /etc }
+- name: alerts directory moved while alerts are off
+  vars: { family_map_alerts_dir: /etc, family_map_alerts_enabled: false }
+- name: alerts time zone not a zone name
+  vars: { family_map_alerts_timezone: "UTC; rm" }
+- name: alerts to a non-loopback URL
+  vars: { family_map_alerts_url: "http://192.0.2.10:8097/api/notify" }
+- name: alerts token too short
+  vars: { family_map_alerts_token: short }
+- name: alerts token with a space
+  vars: { family_map_alerts_token: "test token not real 0123456789abcdef" }
+- name: accounts on but static phones still declared
+  vars: { family_map_accounts_enabled: true, family_map_accounts_public_url: "https://box.example.ts.net:8451/pub" }
+- name: accounts on without a public URL
+  vars: { family_map_accounts_enabled: true, family_map_phones: [], family_map_friends: {} }
+- name: accounts public URL over http
+  vars:
+    family_map_accounts_enabled: true
+    family_map_phones: []
+    family_map_friends: {}
+    family_map_accounts_public_url: "http://box.example.ts.net:8451/pub"
+- name: accounts on with static friends
+  vars:
+    family_map_accounts_enabled: true
+    family_map_phones: []
+    family_map_friends: { alice: [bob] }
+    family_map_accounts_public_url: "https://box.example.ts.net:8451/pub"
+- name: accounts admin site on the web map's port
+  vars:
+    family_map_accounts_enabled: true
+    family_map_phones: []
+    family_map_friends: {}
+    family_map_accounts_public_url: "https://box.example.ts.net:8451/pub"
+    family_map_admin_port: 8087
+- name: accounts admin site published on the phone port
+  vars:
+    family_map_accounts_enabled: true
+    family_map_phones: []
+    family_map_friends: {}
+    family_map_accounts_public_url: "https://box.example.ts.net:8451/pub"
+    family_map_admin_publish_port: 8086
+- name: unknown web map view
+  vars: { family_map_web_ui: fancy }
+- name: member site without accounts
+  vars:
+    family_map_members_enabled: true
+    family_map_member_url: "https://box.example.ts.net:8454"
+    family_map_push_subject: "mailto:someone@example.com"
+    family_map_push_python: /bin/true
+- name: member site URL with a path
+  vars:
+    family_map_accounts_enabled: true
+    family_map_phones: []
+    family_map_friends: {}
+    family_map_accounts_public_url: "https://box.example.ts.net:8451/pub"
+    family_map_members_enabled: true
+    family_map_member_url: "https://box.example.ts.net:8454/map"
+    family_map_push_subject: "mailto:someone@example.com"
+    family_map_push_python: /bin/true
+- name: member site push subject that py_vapid refuses
+  vars:
+    family_map_accounts_enabled: true
+    family_map_phones: []
+    family_map_friends: {}
+    family_map_accounts_public_url: "https://box.example.ts.net:8451/pub"
+    family_map_members_enabled: true
+    family_map_member_url: "https://box.example.ts.net:8454"
+    family_map_push_subject: "https://box.example.ts.net:8454/x"
+    family_map_push_python: /bin/true
+- name: member site on the admin site's port
+  vars:
+    family_map_accounts_enabled: true
+    family_map_phones: []
+    family_map_friends: {}
+    family_map_accounts_public_url: "https://box.example.ts.net:8451/pub"
+    family_map_members_enabled: true
+    family_map_member_url: "https://box.example.ts.net:8454"
+    family_map_push_subject: "mailto:someone@example.com"
+    family_map_push_python: /bin/true
+    family_map_member_port: 8088
+- name: member site without Mission Control's venv
+  vars:
+    family_map_accounts_enabled: true
+    family_map_phones: []
+    family_map_friends: {}
+    family_map_accounts_public_url: "https://box.example.ts.net:8451/pub"
+    family_map_members_enabled: true
+    family_map_member_url: "https://box.example.ts.net:8454"
+    family_map_push_subject: "mailto:someone@example.com"
+    family_map_push_python: /bin/false

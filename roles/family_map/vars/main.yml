@@ -1,0 +1,42 @@
+---
+# Derived values (not meant to be overridden).
+family_map_store_dir: "{{ family_map_dir }}/store"
+family_map_config_dir: "{{ family_map_dir }}/config"
+family_map_compose_file: "{{ family_map_dir }}/compose.yaml"
+family_map_caddyfile: "{{ family_map_config_dir }}/Caddyfile"
+family_map_nginx_conf: "{{ family_map_config_dir }}/nginx.conf"
+family_map_recorder_container: family-map-recorder
+family_map_frontend_container: family-map-frontend
+family_map_proxy_container: family-map-proxy
+family_map_device: phone
+family_map_users: "{{ family_map_phones | map(attribute='user') | list }}"
+# The friends database as `ocat --load=friends` reads it (filter_plugins/family_map.py): one line per phone,
+# "<user>-phone [\"<user>/phone\", ...]", sorted. Every user sees themselves plus their declared friends.
+family_map_friends_lines: "{{ family_map_phones | family_map_friends_lines(family_map_friends, family_map_device) }}"
+family_map_caddy_hash: "{{ lookup('template', 'Caddyfile.j2') | hash('sha256') }}"
+family_map_nginx_hash: "{{ lookup('template', 'nginx.conf.j2') | hash('sha256') }}"
+family_map_docker_container_range: >-
+  {{ docker_address_pools_container | default(family_map_docker_role_defaults.docker_address_pools_container | default('')) }}
+family_map_docker_pools: >-
+  {{ docker_address_pools | default(family_map_docker_role_defaults.docker_address_pools | default([])) }}
+family_map_docker_avoid: >-
+  {{ [docker_dns_bip | default('172.17.0.1/16')]
+     + (docker_address_pools_avoid | default(family_map_docker_role_defaults.docker_address_pools_avoid | default([]))) }}
+# The alerts daemon's config (files/family_map_alerts.py load_config: exactly these keys).
+family_map_alerts_config:
+  url: "{{ family_map_alerts_url }}"
+  token_file: "{{ family_map_alerts_dir }}/alerts-token"
+  users: "{{ family_map_alert_users | sort }}"
+  names: "{{ family_map_alert_names }}"
+family_map_accounts_container: family-map-accounts
+family_map_accounts_dir: "{{ family_map_dir }}/accounts"
+family_map_accounts_app: "{{ family_map_config_dir }}/family_accounts.py"
+family_map_web_dir: "{{ family_map_config_dir }}/web"
+# 64 hex digits, made once on the host: Caddy's admin site sends it, the accounts admin listener requires it.
+family_map_admin_key_file: "{{ family_map_config_dir }}/admin.key"
+family_map_accounts_hash: "{{ lookup('file', 'family_accounts.py') | hash('sha256') }}"
+# §18.13 member site.
+family_map_members_app: "{{ family_map_config_dir }}/family_members.py"
+family_map_members_hash: "{{ lookup('file', 'family_members.py') | hash('sha256') }}"
+family_map_push_vapid: "{{ family_map_push_dir }}/vapid.json"
+family_map_push_public: "{{ family_map_config_dir }}/vapid-public"

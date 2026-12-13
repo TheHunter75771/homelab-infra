@@ -40,6 +40,11 @@
 - name: Preflight | the extra serve handlers keep off AI Control's origin and proxy to loopback ports
   vars:
     ai_control_extra: "{{ ai_control_serve_extra_handlers }}"
+    ai_control_remote_ports: "{{ ai_control_serve_remote_backend_ports }}"
+    # A real unicast IPv4 (octets 0-255, no leading zeros), not 0.x or 127.x (those reach this host's loopback).
+    ai_control_octet_re: '(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
+    ai_control_extra_remote_re: >-
+      {{ '^http://(?!0[.]|127[.])(' ~ ai_control_octet_re ~ '[.]){3}' ~ ai_control_octet_re ~ ':[1-9][0-9]{0,4}\Z' }}
     ai_control_extra_backend_re: '^http://127[.]0[.]0[.]1:[1-9][0-9]{0,4}\Z'
     # Segments of [A-Za-z0-9._-]+, none of them `.` or `..` (no traversal), and no empty one (no `//`).
     ai_control_extra_mount_re: '^(/|(/(?![.][.]?(/|\Z))[A-Za-z0-9._-]+)+)\Z'
@@ -59,18 +64,27 @@
       - ai_control_extra | map(attribute='mount') | reject('string') | list | length == 0
       - ai_control_extra | map(attribute='mount') | reject('match', ai_control_extra_mount_re) | list | length == 0
       - ai_control_extra | map(attribute='backend') | reject('string') | list | length == 0
-      - ai_control_extra | map(attribute='backend') | reject('match', ai_control_extra_backend_re) | list | length == 0
+      - ai_control_remote_ports is sequence and ai_control_remote_ports is not string
+      - ai_control_remote_ports | reject('integer') | list | length == 0
+      - ai_control_remote_ports | difference(ai_control_extra | map(attribute='port') | list) | length == 0
       - >-
-        ai_control_extra | map(attribute='backend') | map('regex_replace', '^http://127[.]0[.]0[.]1:', '')
+        ai_control_extra | rejectattr('port', 'in', ai_control_remote_ports) | map(attribute='backend')
+        | reject('match', ai_control_extra_backend_re) | list | length == 0
+      - >-
+        ai_control_extra | selectattr('port', 'in', ai_control_remote_ports) | map(attribute='backend')
+        | reject('match', ai_control_extra_remote_re) | list | length == 0
+      - >-
+        ai_control_extra | map(attribute='backend') | map('regex_replace', '^http://[0-9.]+:', '')
         | map('int') | select('gt', 65535) | list | length == 0
       - >-
         ai_control_listen_port | int not in (ai_control_extra | map(attribute='backend')
-        | map('regex_replace', '^http://127[.]0[.]0[.]1:', '') | map('int') | list)
+        | map('regex_replace', '^http://[0-9.]+:', '') | map('int') | list)
     fail_msg: >-
       ai_control_serve_extra_handlers (host_vars) must be a list of {port, mount, backend} and nothing else, e.g.
       [{port: 8443, mount: /, backend: "http://127.0.0.1:8097"}] for Mission Control: integer ports 1-65535, none of
       them {{ ai_control_serve_port }} (AI Control's origin) and no port twice; a mount `/` or `/name[/...]` (no `.` or `..` segment, no `//`); a backend
-      http://127.0.0.1:<port> with no path, not AI Control's own {{ ai_control_serve_backend }}.
+      http://127.0.0.1:<port> with no path, not AI Control's own {{ ai_control_serve_backend }}. Only ports named in
+      ai_control_serve_remote_backend_ports (each one an extra's port) may use http://<IPv4>:<port> instead.
       It is {{ ai_control_serve_extra_handlers | to_json }}.
     quiet: true
 
