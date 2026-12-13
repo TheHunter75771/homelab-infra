@@ -174,12 +174,31 @@
           - compose.services.proxy.volumes | length == 2
           - (compose.services.proxy.volumes | selectattr('target', '==', '/srv/web') | map(attribute='read_only') | list) == [true]
           - caddyfile is search('path /api/0/last /api/0/locations')
+          - caddyfile is search('rewrite @last /api/0/last\n')
+          - caddyfile is search('rewrite @locations /api/0/locations\n')
+          - caddyfile is search('header_down -Cache-Control')
           - caddyfile is search("script-src 'self'")
           - caddyfile is not search('reverse_proxy 172\.29\.17\.3:8080')
           - acc_caddyfile is search('/join/\[redacted\]')
           - acc_sync_unit is search('--uid 10210')
           - caddyfile is not search('forward_auth')
           - compose.services.accounts is not defined
+        quiet: true
+
+    - name: Classic web map | render
+      ansible.builtin.set_fact:
+        cl_caddyfile: "{{ lookup('template', '../templates/Caddyfile.j2') }}"
+        cl_compose: "{{ lookup('template', '../templates/compose.yaml.j2') | from_yaml }}"
+      vars:
+        family_map_web_ui: classic
+
+    - name: Classic web map | the stock frontend, no web view files
+      ansible.builtin.assert:
+        that:
+          - cl_caddyfile is search('reverse_proxy 172\.29\.17\.3:8080')
+          - cl_caddyfile is not search('/srv/web')
+          - cl_caddyfile is not search('/api/0/last')
+          - cl_compose.services.proxy.volumes | selectattr('target', '==', '/srv/web') | list | length == 0
         quiet: true
 
     - name: Accounts on | Caddyfile for run.sh's proxy check

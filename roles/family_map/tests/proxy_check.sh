@@ -36,6 +36,17 @@ case "$csp" in *"script-src 'self'"*) ;; *) fail "web view CSP missing: $csp" ;;
 got="$(curl -s -u admin:s3cret 'http://127.0.0.1:19087/api/0/last')"
 [ "$got" = '{"path": "/api/0/last", "u": null, "d": null, "auth": null}' ] || fail "api/0/last not proxied: $got"
 [ "$(code -u admin:s3cret http://127.0.0.1:19087/api/0/list)" = 404 ] || fail "other Recorder API reachable"
+for raw in '/api/0/list/../last' '/api/0/list/..%2flast' '/view/../api/0/last' '/ws/../api/0/last'; do
+  got="$(curl -s --path-as-is -u admin:s3cret "http://127.0.0.1:19087$raw")"
+  case "$got" in 404*|'{"path": "/api/0/last", '*) ;; *) fail "raw path reached the Recorder ($raw): $got" ;; esac
+done
+got="$(curl -s -u admin:s3cret 'http://127.0.0.1:19087/api/0/locations?user=a&from=2026-01-01T00:00:00')"
+case "$got" in '{"path": "/api/0/locations?user=a&from=2026-01-01T00:00:00", '*) ;; *) fail "api/0/locations not proxied: $got" ;; esac
+for u in /api/0/last /config.json /nope; do
+  h="$(curl -s -D - -o /dev/null -u admin:s3cret "http://127.0.0.1:19087$u" | tr -d '\r' | tr 'A-Z' 'a-z')"
+  case "$h" in *"cache-control: no-store"*"x-content-type-options: nosniff"*|*"x-content-type-options: nosniff"*"cache-control: no-store"*) ;; *) fail "headers missing on $u" ;; esac
+  echo "$h" | grep -q "^content-security-policy: default-src 'none'" || fail "CSP missing on $u"
+done
 [ "$(code -u admin:s3cret -X DELETE http://127.0.0.1:19087/api/0/last)" = 405 ] || [ "$(code -u admin:s3cret -X DELETE http://127.0.0.1:19087/api/0/last)" = 404 ] || fail "non-GET API reachable"
 [ "$(code -u admin:s3cret http://127.0.0.1:19087/api/0/last)" = 200 ] || fail "api with login"
 [ "$(code http://127.0.0.1:19087/api/0/last)" = 401 ] || fail "api without login not 401"

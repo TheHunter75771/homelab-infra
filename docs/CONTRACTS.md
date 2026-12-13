@@ -3467,18 +3467,22 @@ runs in both modes.
   optional Tailscale-login check, 18.2). Nothing new is reachable without the login.
 - **API allow-list:** only `GET /api/0/last` and `GET /api/0/locations` are proxied to the Recorder. Every other
   Recorder path (`/api/0/list`, `/api/0/version`, the Recorder's own pages, `/ws`) is 404 from the page's site.
+  Each allowed call is rewritten to its exact path before proxying, because Caddy's matcher sees the cleaned path but
+  would forward the raw one (`/api/0/list/../last`); the Recorder only ever receives those two paths.
   `GET /config.json` is answered by Caddy itself with `{"adminPort": <8453 when accounts are on, else null>}` so the
   page can link the admin site; it holds no identifier (the page builds the link from its own hostname).
 - **No markup from data.** Every value from the API (names, `tid`, places, addresses) is written with `textContent`
   or as SVG attributes set through `setAttribute`; the page has no `innerHTML` with data. A strict CSP backs this up:
   `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https://tile.openstreetmap.org;
   connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`, plus `nosniff`,
-  `Referrer-Policy: no-referrer` and `Cache-Control: no-store`.
+  `Referrer-Policy: no-referrer` and `Cache-Control: no-store`, on every reply of the site (files, 404s, `config.json`
+  and the API; the proxy drops the Recorder's own copies of those headers).
 - **Tiles:** OpenStreetMap's tile server sees the viewer's IP and which tiles are viewed, the same as the stock
   frontend. No location data or credentials go to it (no referrer). The phones send nothing to OpenStreetMap.
-- **Tests:** `tests/proxy_check.sh` proves against a real Caddy that the page and CSP are served, `api/0/last` is
-  proxied, `api/0/list` is 404 and the API without a login is 401. `tests/test_family_map.yml` checks the rendered
-  compose and Caddyfile; `refusal_cases.yml` refuses an unknown `family_map_web_ui`.
+- **Tests:** `tests/proxy_check.sh` proves against a real Caddy that the page is served, both calls are proxied with
+  their exact paths (raw `..` and `%2f` paths included), `api/0/list` is 404, the API without a login is 401, and the
+  four headers are on the API, `config.json` and a 404. `tests/test_family_map.yml` checks the rendered
+  compose and Caddyfile in both modes; `refusal_cases.yml` refuses an unknown `family_map_web_ui`.
 
 ### 18.7 Integrator checks (on ai-box)
 - `playbooks/family-map.yml` twice; the second run `changed=0`.

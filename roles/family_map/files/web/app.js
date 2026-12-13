@@ -145,8 +145,8 @@
         const lat = num(r.lat), lon = num(r.lon), tst = num(r.tst), u = str(r.username, 32), d = str(r.device, 32);
         if (lat === null || lon === null || tst === null || !u) continue;
         const regions = Array.isArray(r.inregions) ? r.inregions.filter((x) => typeof x === "string").map((x) => x.slice(0, 40)) : [];
-        people.push({ key: u + "/" + d, user: u, device: d, name: cap(u), tid: (str(r.tid, 2) || u.slice(0, 2)).toUpperCase(), lat, lon, tst,
-          batt: num(r.batt), acc: num(r.acc), vel: num(r.vel), addr: str(r.addr, 80), regions, color: COLORS[0] });
+        people.push({ key: u + "/" + d, user: u, device: d, name: str(r.name, 40) || cap(u), tid: (str(r.tid, 2) || u.slice(0, 2)).toUpperCase(), lat, lon, tst,
+          batt: num(r.batt) !== null && num(r.batt) >= 0 ? num(r.batt) : null, acc: num(r.acc), vel: num(r.vel), addr: str(r.addr, 80), regions, color: COLORS[0] });
       }
       people.sort((a, b) => a.name.localeCompare(b.name));
       // Colours by order among the people present (stable while the family doesn't change), so no two clash.
@@ -193,13 +193,15 @@
 
   // ---------- history ----------
   function fillWho() {
-    const s = $("hWho"), cur = s.value; if (s.options.length === state.people.length) return;
+    const s = $("hWho"), cur = s.value, keys = state.people.map((p) => p.key + "|" + p.name).join();
+    if (s.dataset.keys === keys) return; s.dataset.keys = keys;
     s.replaceChildren(...state.people.map((p) => { const o = document.createElement("option"); o.value = p.key; o.textContent = p.name; return o; }));
     if (cur) s.value = cur;
   }
-  const today = new Date(); const min = new Date(Date.now() - (KEEP_DAYS - 1) * 864e5);
+  const today = new Date();
   const localDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  $("hDay").value = localDay(today); $("hDay").max = localDay(today); $("hDay").min = localDay(min);
+  function dayBounds() { const n = new Date(); $("hDay").max = localDay(n); $("hDay").min = localDay(new Date(n.getTime() - (KEEP_DAYS - 1) * 864e5)); }
+  $("hDay").value = localDay(today); dayBounds(); $("hDay").onfocus = dayBounds; $("tHist").addEventListener("click", dayBounds);
   function tab(which) {
     $("tPeople").setAttribute("aria-selected", which === "people"); $("tHist").setAttribute("aria-selected", which === "hist");
     $("people").hidden = which !== "people"; $("hist").hidden = which !== "hist";
@@ -209,8 +211,10 @@
   const hm = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   $("hShow").onclick = async () => {
     const p = state.people.find((q) => q.key === $("hWho").value), d = $("hDay").value;
-    if (!p || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return;
-    const from = new Date(d + "T00:00:00"), to = new Date(from.getTime() + 864e5);
+    if (!p) { $("hMsg").textContent = "Pick a person first."; return; }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) { $("hMsg").textContent = "Pick a day."; return; }
+    // Local midnight to the next local midnight (23 or 25 hours on clock-change days).
+    const from = new Date(d + "T00:00:00"), to = new Date(from); to.setDate(to.getDate() + 1);
     const q = new URLSearchParams({ user: p.user, device: p.device, from: from.toISOString().slice(0, 19), to: to.toISOString().slice(0, 19), format: "json" });
     $("hMsg").textContent = "Loading…";
     try {

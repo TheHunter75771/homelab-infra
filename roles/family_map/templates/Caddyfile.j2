@@ -120,19 +120,38 @@
 		request_header -Authorization
 {% if family_map_web_ui == 'family' %}
 		# §18.10: the family map's own web view (static files) plus the two read-only Recorder API calls it uses.
-		@api {
-			method GET
-			path /api/0/last /api/0/locations
-		}
-		reverse_proxy @api {{ family_map_recorder_ipv4 }}:{{ family_map_recorder_port }}
-		@cfg path /config.json
-		respond @cfg `{"adminPort": {{ family_map_serve_admin_port if family_map_accounts_enabled else 'null' }}}` 200
+		# Headers first, so they land on every reply (files, 404s, config.json, the API). The proxy drops the ones the
+		# Recorder could also send, so only ours go out.
 		header {
 			Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https://tile.openstreetmap.org; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 			X-Content-Type-Options nosniff
 			Referrer-Policy no-referrer
 			Cache-Control no-store
 		}
+		# The matcher sees the cleaned path but the proxy would forward the raw one (/api/0/list/../last), so each
+		# call is rewritten to its exact path: the Recorder only ever receives these two.
+		@last {
+			method GET
+			path /api/0/last
+		}
+		rewrite @last /api/0/last
+		@locations {
+			method GET
+			path /api/0/locations
+		}
+		rewrite @locations /api/0/locations
+		@api {
+			method GET
+			path /api/0/last /api/0/locations
+		}
+		reverse_proxy @api {{ family_map_recorder_ipv4 }}:{{ family_map_recorder_port }} {
+			header_down -Cache-Control
+			header_down -X-Content-Type-Options
+			header_down -Referrer-Policy
+			header_down -Content-Security-Policy
+		}
+		@cfg path /config.json
+		respond @cfg `{"adminPort": {{ family_map_serve_admin_port if family_map_accounts_enabled else 'null' }}}` 200
 		root * /srv/web
 		file_server
 {% else %}
