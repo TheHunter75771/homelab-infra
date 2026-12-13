@@ -188,6 +188,59 @@
           - compose.services.accounts is not defined
         quiet: true
 
+    - name: Members on | preflight passes
+      ansible.builtin.include_tasks: ../tasks/preflight.yml
+      vars: &mem
+        family_map_accounts_enabled: true
+        family_map_accounts_public_url: https://box.example.ts.net:8451/pub
+        family_map_phones: []
+        family_map_friends: {}
+        family_map_members_enabled: true
+        family_map_member_url: https://box.example.ts.net:8454
+        family_map_push_subject: mailto:someone@example.com
+        family_map_push_python: "{{ playbook_dir }}/bin/fake-venv-python"
+
+    - name: Members on | render
+      vars: *mem
+      ansible.builtin.set_fact:
+        mem_caddyfile: "{{ lookup('template', '../templates/Caddyfile.j2') }}"
+        mem_compose: "{{ lookup('template', '../templates/compose.yaml.j2') | from_yaml }}"
+        mem_unit: "{{ lookup('template', '../templates/family-map-push.service.j2') }}"
+
+    - name: Members on | the contract (§18.13)
+      ansible.builtin.assert:
+        that:
+          - "'127.0.0.1:8089:8089' in mem_compose.services.proxy.ports"
+          - mem_compose.services.proxy.ports | length == 4
+          - mem_compose.services.accounts.ports is not defined
+          - "'--member-port' in mem_compose.services.accounts.command"
+          - "'https://box.example.ts.net:8454' in mem_compose.services.accounts.command"
+          - "'http://172.29.17.2:8083' in mem_compose.services.accounts.command"
+          - (mem_compose.services.accounts.volumes | selectattr('target', '==', '/app/family_members.py')
+             | map(attribute='read_only') | list) == [true]
+          - (mem_compose.services.accounts.volumes | selectattr('target', '==', '/run/family-map/vapid-public')
+             | map(attribute='read_only') | list) == [true]
+          - mem_caddyfile is search('\n:8089 \{')
+          - mem_caddyfile is search("manifest-src 'self'; worker-src 'self'")
+          - mem_caddyfile is search('rewrite \* /m/last\n')
+          - mem_caddyfile is search('rewrite \* /m/locations\n')
+          - mem_caddyfile is search('reverse_proxy 172\.29\.17\.5:8092')
+          - mem_caddyfile is search('"member". true')
+          - mem_unit is search('User=10210')
+          - mem_unit is search('IPAddressDeny=localhost')
+          - mem_unit is search('IPAddressAllow=127\.0\.0\.53/32')
+          - mem_unit is search('ReadWritePaths=/srv/family-map/accounts/outbox /srv/family-map/accounts/gone')
+          - mem_unit is search('/opt/mission-control/venv/bin/python3|fake-venv-python')
+          - acc_caddyfile is not search(':8089')
+          - "'--member-port' not in acc_compose.services.accounts.command"
+        quiet: true
+
+    - name: Members on | Caddyfile for run.sh's member check
+      ansible.builtin.copy:
+        content: "{{ mem_caddyfile }}"
+        dest: "{{ test_tmp }}/Caddyfile-mem"
+        mode: "0600"
+
     - name: Classic web map | render
       ansible.builtin.set_fact:
         cl_caddyfile: "{{ lookup('template', '../templates/Caddyfile.j2') }}"

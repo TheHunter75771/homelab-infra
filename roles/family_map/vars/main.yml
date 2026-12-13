@@ -35,3 +35,8 @@ family_map_web_dir: "{{ family_map_config_dir }}/web"
 # 64 hex digits, made once on the host: Caddy's admin site sends it, the accounts admin listener requires it.
 family_map_admin_key_file: "{{ family_map_config_dir }}/admin.key"
 family_map_accounts_hash: "{{ lookup('file', 'family_accounts.py') | hash('sha256') }}"
+# §18.13 member site.
+family_map_members_app: "{{ family_map_config_dir }}/family_members.py"
+family_map_members_hash: "{{ lookup('file', 'family_members.py') | hash('sha256') }}"
+family_map_push_vapid: "{{ family_map_push_dir }}/vapid.json"
+family_map_push_public: "{{ family_map_config_dir }}/vapid-public"

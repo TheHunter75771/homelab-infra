@@ -97,7 +97,10 @@ services:
     user: "{{ family_map_uid }}:{{ family_map_gid }}"
     command: ["python3", "-I", "/app/family_accounts.py", "--data", "/data", "--public-url", "{{ family_map_accounts_public_url }}",
               "--public-port", "{{ family_map_accounts_public_port }}", "--admin-port", "{{ family_map_accounts_admin_port }}",
-              "--admin-key-file", "/run/family-map/admin.key"]
+              "--admin-key-file", "/run/family-map/admin.key"{% if family_map_members_enabled %},
+              "--member-port", "{{ family_map_accounts_member_port }}", "--member-url", "{{ family_map_member_url }}",
+              "--recorder", "http://{{ family_map_recorder_ipv4 }}:{{ family_map_recorder_port }}",
+              "--vapid-public-file", "/run/family-map/vapid-public"{% endif %}]
     mem_limit: {{ family_map_accounts_mem }}
     memswap_limit: {{ family_map_accounts_mem }}
     cpus: 0.5
@@ -110,6 +113,21 @@ services:
         read_only: true
         bind:
           create_host_path: false
+{% if family_map_members_enabled %}
+      # §18.13: the member site (a third listener in the same process) and the push key's public half.
+      - type: bind
+        source: "{{ family_map_members_app }}"
+        target: /app/family_members.py
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "{{ family_map_push_public }}"
+        target: /run/family-map/vapid-public
+        read_only: true
+        bind:
+          create_host_path: false
+{% endif %}
       - &admin_key
         type: bind
         source: "{{ family_map_admin_key_file }}"
@@ -135,7 +153,7 @@ services:
       start_period: 10s
     labels:
       homelab.watch: "true"
-      homelab.config-hash: "{{ family_map_accounts_hash }}"
+      homelab.config-hash: "{{ family_map_accounts_hash }}{% if family_map_members_enabled %}-{{ family_map_members_hash }}{% endif %}"
 
 {% endif %}
   proxy:
@@ -186,6 +204,9 @@ services:
       - "{{ family_map_publish_host }}:{{ family_map_web_publish_port }}:{{ family_map_web_port }}"
 {% if family_map_accounts_enabled %}
       - "{{ family_map_publish_host }}:{{ family_map_admin_publish_port }}:{{ family_map_admin_port }}"
+{% endif %}
+{% if family_map_members_enabled %}
+      - "{{ family_map_publish_host }}:{{ family_map_member_publish_port }}:{{ family_map_member_port }}"
 {% endif %}
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:{{ family_map_phone_port }}/healthz"]

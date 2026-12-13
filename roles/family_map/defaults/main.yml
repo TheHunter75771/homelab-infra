@@ -131,3 +131,25 @@ family_map_admin_port: 8088
 family_map_admin_publish_port: 8088
 family_map_serve_admin_port: 8453
 family_map_friends_sync_bin: /usr/local/libexec/family-map-friends-sync
+
+# --- Member site: everyone's own map, messages and pings (Noah 2026-12-13: "Everyone gets the web map"; §18.13) ---
+# Needs accounts. Each member signs in with their own map password (set through a one-time map link), sees only their
+# own family, and can message and ping them; pushes go to the members' own Home Screen apps.
+family_map_members_enabled: false
+# The member site as members open it: https://<ai-box tailnet name>:8454 (host_vars).
+family_map_member_url: ""
+# Container port, loopback publish, and the tailscale serve port (host_vars ai_control_serve_extra_handlers). Family
+# phones (tag:family) get a grant for this serve port too.
+family_map_member_port: 8089
+family_map_member_publish_port: 8089
+family_map_serve_member_port: 8454
+# The accounts service's third listener (internal network only).
+family_map_accounts_member_port: 8092
+# Push sender (host service, uid 10210). It runs with Mission Control's venv, which already has pywebpush pinned
+# (roles/mission_control/files/requirements.lock); preflight checks it exists.
+family_map_push_python: /opt/mission-control/venv/bin/python3
+family_map_push_bin: /usr/local/libexec/family-map-push
+family_map_push_dir: /etc/family-map-push
+# The VAPID subject: mailto:<address> or https://<host> (host_vars; an identifier).
+family_map_push_subject: ""
+family_map_push_mem: 128M

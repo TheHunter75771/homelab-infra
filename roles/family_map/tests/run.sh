@@ -9,7 +9,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
-(cd "$here" && "$repo/.venv/bin/python" -m unittest -q test_prune test_filters test_alerts test_accounts test_friends_sync)
+(cd "$here" && "$repo/.venv/bin/python" -m unittest -q test_prune test_filters test_alerts test_accounts test_members test_friends_sync)
 # The web map's stop and trip logic (files/web/segment.js), when node is installed.
 if command -v node >/dev/null 2>&1; then node "$here/test_segment.js"; fi
 tmp="$(mktemp -d --suffix=.family-map)"
@@ -22,7 +22,7 @@ cd "$repo"
 set +e
 "$repo/.venv/bin/ansible-playbook" -i localhost, -c local "$here/test_family_map.yml" -e "test_tmp=$tmp" \
   -e "family_map_docker_defaults_file=$repo/roles/docker/defaults/main.yml" \
-  -e family_map_caddy_hash=test -e family_map_nginx_hash=test -e family_map_accounts_hash=test </dev/null >"$tmp/run.log" 2>&1
+  -e family_map_caddy_hash=test -e family_map_nginx_hash=test -e family_map_accounts_hash=test -e family_map_members_hash=test </dev/null >"$tmp/run.log" 2>&1
 rc=$?
 set -e
 tail -n 4 "$tmp/run.log"
@@ -55,5 +55,7 @@ if command -v caddy >/dev/null 2>&1; then
   "$here/proxy_check.sh" "$tmp/Caddyfile" "$tmp" "$tmp/Caddyfile-ts"
   XDG_DATA_HOME="$tmp/d" XDG_CONFIG_HOME="$tmp/c" caddy validate --config "$tmp/Caddyfile-acc" --adapter caddyfile 2>/dev/null
   "$repo/.venv/bin/python" "$here/accounts_check.py" "$tmp/Caddyfile-acc" "$tmp"
+  XDG_DATA_HOME="$tmp/d" XDG_CONFIG_HOME="$tmp/c" caddy validate --config "$tmp/Caddyfile-mem" --adapter caddyfile 2>/dev/null
+  "$repo/.venv/bin/python" "$here/members_check.py" "$tmp/Caddyfile-mem" "$tmp"
 fi
 echo "family_map: offline tests passed"

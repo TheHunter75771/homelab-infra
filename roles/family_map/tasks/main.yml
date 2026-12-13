@@ -93,6 +93,10 @@
     directory_mode: "0755"
     follow: false
 
+- name: Member site and push key (§18.13)
+  ansible.builtin.import_tasks: members.yml
+  when: family_map_members_enabled | bool
+
 - name: Compose | compose.yaml
   ansible.builtin.template:
     src: compose.yaml.j2
@@ -125,6 +129,9 @@
 
 - name: Arrive and leave alerts
   ansible.builtin.import_tasks: alerts.yml
+
+- name: Push sender (§18.13)
+  ansible.builtin.import_tasks: push.yml
 
 - name: Read-only checks after start
   ansible.builtin.include_tasks: verify.yml

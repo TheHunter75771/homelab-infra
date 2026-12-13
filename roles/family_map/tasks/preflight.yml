@@ -171,3 +171,34 @@
       the phone and web ports, and the web map login is set (it guards the admin site).
     quiet: true
   when: family_map_accounts_enabled | bool
+
+# §18.13: the member site rides on accounts and Mission Control's venv (for pywebpush).
+- name: Preflight | member site settings
+  ansible.builtin.assert:
+    that:
+      - family_map_accounts_enabled | bool
+      - family_map_web_ui == 'family'
+      - family_map_member_url is match('^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?\Z')
+      - family_map_push_subject is match('^(mailto:[^@\s]+@[^@\s]+|https://[A-Za-z0-9.-]+)\Z')
+      - ([family_map_phone_port, family_map_web_port, family_map_admin_port, family_map_member_port]
+         | map('int') | unique | list | length) == 4
+      - ([family_map_phone_publish_port, family_map_web_publish_port, family_map_admin_publish_port,
+          family_map_member_publish_port] | map('int') | unique | list | length) == 4
+      - ([family_map_accounts_public_port, family_map_accounts_admin_port, family_map_accounts_member_port]
+         | map('int') | unique | list | length) == 3
+      - family_map_member_port | int > 1023 and family_map_member_port | int < 65536
+      - family_map_accounts_member_port | int > 1023 and family_map_accounts_member_port | int < 65536
+      - family_map_push_python is abs
+    fail_msg: >-
+      family_map_members_enabled needs family_map_accounts_enabled and the family web UI, family_map_member_url as
+      https://<ai-box tailnet name>:8454, family_map_push_subject as mailto:<address> or https://<host>, and ports
+      that differ from the other sites' and listeners'.
+    quiet: true
+  when: family_map_members_enabled | bool
+
+- name: Preflight | Mission Control's venv has pywebpush (the push sender uses it)
+  ansible.builtin.command:
+    argv: ["{{ family_map_push_python }}", "-I", "-c", "import pywebpush, py_vapid, cryptography"]
+  changed_when: false
+  when: family_map_members_enabled | bool
+

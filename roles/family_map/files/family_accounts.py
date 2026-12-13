@@ -538,6 +538,7 @@ class App:
         self.store, self.public_url, self.now = store, public_url, now
         self.limits = Limits(now)
         self.admin_key = admin_key
+        self.members, self.member_url = None, None    # §18.13, set by main() when the member site is on
 
     def admin_allowed(self, headers, post):
         """The admin listener answers only Caddy's admin site, which adds the shared key after the admin login (other
@@ -731,6 +732,13 @@ class App:
                 return 404, page("Not found", "<div class='card hero'><h1>This account was removed</h1></div>",
                                  "Your request")
             link = setup_link(self.public_url, r["username"], pw, m["display"])
+            map_card = ""
+            if self.members:
+                map_card = ("<div class='card'><h2 class='c'>See everyone on the map</h2><p class='muted'>Open the "
+                            "family map on this phone, pick a password, then add it to your Home Screen. That's "
+                            "where messages and pings show up.</p><a class='btn full' href='%s'>Open the family map"
+                            "</a><p class='hint'>This link works once, for 7 days.</p></div>"
+                            % E(self.map_link(r["username"])))
             self.store.save()
         body = (steps(3) + "<div class='card hero ok'><div class='icon' aria-hidden='true'>🎉</div>"
                 "<h1>You're in, %s</h1><p>Welcome to <b>%s</b>. With OwnTracks installed, tap the button on this "
@@ -742,7 +750,7 @@ class App:
                 + "<div class='card'><h2 class='c'>Check it works</h2><p class='muted'>In OwnTracks, tap the upload "
                   "button to send your location now. Within a minute your family shows up in the app's friends "
                   "(Android: contacts) list.</p></div>"
-                + shared_card(fam["name"]))
+                + shared_card(fam["name"]) + map_card)
         return 200, page("Set up", body, "Your request")
 
     # ---- admin site ----
@@ -787,10 +795,12 @@ class App:
                                 "<code>%s</code></div><div>"
                                 "<form class='inline' method='post' action='/admin/relink'><input type='hidden' "
                                 "name='user' value='%s'><button class='sm ghost'>New setup link</button></form>"
-                                "<form class='inline' method='post' action='/admin/remove'><input type='hidden' "
+                                "%s<form class='inline' method='post' action='/admin/remove'><input type='hidden' "
                                 "name='user' value='%s'><button class='sm no'>Remove</button></form></div></div>"
                                 % (FAMILY_COLORS[n % len(FAMILY_COLORS)], E(initials(m["display"])), E(m["display"]), E(u),
-                                   E(u), E(u)))
+                                   E(u), ("<form class='inline' method='post' action='/admin/maplink'><input "
+                                          "type='hidden' name='user' value='%s'><button class='sm ghost'>Map link"
+                                          "</button></form>" % E(u)) if self.members else "", E(u)))
                 body.append("<h3 style='font-size:15px;margin:16px 0 4px'>Invite links</h3>")
                 if not invites:
                     body.append("<p class='muted'>None active.</p>")
@@ -933,7 +943,20 @@ class App:
                     if r["username"] == u:
                         r.pop("deliver", None)
                 self._uncache(u)
+                if self.members:
+                    self.members.drop_user(u)
                 self.store.write_friends()
+            elif action == "maplink":
+                u = form.get("user", "")
+                m = s["members"].get(u)
+                if not m or not self.members:
+                    return 404, page("Not found", "<h1>No such member</h1>"), None
+                link = self.map_link(u)
+                self.store.save()
+                return 200, page("Map link", "<div class='card hero ok'><h1>Map link for %s</h1><p>Send this to "
+                                 "them. It opens the family map, where they pick a password. It works once, for 7 "
+                                 "days.</p><p><code>%s</code></p><a class='btn' href='/admin/'>Back</a></div>"
+                                 % (E(m["display"]), E(link)), "Admin"), None
             elif action == "relink":
                 u = form.get("user", "")
                 m = s["members"].get(u)
@@ -986,6 +1009,11 @@ class App:
             self.store.save()
             self.store.write_rules()
         return 200, None
+
+    def map_link(self, user):
+        """A one-time link to the member site that sets the member's map password (§18.13). The token is in the
+        fragment, so it never reaches a server log. Caller holds the lock and saves."""
+        return self.member_url + "/start#" + self.members.map_link_token(user)
 
     def _uncache(self, user):
         with self.store.lock:
@@ -1163,6 +1191,10 @@ def main(argv=None):
     ap.add_argument("--public-port", type=int, default=8090)
     ap.add_argument("--admin-port", type=int, default=8091)
     ap.add_argument("--admin-key-file", required=True, help="64 hex digits; Caddy's admin site sends it as X-FM-Admin")
+    ap.add_argument("--member-port", type=int, default=0, help="§18.13 member site listener (0: off)")
+    ap.add_argument("--member-url", default="", help="the member site's https://<host>:<port>")
+    ap.add_argument("--recorder", default="", help="the Recorder's http://<address>:<port> (member site only)")
+    ap.add_argument("--vapid-public-file", default="", help="the push key's public half (missing: no push)")
     a = ap.parse_args(argv)
     u = urllib.parse.urlsplit(a.public_url)
     if u.scheme != "https" or not u.hostname or u.path != "/pub" or u.query or u.fragment or u.username:
@@ -1171,6 +1203,24 @@ def main(argv=None):
     app = App(store, a.public_url, read_key(a.admin_key_file))
     servers = [Server((a.host, a.public_port), make_handler(app, False)),
                Server((a.host, a.admin_port), make_handler(app, True))]
+    if a.member_port:
+        mu = urllib.parse.urlsplit(a.member_url)
+        if mu.scheme != "https" or not mu.hostname or mu.path not in ("", "/") or mu.query or mu.fragment or mu.username:
+            ap.error("--member-url must be https://<host>[:port]")
+        ru = urllib.parse.urlsplit(a.recorder)
+        if ru.scheme != "http" or not ru.hostname or ru.path not in ("", "/"):
+            ap.error("--recorder must be http://<address>:<port>")
+        # Next to this file, in /app (read-only). python -I leaves the script's directory off sys.path, so add it.
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import family_members
+        with store.lock:
+            app.members = family_members.MemberApp(sys.modules[__name__], store, a.data, a.recorder,
+                                                   family_members.vapid_public_from(a.vapid_public_file))
+            app.member_url = a.member_url.rstrip("/")
+            app.members.expire()
+            store.save()
+        servers.append(Server((a.host, a.member_port), family_members.make_member_handler(app.members,
+                                                                                         sys.modules[__name__])))
     for s in servers:
         threading.Thread(target=s.serve_forever, daemon=True).start()
     print("family-accounts: listening", file=sys.stderr, flush=True)
@@ -1182,6 +1232,8 @@ def main(argv=None):
             time.sleep(3600)
             with store.lock:
                 store.expire()
+                if app.members:
+                    app.members.expire()
                 store.save()   # keeps the logins' renewed lifetimes
     except KeyboardInterrupt:
         with store.lock:

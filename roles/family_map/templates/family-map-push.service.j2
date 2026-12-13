@@ -1,0 +1,49 @@
+# {{ ansible_managed }}
+# Family map push sender (docs/CONTRACTS.md §18.13): the accounts service's outbox -> Web Push to the members' own
+# devices. Reads and deletes outbox files, writes "gone" markers; reaches the internet (the push services) and the
+# local DNS stub, nothing else on the host or the LAN. Uses Mission Control's venv for pywebpush.
+[Unit]
+Description=Family map: messages and pings to members' devices
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{ family_map_uid }}
+Group={{ family_map_gid }}
+ExecStart={{ family_map_push_python }} -I -B {{ family_map_push_bin }} --data {{ family_map_accounts_dir }} --vapid {{ family_map_push_vapid }}
+Restart=always
+RestartSec=30
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths={{ family_map_accounts_dir }}/outbox {{ family_map_accounts_dir }}/gone
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+# The push services are on the internet. No loopback (Mission Control, the AI stack), no LAN, no tailnet; the
+# systemd-resolved stub stays reachable for DNS.
+IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7 fe80::/10
+IPAddressAllow=127.0.0.53/32
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+LockPersonality=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+MemoryMax={{ family_map_push_mem }}
+TasksMax=16
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

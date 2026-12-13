@@ -249,3 +249,69 @@
 	}
 }
 {% endif %}
+{% if family_map_members_enabled %}
+
+# §18.13: every member's own map (family phones on the tailnet). No basic auth: the page signs in with the member's
+# own map password and gets a session cookie from the accounts service, which answers only for the member's own
+# family. The page's calls are rewritten to exact member paths; the rest of /m/ goes to the member listener, which
+# has exact routes only (an unknown or uncleaned path is 404 there).
+:{{ family_map_member_port }} {
+	header {
+		Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https://tile.openstreetmap.org; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		Cache-Control no-store
+	}
+	handle /healthz {
+		respond "ok" 200
+	}
+	@cfg path /config.json
+	handle @cfg {
+		respond `{"adminPort": null, "member": true}` 200
+	}
+{% for src, dst in [('/api/0/last', '/m/last'), ('/api/0/locations', '/m/locations'), ('/families.json', '/m/families'), ('/places.json', '/m/places')] %}
+	@get_{{ loop.index }} {
+		method GET
+		path {{ src }}
+	}
+	handle @get_{{ loop.index }} {
+		# The query (locations: user, from, to) is kept; the member listener checks it.
+		rewrite * {{ dst }}
+		request_header -Authorization
+		reverse_proxy {{ family_map_accounts_ipv4 }}:{{ family_map_accounts_member_port }} {
+			header_down -Cache-Control
+			header_down -X-Content-Type-Options
+		}
+	}
+{% endfor %}
+	@m {
+		path /m/*
+		method GET POST
+	}
+	handle @m {
+		request_body {
+			max_size 4KB
+		}
+		request_header -Authorization
+		reverse_proxy {{ family_map_accounts_ipv4 }}:{{ family_map_accounts_member_port }} {
+			request_buffers 4KB
+			header_down -Cache-Control
+			header_down -X-Content-Type-Options
+		}
+	}
+	handle {
+		root * /srv/web
+		file_server
+	}
+	log {
+		output stdout
+		# Session cookies are request headers (not logged); a query may carry user names and times.
+		format filter {
+			request>uri regexp \?.* ?[redacted]
+			request>headers>Referer delete
+			request>headers>Cookie delete
+			resp_headers>Set-Cookie delete
+		}
+	}
+}
+{% endif %}
