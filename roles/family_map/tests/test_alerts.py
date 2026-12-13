@@ -239,6 +239,23 @@ class RulesTest(unittest.TestCase):
         self.point(40.0, -105.0, acc=10)
         self.assertEqual(self.point(40.0 + 80 / 111195.0, -105.0, acc=40), [("enter", "Neighbor")])
 
+    def test_nested_or_overlapping_place_past_the_radius_needs_two_points(self):
+        small = dict(HOME, r=50)
+        near = dict(HOME, id="e" * 12, name="N", r=50, lat=40.0 + 90 / 111195.0)   # overlaps Home
+        self.write_rules(places=(small, near))
+        self.point(40.0, -105.0, acc=10)
+        self.assertEqual(self.point(40.0 + 90 / 111195.0, -105.0, acc=10), [("enter", "N")])
+        self.assertEqual(self.point(40.0 + 90 / 111195.0, -105.0, acc=10), [("leave", "Home")])
+        town = dict(HOME, id="d" * 12, name="Town", r=2000)                         # Home nested in Town
+        self.write_rules(places=(small, town))
+        self.point(40.0, -105.0, acc=10)
+        self.point(40.0, -105.0, acc=10)
+        # 60 m past the centre: past the radius (50) but inside the margin (75). Town doesn't count as "elsewhere".
+        self.assertEqual(self.point(40.0 + 65 / 111195.0, -105.0, acc=5), [])
+        self.assertEqual(self.point(40.0 + 65 / 111195.0, -105.0, acc=5), [])
+        self.assertEqual(self.point(40.0 + 90 / 111195.0, -105.0, acc=5), [])
+        self.assertEqual(self.point(40.0 + 90 / 111195.0, -105.0, acc=5), [("leave", "Home")])
+
     def test_moved_place_starts_as_new(self):
         self.point(*AWAY)
         self.point(*AWAY)
