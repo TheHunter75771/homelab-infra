@@ -36,7 +36,8 @@ services:
         bind:
           create_host_path: false
     # /config is the image's other declared volume: tmpfs here, so no anonymous volume is made and compose has
-    # nothing to renew, which keeps a second run at changed=0.
+    # nothing to renew, which keeps a second run at changed=0. Its timezone16.bin is not there, so API replies
+    # carry no tzname/isolocal; nothing here uses them.
     tmpfs:
       - /tmp:size={{ family_map_tmpfs_size }},uid={{ family_map_uid }},gid={{ family_map_gid }},mode=0700
       - /config:size=1m,uid={{ family_map_uid }},gid={{ family_map_gid }},mode=0700
