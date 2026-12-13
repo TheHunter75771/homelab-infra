@@ -2,12 +2,16 @@
 // OpenStreetMap tiles. Reads the Recorder's API through the proxy: GET /api/0/last and /api/0/locations only.
 // Saved places and alert settings (§18.12): GET places.json; POST places/save, places/delete, places/settings.
 // Everything from the API is treated as untrusted text: it is only ever set with textContent or attributes.
+// On the member site (§18.13, config.json says member) the same page signs in with the member's own map password,
+// shows only their family (the server filters), places read only, and adds messages, pings and notifications.
 "use strict";
 (() => {
   const $ = (id) => document.getElementById(id);
   const TILE = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
   const POLL = 15000, STALE = 60 * 60, KEEP_DAYS = 30;
   const COLORS = ["#e8452c", "#3b4fd8", "#2a9d8f", "#d1495b", "#7b2cbf", "#b35c00", "#0f8b8d", "#c05299"];
+  // The signed-in member on the member site (§18.13); ME.on stays false on the admin map.
+  const ME = { on: false, user: null, name: "", family: null, push: null };
   const state = { people: [], sel: null, z: 13, lat: 0, lon: 0, fitted: false, track: null, idx: 0, ok: false, last: 0, edit: null };
   // Saved places and alert settings from the accounts service (§18.12); mph until it says otherwise.
   const cfg = { units: "mph", speed: 0, battery: 15, places: [] };
@@ -211,7 +215,12 @@
   const num = (v) => (typeof v === "number" && isFinite(v) ? v : null);
   const str = (v, n = 40) => (typeof v === "string" ? v.slice(0, n) : "");
   const isColor = (c) => typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c);
-  async function getJSON(url) { const r = await fetch(url, { credentials: "same-origin", cache: "no-store" }); if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); }
+  async function getJSON(url) {
+    const r = await fetch(url, { credentials: "same-origin", cache: "no-store" });
+    if (r.status === 401 && ME.on && ME.user) { ME.user = null; gate("login", "You were signed out. Sign in again."); }
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    return r.json();
+  }
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
   const hm = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   const dur = (s) => { s = Math.round(s / 60); return s < 60 ? s + " min" : Math.floor(s / 60) + " h" + (s % 60 ? " " + (s % 60) + " min" : ""); };
@@ -364,9 +373,18 @@
     osm.target = "_blank"; osm.rel = "noreferrer noopener";
     const dir = el("a", "ghost btn", "Directions");
     dir.href = `https://maps.apple.com/?daddr=${p.lat.toFixed(5)},${p.lon.toFixed(5)}`; dir.target = "_blank"; dir.rel = "noreferrer noopener";
-    const mk = el("button", "ghost", placeOf(p) ? "Edit " + placeOf(p).name : "Save as a place");
-    mk.onclick = () => { const pl = placeOf(p); editPlace(pl ? pl.id : null, pl ? null : { lat: p.lat, lon: p.lon }); };
-    acts.append(today, dir, mk, copy, osm);
+    if (ME.on) {
+      if (p.user !== ME.user) {
+        const ping = el("button", "go", "Ping " + p.name); ping.onclick = () => sendPing(p.user, p.name, ping);
+        const msg = el("button", "ghost", "Message"); msg.onclick = () => openChat(p.user);
+        acts.append(ping, msg);
+      }
+      today.className = "ghost"; acts.append(today, dir, copy, osm);
+    } else {
+      const mk = el("button", "ghost", placeOf(p) ? "Edit " + placeOf(p).name : "Save as a place");
+      mk.onclick = () => { const pl = placeOf(p); editPlace(pl ? pl.id : null, pl ? null : { lat: p.lat, lon: p.lon }); };
+      acts.append(today, dir, mk, copy, osm);
+    }
     const td = el("div", "today"); td.id = "today";
     box.append(back, hd, line, td, grid, acts);
     drawToday(p, td);
@@ -414,13 +432,14 @@
   $("hDay").value = localDay(new Date()); dayBounds(); $("hDay").onfocus = dayBounds;
   function tab(which) {
     if (which !== "places" && state.edit) closeEditor();
-    for (const [b, pane, n] of [["tPeople", "people", "people"], ["tHist", "hist", "hist"], ["tPlaces", "places", "places"]]) {
+    for (const [b, pane, n] of [["tPeople", "people", "people"], ["tHist", "hist", "hist"], ["tPlaces", "places", "places"], ["tMsg", "msgs", "msgs"]]) {
       $(b).setAttribute("aria-selected", which === n); $(pane).hidden = which !== n;
     }
     if (which === "hist") dayBounds();
     if (which === "places") drawPlaces();
+    if (which === "msgs") drawChat();
   }
-  $("tPeople").onclick = () => tab("people"); $("tHist").onclick = () => tab("hist"); $("tPlaces").onclick = () => tab("places");
+  $("tPeople").onclick = () => tab("people"); $("tHist").onclick = () => tab("hist"); $("tPlaces").onclick = () => tab("places"); $("tMsg").onclick = () => tab("msgs");
   // Arrows step through the kept days.
   function stepDay(n) {
     dayBounds(); const d = new Date(($("hDay").value || localDay(new Date())) + "T12:00:00"); d.setDate(d.getDate() + n);
@@ -526,8 +545,8 @@
       const faces = el("span", "faces");
       for (const p of here.slice(0, 3)) { const a = el("span", "av sm", p.tid); a.style.background = p.color; faces.append(a); }
       b.append(el("span", "pi", ICONS[pl.icon]), who, faces);
-      b.setAttribute("aria-label", pl.name + ". " + (here.length ? names(here.map((p) => p.name)) + " here. " : "") + "Edit");
-      b.onclick = () => editPlace(pl.id);
+      b.setAttribute("aria-label", pl.name + ". " + (here.length ? names(here.map((p) => p.name)) + " here. " : "") + (ME.on ? "Show on the map" : "Edit"));
+      b.onclick = () => (ME.on ? centerOn(pl.lat, pl.lon, zoomFor(pl.r, pl.lat)) : editPlace(pl.id));
       li.append(b); ul.append(li);
     }
   }
@@ -646,12 +665,194 @@
   // While a place is being edited the sheet only goes between half and peek (the crosshair needs the map).
   $("grab").onclick = () => setSheet(state.edit && phone() ? ($("app").dataset.sheet === "half" ? "peek" : "half") : SHEET[(SHEET.indexOf($("app").dataset.sheet) + 1) % SHEET.length]);
 
-  // ---------- admin link (config from the proxy) ----------
-  getJSON("config.json").then((c) => { if (c && Number.isInteger(c.adminPort)) { const a = $("adminLink"); a.href = `https://${location.hostname}:${c.adminPort}/admin/`; a.hidden = false; } }).catch(() => {});
+  // ---------- member site: sign in, messages, pings, notifications (§18.13) ----------
+  const MSG = { list: [], seq: 0, chat: "*", seen: 0, timer: null };
+  async function postJSON(url, obj) {
+    const r = await fetch(url, { method: "POST", credentials: "same-origin", cache: "no-store", body: JSON.stringify(obj),
+      headers: { Accept: "application/json", "Content-Type": "application/json" } });
+    let j = null; try { j = await r.json(); } catch (e) { /* not JSON */ }
+    if (!r.ok) throw new Error((j && typeof j.error === "string" && j.error.slice(0, 160)) || "That didn't work. Try again.");
+    return j;
+  }
+  function setMe(j) {
+    if (!j || typeof j.user !== "string") throw new Error("bad");
+    ME.user = str(j.user, 16); ME.name = str(j.name, 24) || cap(ME.user);
+    ME.family = j.family && typeof j.family === "object" ? { name: str(j.family.name, 32) || "Family" } : { name: "Family" };
+    ME.push = typeof j.push === "string" && /^[A-Za-z0-9_-]{87}$/.test(j.push) ? j.push : null;
+    $("meName").textContent = "Signed in as " + ME.name + " (" + ME.user + ")";
+    try { MSG.seen = Math.max(0, parseInt(localStorage.getItem("fm-seen-" + ME.user) || "0", 10) || 0); } catch (e) { MSG.seen = 0; }
+  }
+  // #start=<token> (a one-time map link) or #chat=<user> (a tapped notification).
+  function hashArg(k) { const m = new RegExp("(?:^#|&)" + k + "=([A-Za-z0-9_*-]{1,64})").exec(location.hash); return m ? m[1] : null; }
+  let gateMode = "login", gateToken = null;
+  function gate(mode, note) {
+    gateMode = mode; const start = mode === "start";
+    $("gate").hidden = false; $("gUserRow").hidden = start; $("gPw2Row").hidden = !start;
+    $("gateT").textContent = start ? "Pick a password for the map" : "Sign in to the family map";
+    $("gateText").textContent = note || (start ? "You'll use it to sign in on any phone or computer. At least 10 characters."
+      : "Use the user name you picked when you joined, and your map password.");
+    $("gPw").autocomplete = start ? "new-password" : "current-password";
+    $("gBtn").textContent = start ? "Save and open the map" : "Sign in"; $("gMsg").textContent = ""; $("gHelp").hidden = start;
+    setTimeout(() => (start ? $("gPw") : $("gUser")).focus(), 50);
+  }
+  $("gateForm").onsubmit = async (e) => {
+    e.preventDefault(); const pw = $("gPw").value;
+    if (gateMode === "start") {
+      if (pw.length < 10) { $("gMsg").textContent = "Use at least 10 characters."; return; }
+      if (pw !== $("gPw2").value) { $("gMsg").textContent = "The two passwords don't match."; return; }
+    }
+    $("gBtn").disabled = true; $("gMsg").textContent = gateMode === "start" ? "Saving…" : "Signing in…";
+    try {
+      const j = gateMode === "start" ? await postJSON("m/start", { token: gateToken, password: pw })
+        : await postJSON("m/login", { user: $("gUser").value.trim().toLowerCase(), password: pw });
+      setMe(j); $("gate").hidden = true; $("gPw").value = $("gPw2").value = "";
+      if (gateMode === "start") { history.replaceState(null, "", location.pathname); toast("You're in. Your user name is " + ME.user + "."); }
+      if (!running) run(); else { poll(); pollMsgs(); }
+    } catch (err) { $("gMsg").textContent = err.message; } finally { $("gBtn").disabled = false; }
+  };
+  $("signOut").onclick = async () => { try { await postJSON("m/logout", {}); } catch (e) { /* signed out anyway */ } location.replace(location.pathname); };
 
+  const mates = () => { const seen = new Map(); for (const p of state.people) if (p.user !== ME.user) seen.set(p.user, p.name);
+    const f = fams.list[0]; if (f) for (const m of f.members) if (m.user !== ME.user && !seen.has(m.user)) seen.set(m.user, m.name || cap(m.user));
+    return [...seen].map(([user, name]) => ({ user, name })).sort((a, b) => a.name.localeCompare(b.name)); };
+  const nameOf = (u) => (u === ME.user ? "You" : (mates().find((m) => m.user === u) || { name: cap(u) }).name);
+  const inChat = (m, chat) => (chat === "*" ? m.to === "*" : m.to !== "*" && ((m.from === ME.user && m.to === chat) || (m.from === chat && m.to === ME.user)));
+  const unreadIn = (chat) => MSG.list.filter((m) => m.id > MSG.seen && m.from !== ME.user && inChat(m, chat)).length;
+  async function pollMsgs() {
+    if (!ME.user) return;
+    try {
+      const j = await getJSON("m/messages?after=" + MSG.seq);
+      for (const m of Array.isArray(j.messages) ? j.messages : []) {
+        const id = num(m.id), t = num(m.t);
+        if (id === null || t === null || id <= MSG.seq || (m.kind !== "msg" && m.kind !== "ping")) continue;
+        MSG.list.push({ id, t, from: str(m.from, 16), to: str(m.to, 16), kind: m.kind, text: str(m.text, 300) });
+      }
+      MSG.list = MSG.list.slice(-300); if (MSG.list.length) MSG.seq = MSG.list[MSG.list.length - 1].id;
+      if (!$("msgs").hidden) drawChat(); else drawUnread();
+    } catch (e) { /* the next poll tries again */ }
+  }
+  function drawUnread() {
+    const n = MSG.list.filter((m) => m.id > MSG.seen && m.from !== ME.user).length;
+    $("unread").hidden = !n; $("unread").textContent = n > 9 ? "9+" : String(n);
+    $("tMsg").setAttribute("aria-label", "Messages" + (n ? ", " + n + " new" : ""));
+  }
+  function markSeen() {
+    const mine = MSG.list.filter((m) => inChat(m, MSG.chat)); if (!mine.length) return;
+    // Everything up to the newest message of the open chat counts as read only for that chat's messages.
+    const other = MSG.list.filter((m) => m.id > MSG.seen && m.from !== ME.user && !inChat(m, MSG.chat));
+    const top = mine[mine.length - 1].id, seen = other.length ? Math.min(top, other[0].id - 1) : top;
+    if (seen > MSG.seen) { MSG.seen = seen; try { localStorage.setItem("fm-seen-" + ME.user, String(seen)); } catch (e) { /* fine */ } }
+  }
+  function openChat(chat) { MSG.chat = chat; tab("msgs"); if (phone() && $("app").dataset.sheet === "peek") setSheet("half"); $("mText").focus({ preventScroll: true }); }
+  const day = (t) => new Date(t * 1000).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+  function drawChat() {
+    const box = $("chats"); box.replaceChildren();
+    for (const c of [{ user: "*", name: ME.family ? ME.family.name : "Family" }, ...mates()]) {
+      const b = el("button", "fchip"); b.type = "button"; b.setAttribute("aria-pressed", MSG.chat === c.user); b.append(c.name);
+      const n = unreadIn(c.user); if (n) { b.append(el("span", "badge", String(n))); b.setAttribute("aria-label", c.name + ", " + n + " new"); }
+      b.onclick = () => { MSG.chat = c.user; drawChat(); }; box.append(b);
+    }
+    const ul = $("thread"); ul.replaceChildren(); let lastDay = "";
+    const list = MSG.list.filter((m) => inChat(m, MSG.chat));
+    $("threadEmpty").hidden = list.length > 0;
+    for (const m of list) {
+      const d = day(m.t); if (d !== lastDay) { ul.append(el("li", "day", d)); lastDay = d; }
+      if (m.kind === "ping") { ul.append(el("li", "sys", (m.from === ME.user ? "You pinged " + (m.to === "*" ? "everyone" : nameOf(m.to)) : nameOf(m.from) + " pinged " + (m.to === "*" ? "everyone" : "you")) + ", " + hm(m.t))); continue; }
+      const li = el("li", m.from === ME.user ? "me" : "them");
+      if (m.from !== ME.user && MSG.chat === "*") li.append(el("b", "", nameOf(m.from)));
+      li.append(el("span", "txt", m.text), el("time", "", hm(m.t))); ul.append(li);
+    }
+    ul.scrollTop = ul.scrollHeight;
+    $("mText").placeholder = MSG.chat === "*" ? "Message " + (ME.family ? ME.family.name : "the family") : "Message " + nameOf(MSG.chat);
+    markSeen(); drawUnread(); drawPushBox();
+  }
+  async function send(kind, text) {
+    try { await postJSON("m/send", { to: MSG.chat, kind, text: text || "" }); await pollMsgs(); return true; }
+    catch (err) { toast(err.message); return false; }
+  }
+  $("compose").onsubmit = async (e) => {
+    e.preventDefault(); const t = $("mText").value.trim(); if (!t) return;
+    $("mSend").disabled = true; if (await send("msg", t)) $("mText").value = ""; $("mSend").disabled = false;
+  };
+  (function quick() {
+    for (const [label, text] of [["📍 Ping", null], ["On my way", "On my way"], ["Running late", "Running late"], ["Home safe", "Home safe"], ["Call me", "Call me when you can"]]) {
+      const b = el("button", "qchip", label); b.type = "button";
+      b.onclick = async () => { b.disabled = true; if (await send(text ? "msg" : "ping", text) && !text) toast("Pinged " + (MSG.chat === "*" ? "everyone" : nameOf(MSG.chat)) + "."); b.disabled = false; };
+      $("quick").append(b);
+    }
+  })();
+  async function sendPing(user, name, btn) {
+    btn.disabled = true;
+    try { await postJSON("m/send", { to: user, kind: "ping" }); toast("Pinged " + name + ". They'll get a notification."); pollMsgs(); }
+    catch (err) { toast(err.message); } finally { btn.disabled = false; }
+  }
+
+  // Notifications: a service worker plus a push subscription with the server's key. iPhone needs the map on the
+  // Home Screen first (Safari tabs can't get pushes).
+  const pushable = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  const PUSH = { sub: null, busy: false };
+  const b64u = (s) => { const b = atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)); return Uint8Array.from(b, (c) => c.charCodeAt(0)); };
+  async function pushState() {
+    if (!ME.push || !pushable()) return;
+    try {
+      const reg = await navigator.serviceWorker.register("sw.js");
+      PUSH.sub = await reg.pushManager.getSubscription();
+      if (PUSH.sub && Notification.permission === "granted") await saveSub(PUSH.sub);   // keeps the server's copy fresh
+    } catch (e) { PUSH.sub = null; }
+    drawPushBox();
+  }
+  async function saveSub(sub) { const j = sub.toJSON(); await postJSON("m/push", { endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth }); }
+  function drawPushBox() {
+    const box = $("pushBox"); if (!ME.on || !ME.push) { box.hidden = true; return; }
+    box.hidden = false; const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
+    if (!pushable()) { $("pushText").textContent = ios ? "To get messages and pings as notifications, add the map to your Home Screen and open it from there." : "This browser can't show notifications."; $("pushBtn").hidden = true; return; }
+    $("pushBtn").hidden = false;
+    if (Notification.permission === "denied") { $("pushText").textContent = "Notifications are blocked for the map. Turn them on in Settings, then come back."; $("pushBtn").hidden = true; return; }
+    $("pushText").textContent = PUSH.sub ? "Notifications are on for this device." : "Get messages and pings even when the map is closed.";
+    $("pushBtn").textContent = PUSH.sub ? "Turn off" : "Turn on notifications";
+  }
+  $("pushBtn").onclick = async () => {
+    if (PUSH.busy) return; PUSH.busy = true; $("pushBtn").disabled = true;
+    try {
+      const reg = await navigator.serviceWorker.register("sw.js");
+      if (PUSH.sub) {
+        const ep = PUSH.sub.endpoint; await PUSH.sub.unsubscribe(); PUSH.sub = null;
+        try { await postJSON("m/unpush", { endpoint: ep }); } catch (e) { /* gone server side next time it's used */ }
+        toast("Notifications are off on this device.");
+      } else {
+        if (await Notification.requestPermission() !== "granted") throw new Error("Notifications weren't allowed.");
+        PUSH.sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(ME.push) });
+        await saveSub(PUSH.sub); toast("Notifications are on. You'll get messages and pings here.");
+      }
+    } catch (err) { toast(err.message || "Couldn't change notifications."); }
+    finally { PUSH.busy = false; $("pushBtn").disabled = false; drawPushBox(); }
+  };
+  window.addEventListener("hashchange", () => { const c = hashArg("chat"); if (ME.user && c) openChat(c); });
+
+  // ---------- start ----------
+  let running = false;
+  function run() {
+    running = true;
+    Promise.all([loadFamilies(), loadPlaces()]).then(() => { drawFamilies(); fillAlerts(); poll(); });
+    setInterval(poll, POLL);
+    setInterval(() => Promise.all([loadFamilies(), loadPlaces()]).then(() => { drawFamilies(); if (!state.edit) refreshAll(); }), 5 * 60 * 1000);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) { poll(); pollMsgs(); } });
+    if (ME.on) {
+      pollMsgs(); setInterval(pollMsgs, POLL); pushState();
+      const c = hashArg("chat"); if (c) openChat(c);
+    }
+  }
   state.lat = 39.5; state.lon = -98.35; state.z = 4; render();
-  Promise.all([loadFamilies(), loadPlaces()]).then(() => { drawFamilies(); fillAlerts(); poll(); });
-  setInterval(poll, POLL);
-  setInterval(() => Promise.all([loadFamilies(), loadPlaces()]).then(() => { drawFamilies(); if (!state.edit) refreshAll(); }), 5 * 60 * 1000);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+  (async function boot() {
+    let c = null; try { c = await getJSON("config.json"); } catch (e) { /* the admin map works without it */ }
+    if (c && Number.isInteger(c.adminPort)) { const a = $("adminLink"); a.href = `https://${location.hostname}:${c.adminPort}/admin/`; a.hidden = false; }
+    if (c && c.member === true) {
+      ME.on = true; $("app").dataset.member = "1"; $("tMsg").hidden = false;
+      const m = document.createElement("link"); m.rel = "manifest"; m.href = "manifest.webmanifest"; document.head.append(m);
+      gateToken = hashArg("start");
+      if (gateToken) return gate("start");
+      try { setMe(await getJSON("m/me")); } catch (e) { return gate("login"); }
+    }
+    run();
+  })();
 })();

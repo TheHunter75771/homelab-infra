@@ -158,7 +158,7 @@ try:
         fail("admin pages on the member site")
     # A map link from the admin page.
     out = admin("POST", "/admin/maplink", {"user": "sammy"})[2]
-    tok = re.search(r"https://box\.example\.ts\.net:8454/start#([A-Za-z0-9_-]+)", out).group(1)
+    tok = re.search(r"https://box\.example\.ts\.net:8454/#start=([A-Za-z0-9_-]+)", out).group(1)
     if req(M, "POST", "/m/start", {"token": tok, "password": "correct horse battery"})[0] != 403:
         fail("a POST without Sec-Fetch-Site was accepted")
     st, hdr, out = req(M, "POST", "/m/start", {"token": tok, "password": "correct horse battery"}, SAME)
@@ -190,7 +190,7 @@ try:
     if req(M, "POST", "/m/send", {"to": "zed", "kind": "ping"}, dict(cookie, **SAME))[0] != 404:
         fail("a ping to another family")
     # Sammy has the subscription; a message from alex reaches it as an outbox file.
-    tok = re.search(r"/start#([A-Za-z0-9_-]+)", admin("POST", "/admin/maplink", {"user": "alex"})[2]).group(1)
+    tok = re.search(r"/#start=([A-Za-z0-9_-]+)", admin("POST", "/admin/maplink", {"user": "alex"})[2]).group(1)
     st, hdr, _ = req(M, "POST", "/m/start", {"token": tok, "password": "another good one"}, SAME)
     alex = {"Cookie": hdr["Set-Cookie"].split(";")[0]}
     msgs = json.loads(req(M, "GET", "/m/messages?after=0", headers=alex)[2])["messages"]

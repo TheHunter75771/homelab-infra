@@ -124,3 +124,12 @@ and password. The phone needs the Tailscale app connected in Phase 1.
 alerts daemon and the accounts service, the preflight on good inputs and 31 refusal cases, and with caddy on
 PATH `accounts_check.py`: invite, join, approval and a phone post through a real Caddy and the real service, template checks, and with `caddy` on PATH the proxy check (including
 the optional Tailscale login gate).
+
+## Everyone's own map (§18.13, `family_map_members_enabled`)
+With accounts on, each member gets their own map at `https://<ai-box tailnet name>:8454` (Caddy site 8089, serve
+8454; host_vars `family_map_member_url`, `family_map_push_subject`, a serve handler and a `tag:family` grant for
+tcp:8454). The admin page's "Map link" button (and the setup page after approval) gives a one-time link where the
+member picks a map password; after that they sign in with user name and password. They see only their own family,
+places read only, and can message and ping each other. Pushes go through `family-map-push.service`, which uses
+Mission Control's venv for pywebpush and the role's own VAPID key in `/etc/family-map-push/`.
+

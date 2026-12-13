@@ -95,7 +95,7 @@ class Base(unittest.TestCase):
     def link_token(self, user):
         st, body, _ = self.app.admin_post("maplink", {"user": user})
         self.assertEqual(st, 200)
-        return re.search(re.escape(MURL) + r"/start#([A-Za-z0-9_-]+)", body).group(1)
+        return re.search(re.escape(MURL) + r"/#start=([A-Za-z0-9_-]+)", body).group(1)
 
     def signed_in(self, user, pw="correct horse battery"):
         st, me, cookie = self.m.start({"token": self.link_token(user), "password": pw})
@@ -193,7 +193,7 @@ class SignInTest(Base):
         rid = [k for k, r in self.store.s["requests"].items() if r["username"] == "newbie"][0]
         self.app.admin_post("approve", {"id": rid})
         st, body = self.app.status(loc.rsplit("/", 1)[1], reveal=True)
-        tok = re.search(re.escape(MURL) + r"/start#([A-Za-z0-9_-]+)", body).group(1)
+        tok = re.search(re.escape(MURL) + r"/#start=([A-Za-z0-9_-]+)", body).group(1)
         self.assertEqual(self.m.start({"token": tok, "password": "correct horse battery"})[1]["user"], "newbie")
 
     def test_admin_page_has_map_link_buttons_only_when_on(self):

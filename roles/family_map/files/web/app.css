@@ -285,3 +285,39 @@ select,input[type=date]{width:100%;height:44px;padding:0 10px;border-radius:var(
 .toast.on{opacity:1;transform:translate(-50%,0)}
 @media (prefers-reduced-motion:reduce){.toast{transition:none}}
 .acts .ghost.btn{text-decoration:none}
+
+/* ---------- member site: sign in, messages (§18.13) ---------- */
+.app[data-member] .adminonly{display:none !important}
+.tabs button{position:relative}
+.tabs .badge{position:absolute;top:1px;right:2px;margin:0}
+.tabs .badge,.chats .badge{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 5px;margin-left:5px;border-radius:999px;background:var(--beacon);color:#fff;font-size:11px;font-weight:700;vertical-align:1px}
+.gate{position:absolute;inset:0;z-index:30;display:grid;place-items:center;padding:20px;background:rgba(17,24,33,.55);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+.gatecard{width:min(380px,100%);background:var(--solid);border-radius:var(--r-lg);box-shadow:var(--shadow);padding:26px 22px 18px;display:flex;flex-direction:column;gap:6px;border:1px solid var(--gold-line)}
+.gatecard img{align-self:center;margin-bottom:4px}
+.gatecard h1{margin:0;font-size:21px;text-align:center}
+.gatecard #gateText{text-align:center;margin:2px 0 10px}
+.gatecard label{font-weight:600;font-size:13.5px;margin-top:6px;display:block}
+.gatecard input{width:100%;min-height:46px;border:1px solid var(--line);border-radius:var(--r-sm);padding:0 12px;background:var(--wash);margin-top:4px}
+.gatecard .primary{margin-top:14px}
+.gatecard .err{color:var(--low);min-height:1.2em;margin:8px 2px 0}
+.chats{display:flex;gap:6px;overflow-x:auto;padding:2px 2px 10px;scrollbar-width:none}
+.chats::-webkit-scrollbar{display:none}
+.thread{list-style:none;margin:0;padding:4px 2px;display:flex;flex-direction:column;gap:6px;max-height:min(46vh,420px);overflow-y:auto}
+.thread li{max-width:82%;padding:8px 12px 6px;border-radius:16px;line-height:1.35;overflow-wrap:anywhere}
+.thread li.them{align-self:flex-start;background:var(--wash);border-bottom-left-radius:5px}
+.thread li.me{align-self:flex-end;background:var(--gold-grad);color:var(--gold-ink);border-bottom-right-radius:5px}
+.thread li b{display:block;font-size:12px;color:var(--sub);margin-bottom:1px}
+.thread li time{display:block;font-size:11px;opacity:.65;margin-top:2px;text-align:right}
+.thread li.day,.thread li.sys{align-self:center;max-width:none;background:none;padding:2px;font-size:12px;color:var(--sub)}
+.thread li.day{font-weight:650}
+.quick{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 8px}
+.qchip{height:34px;padding:0 12px;border-radius:999px;border:1px solid var(--gold-line);background:var(--solid);font-weight:600;font-size:13.5px;cursor:pointer}
+.qchip:hover{border-color:var(--gold)}
+.qchip:disabled,.compose button:disabled{opacity:.55}
+.compose{display:flex;gap:8px}
+.compose input{flex:1;min-height:46px;border:1px solid var(--line);border-radius:999px;padding:0 16px;background:var(--wash)}
+.compose .primary{width:auto;padding:0 18px;border-radius:999px;min-height:46px}
+.pushbox{margin-top:14px;padding:12px;border:1px dashed var(--gold-line);border-radius:var(--r-md);display:flex;gap:10px;align-items:center}
+.pushbox p{margin:0;flex:1;font-size:13.5px;color:var(--sub)}
+.pushbox .ghost{flex:none;padding:0 12px}
+.me{display:flex;align-items:center;gap:8px;margin:12px 2px 4px;font-size:13px;color:var(--sub)}

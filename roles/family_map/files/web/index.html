@@ -56,6 +56,7 @@
       <button role="tab" id="tPeople" aria-selected="true" aria-controls="people">People</button>
       <button role="tab" id="tHist" aria-selected="false" aria-controls="hist">Timeline</button>
       <button role="tab" id="tPlaces" aria-selected="false" aria-controls="places">Places</button>
+      <button role="tab" id="tMsg" aria-selected="false" aria-controls="msgs" hidden>Messages<span class="badge" id="unread" hidden></span></button>
     </div>
     <div class="sheetbody">
       <div id="people" role="tabpanel" aria-labelledby="tPeople">
@@ -77,10 +78,10 @@
       </div>
       <div id="places" role="tabpanel" aria-labelledby="tPlaces" hidden>
         <div id="placesView">
-          <button class="primary" id="addPlace">Add a place</button>
+          <button class="primary adminonly" id="addPlace">Add a place</button>
           <ul class="plist" id="placeList"></ul>
           <p class="empty" id="placesEmpty" hidden>No places yet. Add Home, Work or School, and you'll see who's there at a glance and get an alert when someone arrives or leaves.</p>
-          <form class="alerts" id="alertsForm">
+          <form class="alerts adminonly" id="alertsForm">
             <h3>Alerts</h3>
             <div class="seg" role="radiogroup" aria-label="Speed in">
               <label><input type="radio" name="units" value="mph"> mph</label>
@@ -109,8 +110,34 @@
           <p class="hint" id="edMsg" role="status"></p>
         </form>
       </div>
+      <div id="msgs" role="tabpanel" aria-labelledby="tMsg" hidden>
+        <div class="chats" id="chats" role="group" aria-label="Conversation"></div>
+        <ul class="thread" id="thread"></ul>
+        <p class="empty" id="threadEmpty">No messages yet. Say hi, or send a ping to check in.</p>
+        <div class="quick" id="quick" role="group" aria-label="Quick messages"></div>
+        <form class="compose" id="compose">
+          <input id="mText" maxlength="300" autocomplete="off" enterkeyhint="send" placeholder="Message" aria-label="Message">
+          <button class="primary" id="mSend">Send</button>
+        </form>
+        <div class="pushbox" id="pushBox" hidden><p id="pushText"></p><button class="ghost" type="button" id="pushBtn">Turn on notifications</button></div>
+        <p class="me" id="meLine"><span id="meName"></span><button class="link" type="button" id="signOut">Sign out</button></p>
+      </div>
     </div>
   </aside>
+
+  <div class="gate" id="gate" hidden role="dialog" aria-modal="true" aria-labelledby="gateT">
+    <form class="gatecard" id="gateForm">
+      <img src="icon.svg" alt="" width="56" height="56">
+      <h1 id="gateT">Sign in to the family map</h1>
+      <p class="hint" id="gateText">Use the user name you picked when you joined, and your map password.</p>
+      <div id="gUserRow"><label for="gUser">User name</label><input id="gUser" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="16"></div>
+      <label for="gPw">Password</label><input id="gPw" type="password" autocomplete="current-password" maxlength="128">
+      <div id="gPw2Row" hidden><label for="gPw2">Type it again</label><input id="gPw2" type="password" autocomplete="new-password" maxlength="128"></div>
+      <button class="primary" id="gBtn">Sign in</button>
+      <p class="hint err" id="gMsg" role="status"></p>
+      <p class="hint" id="gHelp">Forgot it? Ask whoever runs the map for a new map link.</p>
+    </form>
+  </div>
 </main>
 <script src="segment.js"></script>
 <script src="app.js"></script>

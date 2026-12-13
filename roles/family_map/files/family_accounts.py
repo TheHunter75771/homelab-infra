@@ -12,6 +12,7 @@ Two listeners, both on the family map's internal network and reached only throug
   * admin (--admin-port): the web map site, behind the admin login, under /admin/.
       families (name, colour, rename), invites, pending requests (approve / deny), members (remove, new setup
       link). GET /admin/families.json: each family's name, colour and members' names, for the web map (18.10).
+  * member (--member-port, optional): everyone's own map, messages and pings (§18.13, files/family_members.py).
 State: one JSON file, written atomically. Passwords are stored only as scrypt hashes; a new password is kept in
 plain text only until its setup link is first opened (at most 7 days). The friends file (one line per member,
 `ocat --load=friends` format: everyone sees themselves and their own family) is rewritten on every member change;
@@ -1013,7 +1014,7 @@ class App:
     def map_link(self, user):
         """A one-time link to the member site that sets the member's map password (§18.13). The token is in the
         fragment, so it never reaches a server log. Caller holds the lock and saves."""
-        return self.member_url + "/start#" + self.members.map_link_token(user)
+        return self.member_url + "/#start=" + self.members.map_link_token(user)
 
     def _uncache(self, user):
         with self.store.lock:

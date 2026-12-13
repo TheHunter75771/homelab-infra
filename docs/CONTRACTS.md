@@ -3550,6 +3550,64 @@ runs in both modes.
   rules file means no rules; a malformed one keeps the last good rules and is counted in the hourly log line.
 - **Not built:** hard-braking alerts (OwnTracks sends no motion data; a guess from speed drops would cry wolf).
 
+### 18.13 Everyone's own map, messages and pings (Noah 2026-12-13: "interactive buttons to send each other messages/notifications", card "Everyone gets the web map"; module FM; `family_map_members_enabled`, default off)
+- **Needs** accounts (18.9) and the family web UI (18.10). Preflight refuses it otherwise, and checks that Mission
+  Control's venv (`family_map_push_python`, default `/opt/mission-control/venv/bin/python3`) imports `pywebpush`,
+  `py_vapid` and `cryptography`: the push sender uses that venv rather than a second copy of the same pins (Lead:
+  this ties FM to MC's venv path; MC already is FM's alert target).
+- **Member site:** a fourth proxy site, container `8089`, published `127.0.0.1:8089`, tailscale serve `8454`
+  (host_vars handler). Family phones (`tag:family`) get one more grant, ai-box `tcp:8454`. It serves the same
+  `files/web/` page with no basic auth; `GET /config.json` answers `{"adminPort": null, "member": true}`, which puts
+  the page in member mode. Headers as 18.10 plus `manifest-src 'self'; worker-src 'self'` in the CSP (the Home
+  Screen manifest and the push service worker). The page's own calls are rewritten to exact member paths:
+  `GET /api/0/last` to `/m/last`, `/api/0/locations` to `/m/locations` (query kept), `/families.json` to
+  `/m/families`, `/places.json` to `/m/places`; any other `GET|POST /m/*` (4 KB body cap, buffered) goes to the
+  accounts service's third listener (`8092`, internal network only), which has exact routes only, so an unknown or
+  uncleaned path is 404. The site's log redacts queries and drops Cookie, Set-Cookie and Referer.
+- **Sign-in:** each member has their own map password (scrypt, as phone logins; 10-128 characters, at least 4
+  different characters), separate from the phone's generated one. It is set through a **one-time map link**
+  (`<member url>/#start=<token>`, 7 days, only its sha256 kept, the token in the fragment so no server or proxy
+  sees it in a URL) made by the admin page's "Map link" button per member, and offered on the setup page once a
+  join is approved. Using a link sets the password, signs out every other session of that member, and signs this
+  browser in. After that, user name plus password signs in on any device. The session is a cookie (`fm`,
+  32 random bytes, `HttpOnly; Secure; SameSite=Strict; Path=/`, 90 days from last use, renewed at most daily, at
+  most 10 per member, stored as sha256). Wrong passwords: after 5 in 15 minutes for a user name, one try a minute
+  (memory only; a stranger can slow a member's new sign-in, not end a session). Unknown names are checked against
+  the dummy hash. Every POST must be JSON and carry `Sec-Fetch-Site: same-origin`. Removing a member ends their
+  sessions, map links and push subscriptions at once.
+- **What a member sees:** only their own family. `/m/last` is the Recorder's `/api/0/last` with every row not of
+  a family member's `phone` removed; `/m/locations` is answered only for a family member, device `phone`, `from`
+  and `to` in `YYYY-MM-DDTHH:MM:SS`, and the service builds the Recorder query itself; `/m/families` is the member's
+  family only; `/m/places` is the saved places and units, read only (no write path exists on this site: places and
+  alert settings stay with the admin map). The accounts container reaches the Recorder on the internal network.
+- **Messages and pings:** `POST /m/send {to, kind, text}`: `to` is a family member (not oneself) or `"*"` (the
+  whole family); `kind` `msg` (text cleaned as names are, 1-300 characters) or `ping` (no text; shown as "X pinged
+  you"). 60 sends an hour per member; a ping to the same person at most every 2 minutes. Kept 30 days, at most 3000
+  in all. `GET /m/messages?after=<id>` gives the last 200 the member may see (to, from, or to their family). The
+  page polls every 15 s, keeps a read mark per member in the browser, and shows an unread count.
+- **Pushes:** each member's browsers subscribe (`POST /m/push {endpoint, p256dh, auth}`, at most 5 per member, one
+  browser belongs to one member). An endpoint must be `https`, default port, on a known push service
+  (`push.apple.com`, `fcm.googleapis.com`, `push.services.mozilla.com`, `notify.windows.com` or their subdomains);
+  keys must be 65 and 16 bytes. A send writes one file per recipient device into `<accounts dir>/outbox/` (atomic,
+  0600; nothing queued past 500 files). `family-map-push.service` (host, uid 10210, `files/family_map_push.py`)
+  polls it every 2 s and sends each as a Web Push `{title, body, tag, url}` (`url` a path on the member site, opened
+  by the service worker `files/web/sw.js`) with the family map's own VAPID key, then deletes it: 404/410 writes
+  `<accounts dir>/gone/<sha256 of the endpoint>`, which the accounts service turns into a removed subscription;
+  429/5xx/network errors are retried after 15 s, doubling to 10 min, until the item is an hour old; other 4xx
+  drop it. It re-checks every item (endpoint rule, key sizes, url a local path). It logs counts and status codes,
+  never an endpoint or a message. Sandbox: `ProtectSystem=strict` with write access to `outbox/` and `gone/` only,
+  `IPAddressDeny` loopback, link-local, multicast, RFC 1918, CGNAT (the tailnet) and ULA, `IPAddressAllow`
+  `127.0.0.53` (the DNS stub), no capabilities, 128 MB. iPhones get pushes only from the map added to the Home Screen
+  (iOS 16.4+); the page says so.
+- **VAPID key:** `/etc/family-map-push/vapid.json` (root:10210 0640), made once by the sender's `--keygen` (P-256,
+  as RFC 8292 requires) and never replaced, so subscriptions survive converges. Its public half is
+  `<config dir>/vapid-public` (0644), mounted read-only into the accounts container. `family_map_push_subject`
+  (host_vars) is the VAPID `sub`: `mailto:<address>` or `https://<host>`.
+- **Off:** the sender is stopped and its unit, script and member app removed; the key and the accounts state
+  (sessions, messages, subscriptions) are kept, so turning it back on loses nothing.
+- **Not built:** read receipts; locations requested on demand (OwnTracks in HTTP mode can't be asked to report);
+  arrive, leave, speeding and battery alerts to members (they still go to Noah only, 18.8 and 18.12).
+
 ### 18.7 Integrator checks (on ai-box)
 - `playbooks/family-map.yml` twice; the second run `changed=0`.
 - The verify tasks pass: users, read-only roots, capabilities, the expected networks, exactly the two loopback
@@ -3575,3 +3633,10 @@ runs in both modes.
   is 404; the browser console shows no CSP errors. With accounts on, `/families.json` lists the families (18.11)
   and the people list is grouped by them.
 - An iPhone running OwnTracks in HTTP mode against `https://<ai-box tailnet name>:8451/pub` posts and shows its friend.
+- Member site (18.13, when enabled): `systemctl is-active family-map-push`; `tailscale serve status` shows :8454; a
+  family phone reaches :8454 and not :8452 or :8453. From Noah's phone: "Map link" on the admin page, open it, set a
+  password, add to the Home Screen, turn on notifications; a second member's ping arrives as a notification and the
+  journal of `family-map-push` shows counts only. `/m/last` shows only the member's family. With the unit's address
+  rules, loopback is refused and DNS works: `systemd-run --wait -p User=10210 -p IPAddressDeny=localhost
+  -p IPAddressAllow=127.0.0.53/32 curl -sS -m5 http://127.0.0.1:8097/` fails, and the same with
+  `https://web.push.apple.com/` gets an HTTP answer.
