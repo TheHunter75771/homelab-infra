@@ -1,0 +1,23 @@
+---
+- name: Config | directory (root:movreq 0750)
+  ansible.builtin.file:
+    path: "{{ movie_request_config_dir }}"
+    state: directory
+    owner: "{{ movie_request_root_owner }}"
+    group: "{{ movie_request_user }}"
+    mode: "0750"
+
+# It holds the Jellyseerr API key: no_log keeps it out of the output, --diff included. The app's own loader
+# checks the file before it's written (-B: as root it must not leave a __pycache__ in the code dir, which the
+# install step would then prune on every run). The preflight has already said, in plain English, anything this
+# check could refuse.
+- name: Config | settings (root:movreq 0640, with the Jellyseerr API key)
+  ansible.builtin.template:
+    src: config.json.j2
+    dest: "{{ movie_request_config_file }}"
+    owner: "{{ movie_request_root_owner }}"
+    group: "{{ movie_request_user }}"
+    mode: "0640"
+    validate: "{{ movie_request_python }} -I -B {{ movie_request_app_dir }}/{{ movie_request_launcher }} --check-config %s"
+  no_log: true
+  notify: Movie request restart

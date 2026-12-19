@@ -133,3 +133,12 @@ targetRules = ["generic-api-key"]
 condition = "AND"
 paths = ['''(?:^|/)apps/dashboard/server/test/helpers/requests\.js$''']
 regexes = ['''^MTY5ODc2NTQzMjEwOTg3NjU0MzIx$''']
+
+# family_map proxy check: the fake logins it sends to a throwaway local Caddy
+# (the hash is made from "s3cret" at test time; no real login exists).
+[[allowlists]]
+description = "family_map proxy_check fake curl logins"
+targetRules = ["curl-auth-user"]
+condition = "AND"
+paths = ['''(?:^|/)roles/family_map/tests/proxy_check\.sh$''']
+regexes = ['''^(?:alice|admin):s3cret$''']

@@ -1,0 +1,27 @@
+# {{ ansible_managed }}
+# movie-request's local-access guard (docs/CONTRACTS.md §19.4): loads {{ movie_request_guard_file }}, which replaces
+# only the table inet {{ movie_request_guard_table }} (never `flush ruleset`). {{ movie_request_service }} requires it, so
+# the app never listens unguarded. After nftables.service: if that unit is ever enabled, its /etc/nftables.conf
+# (`flush ruleset`) runs first and the guard is loaded on top. Reload re-applies the file.
+[Unit]
+Description=movie-request local-access guard (nftables table inet {{ movie_request_guard_table }})
+Documentation=file://{{ movie_request_guard_file }}
+After=nftables.service
+Before={{ movie_request_service }}
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart={{ movie_request_nft }} -f {{ movie_request_guard_file }}
+ExecReload={{ movie_request_nft }} -f {{ movie_request_guard_file }}
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

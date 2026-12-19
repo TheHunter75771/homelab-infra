@@ -1,0 +1,14 @@
+{#- Settings of apps/movie-request (movie_request/config.py: exactly these keys). Holds the Jellyseerr API key:
+    root:movreq 0640, written by a no_log task. -#}
+{%- set users = [] -%}
+{%- for u in movie_request_users -%}
+{%-   set _ = users.append({'login': u.login | string | trim, 'seerr_user_id': u.seerr_user_id | int, 'name': u.name | string | trim}) -%}
+{%- endfor -%}
+{%- set settings = {
+  'seerr_url': movie_request_seerr_url,
+  'seerr_api_key': movie_request_seerr_api_key,
+  'listen_host': movie_request_listen_host,
+  'listen_port': movie_request_port | int,
+  'users': users,
+} -%}
+{{ settings | to_nice_json(indent=2) }}
