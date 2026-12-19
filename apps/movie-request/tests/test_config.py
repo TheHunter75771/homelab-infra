@@ -93,9 +93,9 @@ class Validate(unittest.TestCase):
 
     def test_tailscale_login_styles(self) -> None:
         cfg = validate(raw_config(users=[{"login": "someone@github", "seerr_user_id": 4, "name": "GH"},
-                                         {"login": "Kay.Example@Example.com", "seerr_user_id": 5, "name": " Kay "}]))
+                                         {"login": "Casey.Example@Example.com", "seerr_user_id": 5, "name": " Casey "}]))
         self.assertEqual(cfg.person("SOMEONE@GITHUB").seerr_user_id, 4)
-        self.assertEqual(cfg.person("kay.example@example.com").name, "Kay")
+        self.assertEqual(cfg.person("casey.example@example.com").name, "Casey")
         self.assertIsNone(cfg.person("nobody@example.com"))
 
 
