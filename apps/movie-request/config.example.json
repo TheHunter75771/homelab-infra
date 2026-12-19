@@ -1,0 +1,18 @@
+{
+    "listen_host": "127.0.0.1",
+    "listen_port": 5056,
+    "seerr_api_key": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "seerr_url": "http://127.0.0.1:5055",
+    "users": [
+        {
+            "login": "alice@example.com",
+            "name": "Alice",
+            "seerr_user_id": 1
+        },
+        {
+            "login": "bob@example.com",
+            "name": "Bob",
+            "seerr_user_id": 2
+        }
+    ]
+}

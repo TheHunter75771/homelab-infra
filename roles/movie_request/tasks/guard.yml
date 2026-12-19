@@ -1,0 +1,53 @@
+---
+# §19.4, after Reviewer Q's Mission Control guard (§12.29): the app trusts Tailscale-User-Login, which only
+# tailscale serve may set. A dedicated nftables table (inet movie_request_guard, output hook) lets only root
+# (tailscaled, the role's own health check) open TCP to 127.0.0.1:<port>; every other local user gets a reset.
+# Loaded by homelab-movie-request-guard.service (a oneshot, RemainAfterExit), which the service unit requires.
+# The file replaces only its own table: never `flush ruleset`, never /etc/nftables.conf, never UFW's or
+# Docker's tables.
+# The guard trusts every root-owned socket, tailscaled's included. Before 1.98, tailscaled's LocalAPI `dial` (open to
+# every local user, no permission check) dialed a non-tailnet address itself, as root: `tailscale nc 127.0.0.1 <port>`
+# from any account would have passed the guard and could forge the login header. From 1.98 it answers Dial-Self and
+# the caller dials as itself (ipn/localapi serveDial). Tailscale is installed outside this repo (§0), so check it here.
+- name: Guard | read the Tailscale version
+  ansible.builtin.command:
+    argv: [tailscale, version]
+  register: movie_request_tailscale_version
+  changed_when: false
+  check_mode: false
+
+- name: Guard | Tailscale is new enough for the guard to hold
+  vars:
+    movie_request_tailscale_running: >-
+      {{ movie_request_tailscale_version.stdout_lines[0] | default('') | regex_search('^[0-9]+[.][0-9]+[.][0-9]+') | default('', true) }}
+  ansible.builtin.assert:
+    that:
+      - movie_request_tailscale_running | length > 0
+      - movie_request_tailscale_running is version(movie_request_tailscale_min, '>=')
+    fail_msg: >-
+      Tailscale {{ movie_request_tailscale_version.stdout_lines[0] | default('(unreadable)') }} is older than
+      {{ movie_request_tailscale_min }}. Before that, any local account could reach the movie-request port through
+      tailscaled's own dial, as root, past the guard (CONTRACTS §19.4). Update Tailscale first.
+    quiet: true
+
+- name: Guard | the rules file (validated with `nft -c`)
+  ansible.builtin.template:
+    src: guard.nft.j2
+    dest: "{{ movie_request_guard_file }}"
+    owner: "{{ movie_request_root_owner }}"
+    group: "{{ movie_request_root_owner }}"
+    mode: "0644"
+    follow: false
+    validate: "{{ movie_request_nft }} -c -f %s"
+  notify: Movie request guard reload
+
+- name: Guard | the unit that loads it
+  ansible.builtin.template:
+    src: homelab-movie-request-guard.service.j2
+    dest: /etc/systemd/system/{{ movie_request_guard_unit }}
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Movie request daemon-reload
+    - Movie request guard reload

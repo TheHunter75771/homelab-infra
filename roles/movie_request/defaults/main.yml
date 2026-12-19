@@ -1,0 +1,56 @@
+---
+# Role movie_request (module MR): apps/movie-request as a hardened host service on the media server.
+# docs/CONTRACTS.md §19. It files movie requests in Jellyseerr (or Seerr, same API) for whoever tailscale serve
+# says is calling, so a phone Shortcut can request a movie without logging in to Jellyseerr. tailscale_serve
+# publishes it on 8448.
+
+# Ubuntu archive: nftables for the local-access guard's `nft` (§19.4).
+movie_request_packages:
+  - nftables
+
+# Identity: a system account with no fixed uid (nothing outside this role shares its files).
+movie_request_user: movreq
+
+# Who may request (host_vars, never committed: logins are identifiers), e.g.
+#   - { login: someone@example.com, seerr_user_id: 2, name: Someone }
+# login: the person's Tailscale login exactly as the admin console shows it (serve sends it in
+# Tailscale-User-Login). seerr_user_id: the number in their Jellyseerr profile address (/users/<id>); their
+# requests are filed as that user, with that user's permissions, auto-approve setting and quotas.
+movie_request_users: []
+# Jellyseerr > Settings > General > API Key. Group_vars map it from the vault (vault_movie_request_seerr_api_key).
+movie_request_seerr_api_key: ""
+movie_request_seerr_url: http://127.0.0.1:5055
+
+# Runtime. Loopback only: tailscale_serve publishes it on 8448 (CONTRACTS §19.3).
+movie_request_service: homelab-movie-request.service
+movie_request_listen_host: 127.0.0.1 # exactly this (preflight): tailscale serve proxies 8448 to 127.0.0.1
+movie_request_port: 5056
+movie_request_healthz_url: "http://{{ movie_request_listen_host }}:{{ movie_request_port }}/healthz"
+# systemd's IP filter (§19.5): localhost, plus Docker's container range, because the filter sees Jellyseerr's port
+# after Docker's DNAT, as the container's own address (§12.15 lesson). Role docker's range when it's in the play.
+movie_request_ip_allow:
+  - localhost
+  - "{{ docker_address_pools_container | default('172.16.0.0/12') }}"
+movie_request_memory_max: 96M
+movie_request_tasks_max: 64
+
+# The local-access guard (§19.4): only root (tailscaled, which proxies serve's requests) may connect to the port.
+movie_request_guard_unit: homelab-movie-request-guard.service
+movie_request_guard_table: movie_request_guard
+movie_request_guard_file: "{{ movie_request_config_dir }}/guard.nft"
+movie_request_nft: /usr/sbin/nft
+# The oldest Tailscale whose LocalAPI dial can't carry a local user past the guard as root (§19.4).
+movie_request_tailscale_min: "1.98.0"
+
+# Paths on the host. The code is root-owned and read-only to the service; nothing in it is writable.
+movie_request_app_dir: /opt/homelab-movie-request
+movie_request_config_dir: /etc/homelab-movie-request
+movie_request_config_file: "{{ movie_request_config_dir }}/config.json"
+movie_request_python: /usr/bin/python3
+# Owner of the code and the config file (root; tests/test_offline.yml runs the tasks unprivileged).
+movie_request_root_owner: root
+
+# Controller side: the app's sources (module MR's apps/movie-request).
+movie_request_src_dir: "{{ role_path }}/../../apps/movie-request"
+movie_request_launcher: movie-request
+movie_request_package: movie_request

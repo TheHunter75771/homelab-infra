@@ -1,0 +1,23 @@
+---
+# One bad input for test_offline.yml: tasks/preflight.yml must stop with a message containing case.expect.
+- name: Preflight refuses {{ case.what }}
+  block:
+    - name: Preflight with {{ case.what }}
+      ansible.builtin.include_tasks: ../tasks/preflight.yml
+      vars:
+        movie_request_listen_host: "{{ case.listen_host | default('127.0.0.1') }}"
+        movie_request_port: "{{ case.port | default(5056) }}"
+        movie_request_seerr_url: "{{ case.seerr_url | default('http://127.0.0.1:5055') }}"
+        movie_request_ip_allow: "{{ case.ip_allow | default(['localhost', '172.16.0.0/12']) }}"
+        movie_request_users: "{{ case.users | default(movie_request_test_good_users) }}"
+        movie_request_seerr_api_key: "{{ case.api_key | default(movie_request_test_key) }}"
+
+    - name: The preflight should have stopped here
+      ansible.builtin.fail:
+        msg: The preflight passed with {{ case.what }}.
+  rescue:
+    - name: It stopped, and says why, for {{ case.what }}
+      ansible.builtin.assert:
+        that: case.expect in ansible_failed_result.msg | default('')
+        fail_msg: "Wrong failure for {{ case.what }}: {{ ansible_failed_result.msg | default('none') }}"
+        quiet: true

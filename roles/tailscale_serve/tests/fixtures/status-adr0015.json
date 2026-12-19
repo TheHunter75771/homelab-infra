@@ -14,6 +14,9 @@
     },
     "8447": {
       "HTTPS": true
+    },
+    "8448": {
+      "HTTPS": true
     }
   },
   "Web": {
@@ -64,6 +67,13 @@
       "Handlers": {
         "/": {
           "Proxy": "http://127.0.0.1:4533"
+        }
+      }
+    },
+    "node.example.ts.net:8448": {
+      "Handlers": {
+        "/": {
+          "Proxy": "http://127.0.0.1:5056"
         }
       }
     }

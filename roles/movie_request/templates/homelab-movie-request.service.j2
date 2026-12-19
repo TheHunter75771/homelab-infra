@@ -1,0 +1,70 @@
+# {{ ansible_managed }}
+# movie-request (docs/CONTRACTS.md §19): movie requests from a phone Shortcut, filed in Jellyseerr as whoever
+# tailscale serve says is calling. On loopback only (tailscale serve publishes it on 8448). A host service, outside
+# Docker: no ordering on docker.service or bootgate.service, on purpose. With Jellyseerr down it keeps answering,
+# with a "try again later" message.
+# It requires the local-access guard (§19.4): if the guard can't load, the app doesn't run.
+# Not yet measured with systemd-analyze security on the host: the Integrator records the score here (§19.7).
+# The [Service] set is calendar-view's (§14.3), which measured 1.2, with the same network shape (loopback only).
+[Unit]
+Description=Movie requests (tailnet-only, no Jellyseerr login)
+Documentation=file://{{ movie_request_app_dir }}
+After=network.target {{ movie_request_guard_unit }}
+Requires={{ movie_request_guard_unit }}
+# No start limit: it keeps retrying, however often it fails.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User={{ movie_request_user }}
+Group={{ movie_request_user }}
+# -I: only the distro's site-packages (no user site, no PYTHON* variables). -B: the code dir is read-only.
+ExecStart={{ movie_request_python }} -I -B {{ movie_request_app_dir }}/{{ movie_request_launcher }} --config {{ movie_request_config_file }}
+Restart=always
+RestartSec=5s
+# direct: an auto-restart skips the failed state (nothing listens for OnFailure= here).
+RestartMode=direct
+SyslogIdentifier=homelab-movie-request
+UMask=0077
+MemoryMax={{ movie_request_memory_max }}
+TasksMax={{ movie_request_tasks_max }}
+
+# Hardening: the dashboard's set (CONTRACTS §11.1, roles/dashboard/templates/homelab-dashboard.service.j2),
+# plus the §14.3 additions below it. The service writes nothing, so there is no ReadWritePaths=.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+# As in the dashboard unit: /run read-only explicitly (it was writable despite ProtectSystem=strict).
+ReadOnlyPaths=/run
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RemoveIPC=yes
+# §14.3 additions, with one difference (§19.5). tailscale serve connects over loopback, and the app calls Jellyseerr
+# at 127.0.0.1:5055. But with userland-proxy off that port is a Docker DNAT in nat OUTPUT, and systemd's IP filter
+# runs at the cgroup egress hook, after it: it sees the container's own address (the §12.15 lesson). So the
+# container range is allowed as well as localhost. Nothing else, and nothing public.
+IPAddressDeny=any
+IPAddressAllow={{ movie_request_ip_allow | join(' ') }}
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=multi-user.target

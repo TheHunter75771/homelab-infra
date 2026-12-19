@@ -57,6 +57,7 @@ Every module is built to a written contract, reviewed adversarially, and tested 
 | `bootstrap.yml` | media server | Run once by a human as the admin user |
 | `site.yml` | media server | Full converge |
 | `calendar.yml` | media server | Household calendar and the wall-screen view |
+| `movie-request.yml` | media server | Movie requests from a phone Shortcut, no Jellyseerr login (CONTRACTS §19) |
 | `sync-pins.yml` | media server | Adopt image pins the dashboard moved forward on the host |
 | `edge.yml` | edge VPS | Heartbeat and SSH hardening |
 | `gaming-pc.yml`, `gaming-pc-ai.yml` | workstation | Backup pull; native Ollama and the GPU gate |
@@ -89,6 +90,7 @@ without green CI and a human.
 - [Rotate a secret](docs/runbooks/rotate-a-secret.md)
 - [Cloudflare route](docs/runbooks/cloudflare.md) · [First-run app setup](docs/runbooks/first-run-apps.md)
 - [Household calendar](docs/runbooks/calendar.md)
+- [Movie requests from a phone, and watching together](docs/runbooks/movie-requests.md)
 - Dashboard v2: [design brief](docs/design/dashboard-v2-brief.md)
 
 ## License
