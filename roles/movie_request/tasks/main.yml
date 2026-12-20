@@ -1,6 +1,6 @@
 ---
 # Role movie_request (docs/CONTRACTS.md §19). After stacks (Jellyseerr) and before tailscale_serve, which
-# proxies 8448 to it. Nothing here touches Docker or the boot gate.
+# proxies 8449 to it. Nothing here touches Docker or the boot gate.
 
 - name: Preflight checks
   ansible.builtin.import_tasks: preflight.yml

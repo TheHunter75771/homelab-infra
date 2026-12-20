@@ -14,7 +14,7 @@ Three things that come up together:
 
 ### How it works
 - **The Shortcut:** it asks for a title, shows the matches, and sends the one you pick to
-  `https://<node>:8448`. It holds no password or key.
+  `https://<node>:8449`. It holds no password or key.
 - **The relay:** it reads who you are from Tailscale (serve adds your Tailscale login to every request) and
   files the request in Jellyseerr as *your* Jellyseerr user. Your request permissions, auto-approve setting
   and quota apply, just as if you'd used the website.
@@ -48,11 +48,19 @@ Three things that come up together:
    ```
    The play ends with a health check. A refused key stops it with the fix. "Jellyseerr wasn't reachable" is
    only a warning: the relay answers "try again" until Jellyseerr is up.
-5. **Publish it on 8448.** Use the live safe-apply serve role, with the **full** handler list plus
-   `{ port: 8448, mount: /, backend: "http://127.0.0.1:5056" }`, the same way 8447 was added (CONTRACTS §16.1).
+5. **Publish it on 8449.** Use the live safe-apply serve role, with the **full** handler list plus
+   `{ port: 8449, mount: /, backend: "http://127.0.0.1:5056" }`, the same way 8447 was added (CONTRACTS §16.1).
    Don't run `site.yml` or `calendar.yml` from this branch for it: the committed serve role resets every serve
    port when anything differs.
-6. **Let the household in.** Tailscale admin console > Access controls: add `"tcp:8448"` to the
+
+   The first deploy (2026-12-20) used one command on the server instead, which adds only this handler:
+   ```
+   sudo tailscale serve status > ~/serve-before.txt
+   sudo tailscale serve --bg --https=8449 http://127.0.0.1:5056
+   sudo tailscale serve status    # every handler from before, plus 8449
+   ```
+   To undo it: `sudo tailscale serve --https=8449 off`. Don't use 8448: the video-call spike holds it.
+6. **Let the household in.** Tailscale admin console > Access controls: add `"tcp:8449"` to the
    `group:household` grant (see `tailscale/policy.example.hujson`). Admins already reach every port.
 
 ### Build the Shortcut (once, then share it)
@@ -61,7 +69,7 @@ On an iPhone with Tailscale connected, open Shortcuts and tap **+**. Add these a
 1. **Ask for Input.** Type: Text. Prompt: `Which movie?`
 2. **URL Encode.** Mode: Encode. Input: *Provided Input*.
 3. **Get Contents of URL.**
-   - URL: `https://<node>:8448/api/search?q=` followed by the *URL Encoded Text* variable.
+   - URL: `https://<node>:8449/api/search?q=` followed by the *URL Encoded Text* variable.
    - Method: GET.
    - Headers: add `X-Movie-Request` with the value `1`.
 4. **Get Dictionary Value.** *Value* for `choices` in *Contents of URL*. Rename the result `Choices`.
@@ -78,7 +86,7 @@ On an iPhone with Tailscale connected, open Shortcuts and tap **+**. Add these a
    they end in `· in Jellyfin`, `· requested` or `· blocked` when that applies.
 9. **Get Dictionary Value.** *Value* for *Chosen Item* in `Choices`. This is the movie's id.
 10. **Get Contents of URL.**
-    - URL: `https://<node>:8448/api/request`
+    - URL: `https://<node>:8449/api/request`
     - Method: POST.
     - Headers: `X-Movie-Request` = `1`.
     - Request Body: JSON. Add one field: key `tmdbId`, type Number, value the *Dictionary Value* from step 9.
@@ -97,7 +105,7 @@ That behaves the same on every iOS version. Step 7 checks the number of choices 
 only a successful search has `count`; an error has `message` alone.
 
 **Quick test (optional):** make a second Shortcut:
-1. **Get Contents of URL**: `https://<node>:8448/api/whoami`, with the header `X-Movie-Request: 1`.
+1. **Get Contents of URL**: `https://<node>:8449/api/whoami`, with the header `X-Movie-Request: 1`.
 2. **Get Dictionary Value**: *Value* for `message`.
 3. **Show Result**.
 
@@ -107,7 +115,7 @@ calls without the header, and refuses calls from web pages on purpose.
 ### When the Shortcut answers something else
 | Answer | What to do |
 |---|---|
-| "Could not connect to the server" (from iOS) | Tailscale isn't connected on the phone, or 8448 isn't in the household grant, or the 8448 handler isn't published (setup step 5) |
+| "Could not connect to the server" (from iOS) | Tailscale isn't connected on the phone, or 8449 isn't in the household grant, or the 8449 handler isn't published (setup step 5) |
 | "This only works from a phone, tablet or computer signed in to Tailscale as a person..." | The device is tagged, or the call didn't come through serve |
 | "Your Tailscale login isn't set up for movie requests yet." | Add the login to `movie_request_users` and re-run `playbooks/movie-request.yml` |
 | "The Shortcut is missing its X-Movie-Request header." | Check the header in both Get Contents of URL actions |

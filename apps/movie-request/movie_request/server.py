@@ -1,4 +1,4 @@
-"""HTTP for the Shortcut (CONTRACTS §19.2). It listens on loopback only; tailscale serve publishes it on 8448
+"""HTTP for the Shortcut (CONTRACTS §19.2). It listens on loopback only; tailscale serve publishes it on 8449
 and stamps the caller's Tailscale login in `Tailscale-User-Login` (serve strips any copy the client sent).
 
 Routes (an exact match of the request path as sent; everything else is 404):

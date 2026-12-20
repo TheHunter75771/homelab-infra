@@ -107,7 +107,7 @@ This is the single spec for the MVP build. Builders own exactly the paths listed
   - HTTPS 8444: `/watch` → `http://127.0.0.1:8096/watch`, `/sonarr` → `…:8989/sonarr`, `/radarr` → `…:7878/radarr`, `/prowlarr` → `…:9696/prowlarr`, `/sabnzbd` → `…:8080/sabnzbd`, `/lidarr` → `…:8686/lidarr` (§16).
   - HTTPS 8445: `/` → `http://127.0.0.1:5232` (Household Calendar, host service, §13). Its own origin; household devices reach only 8443 and 8445.
   - HTTPS 8447: `/` → `http://127.0.0.1:4533` (Navidrome, music, §16). Its own origin; household devices reach it once the owner adds their grant (§16.5).
-  - HTTPS 8448: `/` → `http://127.0.0.1:5056` (movie requests from a phone Shortcut, host service, §19). Its own origin; household devices reach it once the owner adds their grant (§19.9).
+  - HTTPS 8449: `/` → `http://127.0.0.1:5056` (movie requests from a phone Shortcut, host service, §19). Its own origin; household devices reach it once the owner adds their grant (§19.9).
   - **Never funnel.**
 - Public Jellyfin (**amended 2026-10-24, ADR 0016**): the Cloudflare tunnel's public hostname `{{ public_watch_host }}` (now the `watch.` subdomain), **whole hostname** → `http://jellyfin:8096`. Jellyfin keeps its `/watch` base URL and redirects `/` to it. The apex is a static homepage on Cloudflare Pages, not on the tunnel. That's configured in Cloudflare, not by Ansible (**amended 2026-10-25:** the route, the zone's DNS records and its HTTPS settings are OpenTofu code in `terraform/cloudflare/`, module T, applied only through a plan that passes `plan-guard.sh`; `docs/runbooks/cloudflare.md`, module C, keeps the first-setup steps).
 
@@ -3149,7 +3149,7 @@ Facts checked live on 2026-12-01:
 - `/` (NVMe) has about 200 GB free; `/media` (USB, ext4) has about 2.8 TB free.
 - SABnzbd has categories `*`, `audio` (no folder), `software`, `movies`, `tv`. No `music` category yet.
 - Prowlarr has one Usenet indexer with the Audio category.
-- `tailscale serve` ports on the media server: 443 (dashboard), 8443 (Jellyseerr), 8444 (admin UIs), 8445 (calendar). 8446 is reserved for the wall-screen view (§14). **Music takes 8447.** 8448 and 8449 are reserved for later specs.
+- `tailscale serve` ports on the media server: 443 (dashboard), 8443 (Jellyseerr), 8444 (admin UIs), 8445 (calendar). 8446 is reserved for the wall-screen view (§14). **Music takes 8447.** 8448 is taken on the live box by the video-call spike (not on `main`), so **movie requests take 8449** (§19, moved from 8448 on 2026-12-20).
 
 ### 16.1 Base branch and serve deploy (Lead, Integrator)
 - Many branches hold live work that is not on one tip. Running `site.yml` from a branch that lacks a live serve entry removes that port (the role resets the serve config on drift).
@@ -3307,10 +3307,12 @@ Asked for by Noah on 2026-12-19:
 
 §17 and §18 are used on other branches, so this is §19. Branch `claude/pensive-gauss-hel5g9`, cut from `main`.
 
+**Port change, 2026-12-20 (Noah's decision at deploy time).** This section first used 8448. The live box already serves 8448 for the video-call spike, which isn't on `main`, so the relay is published on **8449**. The deploy added the handler by hand with `tailscale serve --bg --https=8449 http://127.0.0.1:5056`. That adds one handler and touches no other port. Only the public port changed: the relay still listens on `127.0.0.1:5056`.
+
 ### 19.0 Scope, and why a relay
 | In scope | Not in scope (own spec) |
 |---|---|
-| The relay app `apps/movie-request`, role `movie_request`, the 8448 serve handler, the household grant for 8448, `playbooks/movie-request.yml`, the runbook (Shortcut build, watching together with SyncPlay, the Jellyseerr logout checks) | TV shows (movies only in v1), Jellyseerr's own login and session settings, the move to Seerr (its own contract item), SyncPlay server changes (none are needed: SyncPlay is built into Jellyfin, and the account presets leave `SyncPlayAccess` at Jellyfin's default) |
+| The relay app `apps/movie-request`, role `movie_request`, the 8449 serve handler, the household grant for 8449, `playbooks/movie-request.yml`, the runbook (Shortcut build, watching together with SyncPlay, the Jellyseerr logout checks) | TV shows (movies only in v1), Jellyseerr's own login and session settings, the move to Seerr (its own contract item), SyncPlay server changes (none are needed: SyncPlay is built into Jellyfin, and the account presets leave `SyncPlayAccess` at Jellyfin's default) |
 
 **Why not just put Jellyseerr's API key in the Shortcut:**
 - **It's an admin key.** Anyone holding the Shortcut gets full Jellyseerr admin: settings, users, and the Radarr and Sonarr keys Jellyseerr stores. That includes anyone it's shared with as an iCloud link, and anyone with a lost phone.
@@ -3351,7 +3353,7 @@ Checked in Jellyseerr's and Seerr's source (`server/middleware/auth.ts`, `server
   - `name`: 1 to 40 characters, used in replies.
 
 ### 19.2 API (what the Shortcut calls)
-All on `https://<node>:8448` over the tailnet. Replies are JSON `{ok, message, ...}`. `message` is a fixed sentence written for a phone notification, and Jellyseerr's own error text is never passed through.
+All on `https://<node>:8449` over the tailnet. Replies are JSON `{ok, message, ...}`. `message` is a fixed sentence written for a phone notification, and Jellyseerr's own error text is never passed through.
 
 Every `/api/` call:
 - must carry `X-Movie-Request: 1` exactly once, and exactly one `Tailscale-User-Login` (from serve);
@@ -3371,12 +3373,12 @@ Every `/api/` call:
 - **Every response** carries `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and `Cache-Control: no-store`. There are no CORS headers.
 
 ### 19.3 Identity and exposure
-- **Module C, `roles/tailscale_serve`:** handler `{ port: 8448, mount: /, backend: "http://127.0.0.1:5056" }`, on its own origin.
+- **Module C, `roles/tailscale_serve`:** handler `{ port: 8449, mount: /, backend: "http://127.0.0.1:5056" }`, on its own origin.
 - **Module A, `tailscale/policy.example.hujson`:**
-  - The household grant gains `tcp:8448`.
-  - Edge and kiosk tests deny `tag:server:8448`.
+  - The household grant gains `tcp:8449`.
+  - Edge and kiosk tests deny `tag:server:8449`.
   - Admins already reach every port.
-- **Who can use it:** a login that reaches 8448 can only request as the Jellyseerr user mapped to it. An unmapped login gets 403 `isn't set up for movie requests yet`.
+- **Who can use it:** a login that reaches 8449 can only request as the Jellyseerr user mapped to it. An unmapped login gets 403 `isn't set up for movie requests yet`.
 - **Tagged devices:** serve stamps no login for them, so they get 403 too. That includes the box itself and the wall screen.
 - **Never funnel.**
 
@@ -3409,7 +3411,7 @@ So `movie_request_ip_allow` is `localhost` plus `docker_address_pools_container`
 - **Only through `playbooks/movie-request.yml`,** which runs role `movie_request` and nothing else. It does not include `tailscale_serve`.
   - The committed serve role resets the whole serve config on drift.
   - The live box can carry handlers that `main` doesn't (§16.1), so running that role from this branch could drop a live port.
-- **The 8448 handler** is added through the live safe-apply serve role, with the full handler list as extra vars, so only 8448 is added (subset path, no reset). This is the same procedure as §16.1.
+- **The 8449 handler** is added through the live safe-apply serve role, with the full handler list as extra vars, so only 8449 is added (subset path, no reset). This is the same procedure as §16.1.
 - **`site.yml` lists the role** (after `calendar_view`, before `tailscale_serve`) so a full converge of a rebuilt box has it. It must never be run against the live box from a base that lacks a live serve entry.
 - **First run:** `--check --diff`. It must show no change outside the role's own files, units and nft table.
 
@@ -3420,7 +3422,7 @@ So `movie_request_ip_allow` is `localhost` plus `docker_address_pools_container`
 | `apps/movie-request/tests` (CI): config rules, identity, rate limits, every Jellyseerr answer against a fake Jellyseerr that copies its auth middleware, the HTTP surface (marker, browser refusal, body limits, 405/404, headers) | Builder | passes |
 | `roles/movie_request/tests/test_render.py` (CI): unit, sandbox parity with calendar-view, guard (parsed with `nft -c` in a private namespace), the config is what the app loads, the serve handler, the policy lines, site order, the `no_log` guard | Builder | passes |
 | `roles/movie_request/tests/test_offline.yml` (CI): preflight good and bad inputs, install and prune, config validated by the app, check mode writes nothing | Builder | passes |
-| `roles/tailscale_serve/tests/test_serve_config.yml` with 8448 | Builder | passes |
+| `roles/tailscale_serve/tests/test_serve_config.yml` with 8449 | Builder | passes |
 | `--check --diff` on the host (19.6) | Integrator | no change outside the role |
 | Deploy, then a second run `changed=0` | Integrator | yes |
 | `systemd-analyze security homelab-movie-request` | Integrator | ≤ 2.0, recorded in the unit header |
@@ -3434,8 +3436,8 @@ So `movie_request_ip_allow` is `localhost` plus `docker_address_pools_container`
 | Module | Owns in §19 |
 |---|---|
 | MR movie request | `apps/movie-request/`, `roles/movie_request/`, `docs/runbooks/movie-requests.md` |
-| C stacks | the 8448 handler, its test and fixture in `roles/tailscale_serve/` |
-| A host | the 8448 lines and tests in `tailscale/policy.example.hujson` |
+| C stacks | the 8449 handler, its test and fixture in `roles/tailscale_serve/` |
+| A host | the 8449 lines and tests in `tailscale/policy.example.hujson` |
 | AI control | the handler count in `roles/ai_control/tests/serve_case.yml` |
 | Lead | this section, the §6/§9/§10 lines, `playbooks/movie-request.yml`, `site.yml`, `group_vars/media_servers/main.yml`, the vault entry, `ci.yml` |
 | Integration | 19.6 deploy, 19.7 live checks |
@@ -3444,7 +3446,7 @@ So `movie_request_ip_allow` is `localhost` plus `docker_address_pools_container`
 1. Copy Jellyseerr's API key (Jellyseerr > Settings > General > API Key) into the vault as `vault_movie_request_seerr_api_key`.
 2. For each person, note their Tailscale login and their Jellyseerr user number (Users > the person > the number in the address). Give them to Claude for `movie_request_users` in host_vars. Logins are identifiers: host_vars only, never committed.
 3. In Jellyseerr, give each person the Request permission. Turn on Auto-Approve for anyone whose requests shouldn't wait. Leave Settings > Network > Enable CSRF Protection **off**: it blocks every request the relay files (19.2).
-4. Deploy (19.6), then add `tcp:8448` to the household grant in the Tailscale admin console.
+4. Deploy (19.6), then add `tcp:8449` to the household grant in the Tailscale admin console.
 5. Build the Shortcut once (runbook) and share it. It holds no secret.
 
 ### 19.10 Open points
