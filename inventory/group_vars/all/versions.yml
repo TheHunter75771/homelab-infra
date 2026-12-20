@@ -1,5 +1,5 @@
 ---
-# Single source of truth for image versions (Renovate opens the update PRs: .github/renovate.json5).
+# Single source of truth for image versions, bumped by hand (ADR 0019; .github/renovate.json5 is unused).
 # Pinned by tag AND digest. Local builds are versioned by their source in apps/ or roles/.
 images:
   cloudflared: "cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254"

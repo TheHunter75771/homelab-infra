@@ -1,7 +1,10 @@
+// NOT ACTIVE: the Renovate app isn't installed (ADR 0019), so nothing reads this file today. It's kept
+// so Renovate can be turned on later by installing the app, with no other change.
+//
 // Renovate: update PRs for the pins Dependabot can't read (CONTRACTS P8 #3).
-// Dependabot keeps what it already covers (.github/dependabot.yml): GitHub Actions, the two
-// dashboard npm folders and requirements-tools.txt. Renovate is limited to the managers below
-// so the two bots never open PRs for the same pin.
+// Dependabot keeps what it already covers (.github/dependabot.yml, security fixes only since ADR 0019):
+// GitHub Actions, the two dashboard npm folders and requirements-tools.txt. Renovate is limited to
+// the managers below so the two bots never open PRs for the same pin.
 //
 // Covered here:
 //   - images: in inventory/group_vars/all/versions.yml (tag AND digest)

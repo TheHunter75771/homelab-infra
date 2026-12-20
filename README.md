@@ -79,9 +79,12 @@ cp inventory/hosts.example.yml inventory/hosts.yml   # then fill inventory/host_
 Identifiers (hostnames, addresses, domains) live only in the git-ignored `inventory/host_vars/`.
 Secrets live only in the ansible-vault file.
 
-**Updates:** Dependabot covers GitHub Actions, the dashboard npm packages and the control-node
-tools. Renovate (`.github/renovate.json5`) covers the image pins in `versions.yml`. Nothing merges
-without green CI and a human.
+**Updates:** by hand, security fixes first ([ADR 0019](docs/adr/0019-updates-by-hand-security-fixes-first.md)).
+Dependabot opens PRs only for security fixes in GitHub Actions, the dashboard npm packages and the
+control-node tools; its weekly version PRs are off. The image pins in `versions.yml` are bumped by hand:
+watch the Jellyfin and cloudflared releases on GitHub (the two pieces the internet can reach) and bump
+them when a release fixes a security issue. `.github/renovate.json5` is kept but unused (the app isn't
+installed). Nothing merges without green CI and a human.
 
 ## Runbooks
 - [Media drive lost or failed](docs/runbooks/media-drive-failure.md)
