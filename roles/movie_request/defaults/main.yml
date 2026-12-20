@@ -2,7 +2,7 @@
 # Role movie_request (module MR): apps/movie-request as a hardened host service on the media server.
 # docs/CONTRACTS.md §19. It files movie requests in Jellyseerr (or Seerr, same API) for whoever tailscale serve
 # says is calling, so a phone Shortcut can request a movie without logging in to Jellyseerr. tailscale_serve
-# publishes it on 8448.
+# publishes it on 8449.
 
 # Ubuntu archive: nftables for the local-access guard's `nft` (§19.4).
 movie_request_packages:
@@ -21,9 +21,9 @@ movie_request_users: []
 movie_request_seerr_api_key: ""
 movie_request_seerr_url: http://127.0.0.1:5055
 
-# Runtime. Loopback only: tailscale_serve publishes it on 8448 (CONTRACTS §19.3).
+# Runtime. Loopback only: tailscale_serve publishes it on 8449 (CONTRACTS §19.3).
 movie_request_service: homelab-movie-request.service
-movie_request_listen_host: 127.0.0.1 # exactly this (preflight): tailscale serve proxies 8448 to 127.0.0.1
+movie_request_listen_host: 127.0.0.1 # exactly this (preflight): tailscale serve proxies 8449 to 127.0.0.1
 movie_request_port: 5056
 movie_request_healthz_url: "http://{{ movie_request_listen_host }}:{{ movie_request_port }}/healthz"
 # systemd's IP filter (§19.5): localhost, plus Docker's container range, because the filter sees Jellyseerr's port
