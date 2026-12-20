@@ -1,34 +1,38 @@
 ---
-# Version updates (security alerts and security-fix PRs are enabled in the repo settings).
+# Security-fix PRs only (ADR 0019). Weekly version updates are off: every ecosystem below has
+# open-pull-requests-limit: 0, because there are no weekly review passes and the PRs only piled up.
+# Security-fix PRs are a separate repo setting (Dependabot security updates) with their own fixed
+# limit of 10, so they still come, with the commit prefixes below. To turn version updates back on,
+# set the limits back to 5.
 # Image pins in inventory/group_vars/all/versions.yml, the gitleaks digest in ci.yml and the OpenTofu
-# provider are Renovate's (.github/renovate.json5, P8 #3); Dependabot covers the ecosystems below.
+# provider are outside Dependabot and are bumped by hand (ADR 0019; .github/renovate.json5 is unused).
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 0
     commit-message: { prefix: ci }
     groups:
       actions: { patterns: ["*"], update-types: [minor, patch] }
   - package-ecosystem: npm
     directory: /apps/dashboard/server
     schedule: { interval: weekly }
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 0
     commit-message: { prefix: deps, prefix-development: deps-dev }
     groups:
       server: { patterns: ["*"], update-types: [minor, patch] }
   - package-ecosystem: npm
     directory: /apps/dashboard/web
     schedule: { interval: weekly }
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 0
     commit-message: { prefix: deps, prefix-development: deps-dev }
     groups:
       web: { patterns: ["*"], update-types: [minor, patch] }
   - package-ecosystem: pip
     directory: /
     schedule: { interval: weekly }
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 0
     commit-message: { prefix: deps-dev }
     groups:
       tools: { patterns: ["*"], update-types: [minor, patch] }
