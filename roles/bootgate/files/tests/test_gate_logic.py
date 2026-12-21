@@ -902,6 +902,29 @@ class LostPush(GateTestCase):
         self.assertEqual(self.retry_runs(gate, host, 3), [0], "the recovery is pushed at once, once")
         self.assertEqual(host.notes[-1][0], "Media drive back")
 
+    def test_a_new_loss_does_not_inherit_an_old_pause(self):
+        """A run killed between storing "ok" and clearing the marker leaves the old pause behind."""
+        gate, host = self.gate()
+        self.store.set_last_push(
+            "lost-push-pending",
+            {"title": "Media drive lost", "boot": gate.boot_id, "tries": 9, "due": host.now() + 900},
+        )
+        gate, host = self.lose(1, 0)
+        self.assertEqual(len(host.notes), 1)
+        self.assertEqual(self.watch_minutes(gate, host, 3), [1], "the retries start over too")
+
+    def test_a_damaged_marker_never_stops_the_push(self):
+        for bad in ('"due": "x"', '"due": null', '"due": Infinity', '"due": NaN', '"due": 1e12', '"due": [1]',
+                    '"due": 0, "tries": "x"', '"due": 0, "tries": Infinity', '"due": 0, "tries": -9'):
+            with self.subTest(bad=bad):
+                self.store.set_status("media-lost")
+                gate, host = self.gate(mounted=UUID, notify_rcs=[1])
+                (self.state / "lost-push-pending").write_text(
+                    '{"title": "Media drive lost", "boot": "%s", %s}\n' % (gate.boot_id, bad)
+                )
+                gate.watch()
+                self.assertEqual([t for t, _ in host.notes], ["Media drive lost"])
+
     def test_sent_push_is_not_repeated(self):
         gate, host = self.lose(0)
         gate.watch()

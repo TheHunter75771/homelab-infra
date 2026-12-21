@@ -967,7 +967,11 @@ class Gate:
         self.store.mark(marker)
         last = self.store.last_push(marker)
         same = last.get("title") == title and last.get("boot") == self.boot_id
-        if same and self.host.now() < float(last.get("due", 0)):
+        try:
+            due, tries = float(last.get("due", 0)), max(0, int(last.get("tries", 0)))
+        except (TypeError, ValueError, OverflowError):  # damaged: push rather than stay silent
+            due, tries = 0.0, 0
+        if same and 0 < due - self.host.now() <= PUSH_REPEAT_SECONDS:
             return
         rc = self.host.notify(title, body)
         if rc in NOTIFY_DONE:
@@ -976,7 +980,7 @@ class Gate:
                 return
             tries, pause = 0, PUSH_REPEAT_SECONDS  # the plain "back" is still to come
         else:
-            tries = (int(last.get("tries", 0)) if same else 0) + 1
+            tries = (tries if same else 0) + 1
             pause = PUSH_BACKOFF_SECONDS[min(tries, len(PUSH_BACKOFF_SECONDS)) - 1]
             when = f"in {pause / 60:.0f} min" if pause else "on the next run"
             self.log.warn(f"push {title!r} was not sent (rc={rc}, try {tries}); trying again {when}")
@@ -1202,7 +1206,7 @@ class Gate:
             if have_stack:
                 self.store.set_media_stopped(True)
                 self.store.mark(MEDIA_STOP_PENDING)
-            self.store.mark(LOST_PUSH_PENDING)
+            self.store.set_last_push(LOST_PUSH_PENDING, {})  # marks it, without an earlier loss's pause
             self.store.mark(BACK_PUSH_PENDING, False)
             self.store.set_status("media-lost")
             self.event("media-lost", why)

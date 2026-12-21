@@ -3,7 +3,7 @@
 The gate (`/usr/local/sbin/bootgate`) decides whether Docker may start. Its state is in `/var/lib/bootgate/`:
 - `status`: `ok` · `waiting` (boot check in progress) · `failed` (gave up; Docker held) · `media-lost` (dropped while running; media stack stopped)
 - `attempts`: power-cycles used in this incident (max 1; reset on success)
-- `media-stopped`, `media-stop-pending`, `docker-start-pending`, `lost-push-pending`, `back-push-pending`: present only while the gate still has to restart the media apps, stop them, start Docker, or send that push. `sudo bootgate status` shows all of it
+- `media-stopped`, `media-stop-pending`, `docker-start-pending`, `lost-push-pending`, `back-push-pending`: present only while the gate still has to restart the media apps, stop them, start Docker, or send that push. `sudo bootgate status` shows all but the two pushes
 - `history.jsonl`: one line per event: `pass`, `repair`, `powercycle`, `fail`, `retry-pass`, `media-lost`
 
 | You see | Meaning | Do |
