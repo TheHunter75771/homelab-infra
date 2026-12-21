@@ -319,19 +319,54 @@ the content whatever the server asked for.
   - `pin` must match `^<repo>:<tag>@sha256:<64 hex>$` where `<repo>` is **exactly** the repository of the
     current pin (the part before its `:tag` / `@digest`) and `<tag>` is `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}`.
     Max length 512. Equal to the current pin → `already-pinned`. Else `bad-request`.
+  - **Only forward** (hardening, 2026-12-21). A `<tag>` older than the current pin's → `not-allowed`, before the pull.
+    The order is the server's `compareVersions` (§11.7.2 `ahead`: leading dotted numbers, then the `-lsN` build), ported
+    to the helper; both test suites hold the same vectors, so change both together. When the order can't be told
+    (`1.2` → `1.2.0`), the pin is allowed, as on the server. One rule is stricter than the server: a tag with no leading
+    version (`latest`, `develop-…`) is `not-allowed` when the current one has a version; the server doesn't offer such a
+    release either (status `error`).
   - The compose file must contain the current pin as an `image:` value (quoted or not) on **exactly one**
     line. Else `failed` ("compose file doesn't match its pin"), nothing changed.
-  - Gate: `check_gate(stack)` as for `update`. Locks: `media-pins` (global) and `container-<name>`, both
+  - Gate: `check_gate(stack)` as for `update`, and **again right before every `up`** (`update`, `set-pin` and its
+    rollback): a pull can take minutes, and the gate may have stopped the apps meanwhile. Locks: `media-pins` (global) and `container-<name>`, both
     held for the whole run. A client that goes away never stops it.
   - Header: `{"ok":true,"op":"set-pin","stream":true,"name","from":<old pin>,"to":<new pin>}`.
   - Steps (`{"type":"step","step",...,"at"}`): `pulling` (`docker pull <pin>`, pull_timeout) →
     `pinning` (record the pin in `pins.json` **first**, then rewrite the compose line: a crash in between
     leaves the record ahead, which Ansible renders as "repo behind", never as a rollback; review L2) → `recreating` (same compose `up` argv as `update`)
     → `waiting-health` (same `_wait_health`) → `done`. `output` events as for `update`.
+  - **Checked between the pull and `pinning`** (step `failed`, `failed_step: pulling`, nothing changed):
+    - the pulled image's `org.opencontainers.image.version` label equals `<tag>` exactly, else `wrong-version`. **A
+      missing or unreadable label is refused too.** No offered update is lost: the server takes the tag it offers from
+      that label (§11.7.2 `latest`), so it never offers an unlabelled image. Such an app moves with a repo deploy;
+    - the gate is still `ok`, else `held-by-gate`;
+    - the compose file and `pins.json` are still the bytes read before the pull, else `files-changed`: a deploy
+      landed, so check for updates again.
   - Failure before `pinning`: step `failed` (`failed_step`, `code`, `message`), nothing changed.
   - Failure at or after `pinning`: step `rolling-back`, restore the exact previous compose bytes and pin record,
     run the same `up`, wait for health; then step `failed` with `rolled_back: true|false` and a message
     ("rolled back to <old tag>" or "rollback also failed: …"). Never leaves a half-written file.
+    - The compose file is restored only while it still holds what this run wrote. Otherwise a newer deploy owns it:
+      it is left alone, no `up`, `rolled_back: false`, and the message says so. In `pins.json` only this run's own
+      entry is taken back, and it stays when that deploy already renders the new pin.
+    - Held by the gate: the files are restored, no `up`, `rolled_back: true`, and the message ends "not started: the
+      boot gate status is …". The gate starts the app from the restored file once it passes.
+    - After the rollback the compose file must declare the old pin, else `rolled_back: false`: a deploy wrote its own
+      file meanwhile.
+  - The compose file is compared once more right before it is rewritten, after the record was written. If a deploy
+    landed there: `files-changed`, that deploy's file stays, and the record entry is taken back as in a rollback.
+  - After `waiting-health` the compose file must still declare the new pin, else `files-changed` and the rollback above.
+  - **Remaining window:** role `stacks` doesn't take the helper's locks: it reads the record and writes the compose file
+    in separate tasks, and an Ansible task can't hold a `flock` for the next one. Both sides compare right before they
+    write instead (the role: §11.7.4), which narrows the window but doesn't close it:
+    - a deploy that writes between the helper's last comparison and its rename (milliseconds, mostly the fsync)
+      is overwritten;
+    - the role's comparison and its compose write are two tasks with a `docker compose config` in between, so a few
+      seconds apart. If the helper records a pin or finishes a rollback in those seconds, the deploy still writes the pin
+      it merged earlier. That can be the version the helper just took back. While the helper is still running it notices
+      and reports `files-changed` or `rolled_back: false`; once it has ended nobody does until the next deploy, which
+      renders the repo's pin again because the record is gone.
+    - So don't deploy the media stack while the dashboard updates an app; if both ran, run the deploy again.
   - Compose rewrite: read bytes, replace that one line keeping its indentation, write `compose.yaml.tmp-<pid>`
     in the same directory (O_EXCL|O_NOFOLLOW), copy the original mode, owner root, fsync, `rename`, fsync the
     directory. The file must still pass `_trusted` afterwards.
@@ -359,7 +394,8 @@ the content whatever the server asked for.
   `{checkedAt, apps:[{name, label, current:{version, pin}, latest:{version, pin}|null, status, major, message}]}`.
   - `status`: `update` (newer digest), `current` (same digest as the pin), `deprecated` (latest version
     contains `deprecated`: never offered, message says the image is no longer maintained), `error`
-    (lookup failed; `message` says why, no URLs or tokens).
+    (lookup failed, or the latest release has no version number while the pin has one; `message` says why, no URLs or tokens).
+  - The helper refuses an older version by itself too (§11.7.1), whatever the server asks for.
   - `ahead` (review L1): the pinned version is newer than the registry's `latest` (compared by the leading
     dotted numbers, then the linuxserver `-lsN` build). Never offered: a downgrade can break app databases.
   - `major`: the first numeric part of the version differs (`10.11.9…` → `12.4…`).
@@ -413,6 +449,9 @@ the content whatever the server asked for.
   - anything else (the repo moved on its own) → **fail** before touching the stack, naming the app, both
     pins, and the two ways out: `playbooks/sync-pins.yml` (adopt the host pin) or
     `-e stacks_drop_host_pins=true` (the repo wins; the entry is removed and the repo pin deployed).
+- **Right before writing `media/compose.yaml`** the role looks at `pins.json` again (`tasks/host_pins_recheck.yml`, in
+  check mode too). If the record appeared, changed or went away since the merge, the run **fails** with the compose file
+  untouched: wait for the dashboard's update to end and run it again. No record both times is fine.
 - **`playbooks/sync-pins.yml`** (Lead): reads `pins.json` from the media server and replaces each matching
   pin in `inventory/group_vars/all/versions.yml` on the controller (exact old value → new value, one line
   each). Prints what changed. It never commits.
@@ -2575,6 +2614,7 @@ In chat, "research the APA 7 citation rules" → the AI calls `propose_research`
 - **Reviewer Z round 4 (2026-10-28): the MC1 Z3-1 fix is APPROVED.** 128 tests; own 57/57; U1–U5 5/5. Partial holds are consistent between server and CLI. **Queued:** hold `unit:`/`service:` alerts when their status is unknown or not reported, matching backups. **MC1 and MC2 are fully approved for deploy;** the role (H12) is pending Q2-1.
 - **H13 report (2026-10-28): AI Control guard built.**
   - The guard: `table inet ai_control_guard`, an input-hook interface rule on :443 (v4/v6), and an output uid allowlist on 127.0.0.1:8095.
+  - **Tailscale 1.98 or newer (hardening, 2026-12-21), here and in role mission_control**, for the reason in §19.4. Both preflights read `tailscale version` and stop below `ai_control_tailscale_min` / `mission_control_tailscale_min` (1.98.0), or when it can't be read, before anything is written. Both live verifies also ask the local API, as `nobody`, for the app's loopback port (8095, 8097) and fail if that dial is ever upgraded.
   - The units get a /run allowlist.
   - The verify includes a `nobody` local-API dial probe plus a `ufw reload` re-check.
   - Results: 1509 ok, 27/27 mutants.

@@ -103,6 +103,8 @@ ai_control_guard_allow_users:
   - root
 # The interface real serve traffic arrives on.
 ai_control_tailscale_iface: tailscale0
+# The oldest Tailscale the guard holds with (README, "Local-access guard"); preflight refuses an older one.
+ai_control_tailscale_min: "1.98.0"
 # ai-box's tailnet IPv6 (the guard covers :443 there too). Empty: read from `tailscale ip -6` at preflight.
 ai_control_tailnet_ip6: "{{ tailnet_ip6 | default('') }}"
 # tailscaled's local API (the verify dials through it as a non-root user; it must not reach S as Noah).

@@ -1,6 +1,6 @@
 ---
 # verify_guard_assert.yml with canned answers. guard_case = {name, want, and optionally: nobody / root (3 answers
-# each in mission_control_guard_targets order; nobody: null = garbage), localapi (2 answers), rc (nft list's exit
+# each in mission_control_guard_targets order; nobody: null = garbage), localapi (3 answers), rc (nft list's exit
 # code), after_changed (ufw reload changed the table), no_iif (the table has no interface rule)}. Anything not given
 # is the good answer.
 - name: Verify guard | outcome for {{ guard_case.name }}
@@ -30,7 +30,7 @@
         mission_control_guard_root_out: >-
           {{ dict(test_names | zip(guard_case.root | default(['ok', 'ECONNREFUSED', 'ECONNREFUSED']))) | to_json }}
         mission_control_guard_localapi_out: >-
-          {{ dict(test_api_names | zip(guard_case.localapi | default(['reset', 'closed']))) | to_json }}
+          {{ dict(test_api_names | zip(guard_case.localapi | default(['reset', 'closed', 'refused 200']))) | to_json }}
     - name: Passed
       ansible.builtin.set_fact:
         test_guard_got: pass

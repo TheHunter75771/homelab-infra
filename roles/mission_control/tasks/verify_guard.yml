@@ -5,7 +5,7 @@
 #   - root: connects to the server (tailscaled's path), but is refused on :8443 too (it doesn't arrive on the
 #     tailscale interface);
 #   - nobody through tailscaled's local API (tailscaled dials as root): the dial may be upgraded, but no HTTP answer
-#     comes back;
+#     comes back; asked for the server's loopback port, it is never upgraded;
 #   - the table is the same after `ufw reload` (counters aside).
 - name: Verify | the guard's table
   ansible.builtin.command:
@@ -37,7 +37,7 @@
   changed_when: false
   failed_when: false
 
-- name: Verify | dial serve through tailscaled's local API as nobody
+- name: Verify | dial serve and the server through tailscaled's local API as nobody
   ansible.builtin.command:
     argv: >-
       {{ ['setpriv', '--reuid=' ~ mission_control_verify_guard_user, '--regid=' ~ mission_control_verify_guard_group,

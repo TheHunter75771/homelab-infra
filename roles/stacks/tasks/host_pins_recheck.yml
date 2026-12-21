@@ -1,0 +1,25 @@
+---
+# Host image pins (docs/CONTRACTS.md §11.7.4), right before the media compose file is written: the dashboard's pin
+# record must still be the one host_pins.yml merged. If the dashboard updated an app (or took an update back) since,
+# the merge is out of date and rendering it could put a version on the host that nobody chose, so the run stops here.
+# Read only, so it runs in check mode too. No record then and now (a first install, no dashboard updates) is fine; a
+# record that appeared, changed, went away or is no longer a regular file is not.
+
+- name: Host pins | look at the pin record again before the compose file is written
+  ansible.builtin.stat:
+    path: "{{ stacks_host_pins_file }}"
+    follow: false
+    get_checksum: true
+    checksum_algorithm: sha256
+  register: stacks_host_pins_prewrite
+
+- name: Host pins | stop if the pin record changed since it was read (the compose file was not touched)
+  ansible.builtin.assert:
+    that:
+      - not stacks_host_pins_prewrite.stat.exists or stacks_host_pins_prewrite.stat.isreg
+      - stacks_host_pins_prewrite.stat.checksum | default('') == stacks_host_pins_checksum
+    fail_msg: >-
+      {{ stacks_host_pins_file }} changed while this run was deploying (the dashboard updated an app, or took an update
+      back). The media compose file was not touched. Wait until the dashboard's update has ended, then run the playbook
+      again; SABnzbd may stay stopped until then if this run was changing its start_paused setting.
+    quiet: true

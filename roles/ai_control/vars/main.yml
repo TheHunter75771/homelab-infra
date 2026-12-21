@@ -20,6 +20,7 @@ ai_control_guard_table: ai_control_guard
 ai_control_guard_file: "{{ ai_control_config_dir }}/guard.nft"
 ai_control_nft: /usr/sbin/nft
 ai_control_iface_check_argv: [ip, -o, link, show, dev, "{{ ai_control_tailscale_iface }}"]
+ai_control_tailscale_version_argv: [tailscale, version]
 # The guard's probe (files/guard_probe.py), run with `python3 -I -B -c` so nothing is installed for it.
 ai_control_guard_probe_src: "{{ role_path }}/files/guard_probe.py"
 # Read-only sysctl the preflight checks (the tests point it at a scratch file).
@@ -90,3 +91,9 @@ ai_control_guard_targets:
   - {name: serve4, host: "{{ tailnet_ip }}", port: "{{ ai_control_serve_port | int }}"}
   - {name: serve6, host: "{{ ai_control_guard_ip6 | default('') }}", port: "{{ ai_control_serve_port | int }}"}
   - {name: server, host: 127.0.0.1, port: "{{ ai_control_listen_port | int }}"}
+# What a non-root user asks tailscaled's local API to dial: serve on both tailnet addresses, then S's loopback port,
+# which must never be upgraded (verify_guard_assert.yml reads the answers in this order).
+ai_control_guard_dials:
+  - {host: "{{ ai_control_guard_ip6 | default('') }}", port: "{{ ai_control_serve_port | int }}"}
+  - {host: "{{ tailnet_ip }}", port: "{{ ai_control_serve_port | int }}"}
+  - {host: 127.0.0.1, port: "{{ ai_control_listen_port | int }}"}

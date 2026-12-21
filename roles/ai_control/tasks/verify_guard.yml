@@ -1,11 +1,12 @@
 ---
 # Reviewer Q: the local-access guard, live (README, "Local-access guard"). TCP connects only (nothing sent), plus one
-# local-API dial per tailnet address as nobody, which sends one read-only GET /api/summary if (and only if) the guard
+# local-API dial per tailnet address and one to S's loopback port as nobody, which sends one read-only GET /api/summary if (and only if) the guard
 # failed to stop it.
 #   - the guard's table is loaded;
 #   - serve's 443 on ai-box's tailnet IPv4 and IPv6 refuses root and nobody alike;
 #   - S on 127.0.0.1 accepts root and every other allowed user that exists (mc), and refuses nobody;
 #   - tailscaled's local API, used by nobody to dial ai-box's own tailnet IPv6 and IPv4 :443, gets no 200 and no JSON;
+#   - the same local API, asked by nobody for S's loopback port, never upgrades the connection;
 #   - Q-2: in S's mount namespace /run has the helper socket and not tailscaled's;
 #   - after `ufw reload` (when ufw is active) the table is still there and still refuses.
 - name: Verify guard | the probe (files/guard_probe.py)
@@ -33,14 +34,12 @@
   changed_when: false
   failed_when: false
 
-- name: Verify guard | tailscaled's local API, used by nobody, dials ai-box's own tailnet IPv6 and IPv4 :443
+- name: Verify guard | tailscaled's local API, used by nobody, dials ai-box's own tailnet IPv6 and IPv4 :443 and S's port
   ansible.builtin.command:
     argv: >-
       {{ ai_control_guard_setpriv_nobody + [ai_control_python, '-I', '-B', '-c', ai_control_guard_probe, 'dial',
-         ai_control_tailscaled_socket, item, ai_control_serve_port | string, tailnet_fqdn] }}
-  loop:
-    - "{{ ai_control_guard_ip6 }}"
-    - "{{ tailnet_ip }}"
+         ai_control_tailscaled_socket, item.host, item.port | string, tailnet_fqdn] }}
+  loop: "{{ ai_control_guard_dials }}"
   register: ai_control_guard_dial
   changed_when: false
   failed_when: false

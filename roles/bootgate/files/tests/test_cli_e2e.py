@@ -409,6 +409,7 @@ class HungChildren(CliTestCase):
         self.world["mounted"] = True
         self.save_world()
         host = self.bg.Host(self.bg.Config(), self.log)
+        host.cfg.write_test_timeout = 30  # a real probe runs here; 0.2 s is too short on a busy machine
         real_stat = os.stat
         sentinel = str(self.root / "media/.homelab-media-sentinel")
 

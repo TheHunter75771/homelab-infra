@@ -1,6 +1,6 @@
 ---
 # One canned case for verify_guard_assert.yml: guard_case = {name, want: pass|fail, and any of list_rc, root, nobody,
-# users, dial6, dial4, dials: one, pid, ns_tailscaled, ns_helper}; anything not given is the healthy answer.
+# users, dial6, dial4, dial_lo, dials: one|two, pid, ns_tailscaled, ns_helper}; anything not given is the healthy answer.
 - name: Verify guard case {{ guard_case.name }}
   block:
     - name: Verify guard assert for {{ guard_case.name }}
@@ -16,7 +16,9 @@
         ai_control_guard_dial_out: >-
           {{ ([guard_case.dial6 | default('{"dial": 502, "upstream": null, "exposed": false}')]
               + ([] if guard_case.dials | default('') == 'one'
-                 else [guard_case.dial4 | default('{"dial": 101, "upstream": "reset", "exposed": false}')])) }}
+                 else [guard_case.dial4 | default('{"dial": 101, "upstream": "reset", "exposed": false}')])
+              + ([] if guard_case.dials | default('') in ['one', 'two']
+                 else [guard_case.dial_lo | default('{"dial": 200, "upstream": null, "exposed": false}')])) }}
         ai_control_guard_main_pid: "{{ guard_case.pid | default('4242') }}"
         ai_control_guard_ns_tailscaled: "{{ guard_case.ns_tailscaled | default(false) }}"
         ai_control_guard_ns_helper: "{{ guard_case.ns_helper | default(true) }}"

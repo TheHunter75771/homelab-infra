@@ -1,7 +1,7 @@
 ---
 # Offline test play for role stacks' host image pins (tasks/host_pins.yml + host_pins_cleanup.yml), driven by
 # test_host_pins_play.py against fixture files in a temp dir (never the real pin record). The media stack itself is
-# not deployed: the test stands in for "the stack is up" between the merge and the cleanup.
+# not deployed: the test stands in for "the compose file is written and the stack is up" between the merge and the cleanup.
 - name: Host pins merge and cleanup (offline test)
   hosts: localhost
   gather_facts: false
@@ -15,6 +15,27 @@
       ansible.builtin.copy:
         dest: "{{ test_result_file }}"
         content: "{{ stacks_host_pins | to_json }}"
+        mode: "0600"
+      check_mode: false
+      changed_when: false
+
+    # The dashboard's helper changing the record between the merge and the compose write.
+    - name: Test | the record changes meanwhile
+      ansible.builtin.command:
+        argv: "{{ test_meanwhile }}"
+      check_mode: false
+      changed_when: false
+      when: test_meanwhile | default([]) | length > 0
+
+    - name: Test | the check right before the compose file is written (role stacks, tasks/host_pins_recheck.yml)
+      ansible.builtin.include_role:
+        name: stacks
+        tasks_from: host_pins_recheck.yml
+
+    - name: Test | the compose file would be written now
+      ansible.builtin.file:
+        path: "{{ test_result_file }}.rendered"
+        state: touch
         mode: "0600"
       check_mode: false
       changed_when: false

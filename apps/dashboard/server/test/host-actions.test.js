@@ -402,6 +402,21 @@ test('summary.hostActions in the scenarios', async (t) => {
   assert.deepEqual((await getJson(inactive.base, '/api/summary')).json.hostActions, { reboot: { lock: null }, mediaUpdate: { lock: "Docker isn't running.", running: null } });
 });
 
+test('a latest release without a version number is never offered to an app pinned to one', async (t) => {
+  const fx = mediaFixture();
+  fx.reg.push('lscr.io', 'linuxserver/sonarr', { version: 'main', tags: ['latest', 'main'] });
+  const d = await startDashboard(t, 'normal', { registryFetch: fx.reg.fetch, helper: { containers: fx.containers } });
+  const apps = (await getJson(d.base, '/api/media/updates')).json.apps;
+  const by = Object.fromEntries(apps.map((a) => [a.name, a]));
+  assert.equal(by.sonarr.status, 'error');
+  assert.equal(by.sonarr.latest, null);
+  assert.equal(by.sonarr.message, "Couldn't check for updates: the latest release has no version number (main).");
+  assert.equal(by.jellyfin.status, 'update', 'the others are still offered');
+  const r = await postJson(d.base, '/api/media/update', { apps: ['sonarr'] });
+  assert.equal(r.status, 409);
+  assert.equal(d.helper.calls.filter((c) => c.op === 'set-pin').length, 0);
+});
+
 test('a pin ahead of the registry\'s latest is "ahead": never offered as a downgrade', async (t) => {
   const fx = mediaFixture();
   // sonarr's latest moves back below the pin (pinned 4.0.17.2952-ls312); radarr's to an older linuxserver build
