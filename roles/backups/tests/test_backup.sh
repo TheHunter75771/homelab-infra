@@ -92,7 +92,7 @@ PY
 run_backup() { # extra VAR=value pairs may be passed
   local rc=0
   env BACKUP_ROOT="$B" DATA_DIR="$D" PUSH_DIR="$T/srv/push" BOOTGATE_DIR="$T/srv/bootgate" \
-    DASHBOARD_DIR="$T/srv/dashboard" NOTIFY_STATE_DIR="$T/srv/notify" \
+    DASHBOARD_DIR="$T/srv/dashboard" NOTIFY_STATE_DIR="$T/srv/notify" PINS_DIR="$T/srv/pins" \
     KEEP=14 BACKUP_GROUP="$GROUP" NOTIFY_BIN="$T/notify" SQLITE3="$SQ" STATUS_DIR="$S" "$@" \
     bash "$SCRIPT" >"$T/out.log" 2>&1 || rc=$?
   return "$rc"
@@ -178,7 +178,7 @@ archives >"$T/left"
 check "the two newest old archives survive" sh -c 'grep -qx appdata-20200101T000003Z.tar "$1" && grep -qx appdata-20200101T000004Z.tar "$1"' _ "$T/left"
 check "the oldest are gone" sh -c '! grep -q "T00000[012]Z" "$1"' _ "$T/left"
 
-# --- 3. A corrupt database fails the run, pushes, and changes nothing ---------------------------
+# --- 3. A corrupt database fails the run and pushes; the rest is kept as a partial archive -------
 setup
 mkdir -p "$B/appdata"
 echo good >"$B/appdata/appdata-20200101T000000Z.tar"
@@ -186,7 +186,8 @@ echo 2020-01-01T00:00:00Z >"$B/LAST_OK"
 corrupt_jellyfin_db
 if run_backup; then bad "corrupt db: backup should fail"; else ok "corrupt db: backup exits non-zero"; fi
 check "corrupt db: failure pushed with --tag backup" grep -q -- '--tag backup --title Backup failed --body .*jellyfin' "$T/notify.log"
-check "corrupt db: no new archive" [ "$(archives)" = appdata-20200101T000000Z.tar ]
+check "corrupt db: the older archive stays, the new one is marked partial" \
+  [ "$(archives | grep -c partial) $(archives | grep -v partial)" = "1 appdata-20200101T000000Z.tar" ]
 check "corrupt db: LAST_OK untouched" grep -qx 2020-01-01T00:00:00Z "$B/LAST_OK"
 check "corrupt db: no work dir left behind" no_workdirs
 
@@ -266,9 +267,9 @@ for k in last_ok archive size_bytes; do
   check "status failure: $k carried over" [ "$(st ".$k")" = "$(jq -r ".$k" "$T/status.ok")" ]
 done
 check "status failure: last_run is this run" [ "$(st .last_run)" != "$(jq -r .last_run "$T/status.ok")" ]
-check "status failure: error is a path-free summary" [ "$(st .error)" = "integrity check failed for jellyfin.db (jellyfin)" ]
+check "status failure: error is a path-free summary" [ "$(st .error)" = "integrity check failed for jellyfin.db (jellyfin); everything else was backed up" ]
 check "status failure: push body is the same summary" \
-  grep -qxF -- "--tag backup --title Backup failed --body integrity check failed for jellyfin.db (jellyfin)" "$T/notify.log"
+  grep -qxF -- "--tag backup --title Backup failed --body integrity check failed for jellyfin.db (jellyfin); everything else was backed up" "$T/notify.log"
 
 # 8d. A second failure in a row still carries the last success.
 rm -rf "$D"
@@ -445,6 +446,167 @@ mkdir -p "$T/x" && tar -xf "$B/appdata/$(newest)" -C "$T/x" sqlite/sonarr/sonarr
 check "ro: copy includes the crashed app's WAL rows (600)" [ "$(count_rows "$T/x/sqlite/sonarr/sonarr.db")" = 600 ]
 check "ro: uri escaping: %, ? and # stay in the file name" \
   [ "$(bash -c "$(sed -n '/^ro_uri() {/,/^}/p' "$SCRIPT")"'; ro_uri "/a/5%?x#y.db"')" = 'file:/a/5%25%3fx%23y.db?mode=ro' ]
+
+# --- 12. Every compressed member is proven readable before the manifest certifies it --------------
+# fake_tar BODY: a `tar` first on PATH; BODY sees $real and runs for the files.tar.gz call only.
+fake_tar() {
+  printf '#!/bin/bash\nreal=%q\ncase " $* " in *" -T "*)\n%s\n;; esac\nexec "$real" "$@"\n' "$real_tar" "$1" >"$T/bin/tar"
+  chmod +x "$T/bin/tar"
+}
+for how in "exit 2" "exit 0"; do
+  setup
+  fake_tar '"$real" "$@"; truncate -s 200 "$3"; '"$how" # argument 3 is the output file
+  if run_backup PATH="$T/bin:$PATH"; then bad "incomplete files.tar.gz, tar $how: should fail"; else ok "incomplete files.tar.gz, tar $how: exits non-zero"; fi
+  check "incomplete files.tar.gz, tar $how: nothing published" [ -z "$(archives)" ]
+  check "incomplete files.tar.gz, tar $how: pushed" grep -q -- '--title Backup failed --body .*files' "$T/notify.log"
+done
+setup
+fake_tar '"$real" "$@"; echo "tar: ./radarr/my file.txt: File shrank by 9 bytes; padding with zeros" >&2; exit 1'
+check "file shrank while read: backup exits 0" run_backup PATH="$T/bin:$PATH"
+check "file shrank while read: named in the log" grep -q 'my file.txt: File shrank' "$T/out.log"
+
+# --- 13. Partial runs: named, never counted as good, never rotating a complete archive out ---------
+setup
+mkdir -p "$B/appdata"
+for i in 1 2 3; do echo old >"$B/appdata/appdata-2020010${i}T000000Z.tar"; done
+for i in 1 2 3; do echo old >"$B/appdata/appdata-2020020${i}T000000Z.partial.tar"; done
+corrupt_jellyfin_db
+printf 'journal' >"$D/jellyfin/data/data/jellyfin.db-journal"
+dd if=/dev/urandom of="$D/sonarr/logs.db" bs=4096 seek=1 count=1 conv=notrunc status=none
+if run_backup KEEP=1; then bad "partial: should fail"; else ok "partial: exits non-zero"; fi
+P=$(archives | grep partial | tail -n 1)
+check "partial: complete archives all kept, whatever KEEP says" [ "$(archives | grep -vc partial)" = 3 ]
+check "partial: only the newest 3 partial archives kept" [ "$(archives | grep -c partial)" = 3 ]
+check "partial: both databases named" sh -c 'case $1 in
+  "2 databases failed: "*"jellyfin.db (jellyfin)"*"; everything else was backed up") case $1 in *"logs.db (sonarr)"*) exit 0 ;; esac ;; esac; exit 1' _ "$(st .error)"
+check "partial: status ok false" [ "$(st .ok)" = false ]
+check "partial: status does not point at the partial archive" sh -c '! grep -q partial "$1"' _ "$S/status.json"
+check "partial: no LAST_OK" [ ! -e "$B/LAST_OK" ]
+check "partial: mode 0640" [ "$(stat -c %a "$B/appdata/$P")" = 640 ]
+mkdir -p "$T/x"
+tar -xf "$B/appdata/$P" -C "$T/x" || true
+check "partial: manifest verifies" sh -c 'cd "$1" && sha256sum --quiet --strict -c MANIFEST.sha256' _ "$T/x"
+check "partial: healthy databases are in it" test -s "$T/x/sqlite/sonarr/sonarr.db"
+check "partial: the failed databases are not, not even as plain files" \
+  sh -c 'l=$(find "$1/sqlite" -type f; tar -tzf "$1/files.tar.gz") && ! printf "%s\n" "$l" | grep -E "jellyfin\.db|/logs\.db"' _ "$T/x"
+setup
+mkdir -p "$B/appdata"
+for i in 1 2 3; do echo old >"$B/appdata/appdata-2020010${i}T000000Z.tar"; done
+echo old >"$B/appdata/appdata-20200109T000000Z.partial.tar"
+check "good run after a partial one: exits 0" run_backup KEEP=2
+check "good run: partial archives don't use up KEEP" [ "$(archives | grep -vc partial)" = 2 ]
+
+# --- 14. A database that stops being SQLite is reported while an older archive still has it --------
+setup
+check "header lost: first backup is clean" run_backup
+check "header lost: a *.db that never was SQLite is not reported" [ ! -s "$T/notify.log" ]
+sleep 1.1
+dd if=/dev/zero of="$D/jellyfin/data/data/jellyfin.db" bs=4096 count=1 conv=notrunc status=none
+: >"$D/jellyseerr/db/db.sqlite3"
+check "header lost: the run itself still succeeds" run_backup
+check "header lost: warning pushed, both databases named" \
+  sh -c 'grep -- "--tag backup --title Backup warning" "$1" | grep "jellyfin.db (jellyfin)" | grep -q "db.sqlite3 (jellyseerr)"' _ "$T/notify.log"
+sleep 1.1
+: >"$T/notify.log"
+check "header lost: next night exits 0" run_backup
+check "header lost: still reported while a kept archive has the good copy" grep -q 'Backup warning' "$T/notify.log"
+
+# --- 15. App versions set from the dashboard (pins.json) -------------------------------------------
+setup
+mkdir -p "$T/srv/pins"
+echo '{"version":1,"pins":{}}' >"$T/srv/pins/pins.json"
+check "pins: backup exits 0" run_backup
+mkdir -p "$T/x" && tar -xf "$B/appdata/$(newest)" -C "$T/x"
+check "pins: pins.tar.gz holds pins.json" sh -c '[ "$(tar -tzf "$1/pins.tar.gz")" = ./pins.json ]' _ "$T/x"
+check "pins: covered by the manifest" grep -q ' pins.tar.gz$' "$T/x/MANIFEST.sha256"
+
+# --- 16. The restore runbook's database step, as written (only its two paths are replaced) ----------
+setup
+check "restore: backup exits 0" run_backup
+mkdir -p "$T/x" && tar -xf "$B/appdata/$(newest)" -C "$T/x"
+python3 - "$D/sonarr/sonarr.db" <<'PY' || true # exits 137 (SIGKILL): a transaction cut short leaves its -journal
+import os, signal, sqlite3, sys
+c = sqlite3.connect(sys.argv[1], isolation_level=None)
+c.execute("pragma cache_size=1")
+c.execute("begin")
+c.execute("update t set s = 'new' || s")
+c.executemany("insert into t values (?, ?)", [(i, "y" * 500) for i in range(500)])
+os.kill(os.getpid(), signal.SIGKILL)
+PY
+check "restore: control: a leftover -journal is there" [ -s "$D/sonarr/sonarr.db-journal" ]
+sed -n "s|^ *sudo \(sh -c 'cd /var/tmp/restore/sqlite .*\)|\1|p" "$HERE/../../../docs/runbooks/restore-from-scratch.md" |
+  sed "s|/var/tmp/restore|$T/x|g; s|/srv/homelab/data|$D|g" >"$T/restore.sh"
+check "restore: exactly one command found, on test paths only" \
+  sh -c '[ "$(wc -l <"$1")" = 1 ] && ! grep -qE "/var/tmp/restore|/srv/homelab" "$1"' _ "$T/restore.sh"
+check "restore: the command exits 0" bash -eu "$T/restore.sh"
+check "restore: no sidecar left to be applied" sh -c '! ls "$1"-* 2>/dev/null | grep -q .' _ "$D/sonarr/sonarr.db"
+check "restore: rows are the backup's" [ "$(count_rows "$D/sonarr/sonarr.db")" = 500 ]
+check "restore: integrity ok" [ "$("$SQ" "$D/sonarr/sonarr.db" 'PRAGMA integrity_check;')" = ok ]
+# The calendar's history: the runbook's own commands, on a repository with a stale lock.
+C="$D/calendar/collections"
+mkdir -p "$C"
+git -C "$C" init --quiet
+git -C "$C" -c user.name=t -c user.email=t@localhost commit --quiet --allow-empty -m t
+: >"$C/.git/index.lock"
+sed -nE 's/.*sudo -u calendar ((rm -f|git -C) [^`]*).*/\1/p' "$HERE/../../../docs/runbooks/restore-from-scratch.md" |
+  sed "s|/srv/homelab/data|$D|g" >"$T/calendar.sh"
+check "restore: the calendar's lock and fsck commands found" [ "$(wc -l <"$T/calendar.sh")" = 2 ]
+check "restore: calendar commands exit 0 on the real layout" bash -eu "$T/calendar.sh"
+check "restore: the stale lock is gone" [ ! -e "$C/.git/index.lock" ]
+
+# --- 17. Rotation never removes the archive just published, whatever dates the others carry ---------
+setup
+mkdir -p "$B/appdata"
+for i in 1 2 3; do echo old >"$B/appdata/appdata-2099010${i}T000000Z.tar"; done
+check "future dates: backup exits 0" run_backup KEEP=2
+check "future dates: the new archive is there" [ -s "$B/appdata/$(st .archive)" ]
+check "future dates: still KEEP archives in all" [ "$(archives | wc -l)" = 2 ]
+check "future dates: KEEP=1 exits 0" run_backup KEEP=1
+check "future dates: KEEP=1 leaves only the new archive" [ "$(archives)" = "$(st .archive)" ]
+setup
+mkdir -p "$B/appdata"
+for i in 1 2 3; do echo old >"$B/appdata/appdata-2099010${i}T000000Z.partial.tar"; done
+corrupt_jellyfin_db
+if run_backup; then bad "future dates, partial: should fail"; else ok "future dates, partial: exits non-zero"; fi
+check "future dates, partial: the new one is there" [ "$(archives | grep -vc '^appdata-2099')" = 1 ]
+check "future dates, partial: still 3 in all" [ "$(archives | wc -l)" = 3 ]
+
+# --- 18. Partial archives go once KEEP complete ones are all newer ------------------------------------
+setup
+mkdir -p "$B/appdata"
+mkdir -p "$T/x/sqlite/adguard/work/data" && : >"$T/x/sqlite/adguard/work/data/stats.db"
+tar -cf "$B/appdata/appdata-20200102T000000Z.partial.tar" -C "$T/x" sqlite
+echo old >"$B/appdata/appdata-20200101T000000Z.tar"
+check "old partial: backup exits 0" run_backup KEEP=3
+check "old partial: kept while there are fewer than KEEP complete ones" [ "$(archives | grep -c partial)" = 1 ]
+check "old partial: warned about while kept" grep -q 'Backup warning' "$T/notify.log"
+for i in 3 5; do echo old >"$B/appdata/appdata-2020010${i}T000000Z.tar"; done
+echo old >"$B/appdata/appdata-20200106T000000Z.partial.tar"
+sleep 1.1
+check "old partial: next backup exits 0" run_backup KEEP=3
+check "old partial: gone once every complete one is newer; a newer partial stays" \
+  [ "$(archives | grep partial)" = appdata-20200106T000000Z.partial.tar ]
+: >"$T/notify.log"
+sleep 1.1
+check "old partial: the night after exits 0" run_backup KEEP=3
+check "old partial: the warning has ended" [ ! -s "$T/notify.log" ]
+
+# --- 19. A database removed while it is being copied is left out, not the end of the run --------------
+setup
+cat >"$T/bin/sqlite3" <<EOF
+#!/bin/bash
+rc=0
+"$SQ" "\$@" || rc=\$?
+case "\$*" in *jellyfin.db*.backup*) rm -f "$D/jellyfin/data/data/jellyfin.db" ;; esac
+exit "\$rc"
+EOF
+chmod +x "$T/bin/sqlite3"
+if run_backup SQLITE3="$T/bin/sqlite3"; then bad "database removed mid-copy: should fail"; else ok "database removed mid-copy: exits non-zero"; fi
+check "database removed mid-copy: the rest is published" [ "$(archives | grep -c partial)" = 1 ]
+check "database removed mid-copy: named in the status" \
+  [ "$(st .error)" = 'sqlite backup of jellyfin.db (jellyfin) failed; everything else was backed up' ]
+check "database removed mid-copy: not in the archive" \
+  sh -c '! tar -tf "$1" | grep -q jellyfin.db' _ "$B/appdata/$(newest)"
 
 echo
 echo "backup tests: $PASS passed, $FAILS failed"

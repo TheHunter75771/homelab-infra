@@ -57,6 +57,7 @@ code 78 and a JSON `config error` line on stderr.
 | `gate_retry_minutes` | `DASHBOARD_BOOTGATE_RETRY_MINUTES` | `5` | for the copy |
 | `reboot_required_file` | – | `/run/reboot-required` | plus `.pkgs` |
 | `backup_status_file` | `DASHBOARD_BACKUP_STATUS` | `/var/lib/homelab-backup/status.json` | module E |
+| `backup_pull_max_age_h` | – | `0` | hours without a PC pull before it is an issue; 0 = off (the role sets 96) |
 | `notify_history_file` | `DASHBOARD_NOTIFY_HISTORY` | `/var/lib/homelab-notify/history.jsonl` | module B |
 | `rehearsal_flag` | `DASHBOARD_REHEARSAL_FLAG` | `/etc/homelab/rehearsal` | |
 | `pinned_images` | – | `{}` | name → image ref; a fallback before the helper has ever answered |
@@ -223,7 +224,8 @@ drive:   {mountPath, mounted, stale, lastKnownAt, error, total, used, free, used
           forecast: {method, windowDays, samplesInWindow, slopeBytesPerDay,
                      full|at90|at97: {date, inDays, reached}} | null,
           forecastReason: not-enough-samples|not-growing|null, samplesInWindow}
-backups: {status: ok|stale|failed|none|unknown, lastOk, archive, sizeBytes, lastRunOk, maxAgeHours, lastPull}
+backups: {status: ok|stale|failed|none|unknown, lastOk, archive, sizeBytes, lastRunOk, maxAgeHours,
+          lastPull, pullStatus: ok|stale|none|unknown|off}   (lastPull = the PC's last session)
 uptime:  {box: {source: "boots", pct30d, days: [{date, pct|null}] (30), downs: [{start, end, seconds, reason}]},
           apps: [{name, months: [{month, pct|null}] (6)}],
           driveFailures: [{month, count}] (6)}

@@ -554,6 +554,7 @@
   "backups": {
     "maxAgeHours": 36,
     "lastPull": "2026-10-23T21:40:00.000Z",
+    "pullStatus": "off",
     "status": "ok",
     "lastOk": "2026-10-24T03:12:00.000Z",
     "archive": "appdata-20261024T031200Z.tar",

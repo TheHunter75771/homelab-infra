@@ -14,12 +14,23 @@
 #   dashboard.tar.gz  $DASHBOARD_DIR (settings.json with API keys, samples.jsonl, uptime/), if present
 #   notify.tar.gz     history.jsonl from $NOTIFY_STATE_DIR (the alert history; not the
 #                     notifier's short-lived dedupe state), if present
-#                     These four keep owners and modes (numeric) and are read once into a
+#   pins.tar.gz       pins.json from $PINS_DIR (app versions set from the dashboard that the
+#                     repo may not have yet, docs/CONTRACTS.md §11.7), if present
+#                     These five keep owners and modes (numeric) and are read once into a
 #                     private snapshot, with any half-written last line of a *.jsonl dropped.
 #   MANIFEST.sha256   sha256 of every member above. Always the LAST member, so a copy that
 #                     was cut short is detectable (homelab-pull checks it).
+# Every *.tar.gz is read back in full before the manifest certifies it.
 # Keeps the newest $KEEP archives, writes $BACKUP_ROOT/LAST_OK (ISO 8601, UTC) on success,
 # and on any failure pushes `homelab-notify --tag backup` with the reason.
+#
+# A database that can't be copied or fails its check doesn't cancel the rest: everything else is
+# published as appdata-<UTC stamp>.partial.tar and the run still counts as failed (exit 1, push,
+# "ok": false, LAST_OK untouched). Partial archives never rotate a complete one out; the newest
+# $KEEP_PARTIAL of them are kept, until $KEEP complete ones are all newer. Rotation goes by the
+# date in the name, but never removes the archive this run has just published.
+# A path that is a SQLite database in an archive still kept here but no longer is one on disk is
+# backed up as a plain file and pushed as "Backup warning", every night until no archive has it.
 #
 # Every run, success or failure, atomically writes $STATUS_DIR/status.json (0644, read by the
 # dashboard, docs/CONTRACTS.md §11.5):
@@ -31,7 +42,7 @@
 # Restore (as root, with the app stopped):
 #   mkdir /tmp/r && tar -xpf appdata-<stamp>.tar -C /tmp/r
 #   tar -xpzf /tmp/r/files.tar.gz -C "$DATA_DIR"
-#   copy each /tmp/r/sqlite/<path> to $DATA_DIR/<path> (cp -p), then delete <path>-wal/-shm
+#   for each /tmp/r/sqlite/<path>: delete $DATA_DIR/<path>-wal/-shm/-journal, then cp -p it over <path>
 #   tar -xpzf /tmp/r/push.tar.gz -C "$PUSH_DIR"
 #   with homelab-dashboard stopped: tar -xpzf /tmp/r/dashboard.tar.gz -C "$DASHBOARD_DIR"
 #   tar -xpzf /tmp/r/notify.tar.gz -C "$NOTIFY_STATE_DIR"
@@ -48,7 +59,9 @@ PUSH_DIR=${PUSH_DIR:-/srv/homelab/push}
 BOOTGATE_DIR=${BOOTGATE_DIR:-/var/lib/bootgate}
 DASHBOARD_DIR=${DASHBOARD_DIR:-/var/lib/homelab-dashboard}
 NOTIFY_STATE_DIR=${NOTIFY_STATE_DIR:-/var/lib/homelab-notify}
+PINS_DIR=${PINS_DIR:-/var/lib/homelab-dockerctl}
 KEEP=${KEEP:-14}
+KEEP_PARTIAL=3
 BACKUP_GROUP=${BACKUP_GROUP:-backuppull}
 NOTIFY_BIN=${NOTIFY_BIN:-/usr/local/bin/homelab-notify}
 SQLITE3=${SQLITE3:-sqlite3}
@@ -56,7 +69,8 @@ EXCLUDE_DIRS=${EXCLUDE_DIRS-cache Cache .cache metadata MediaCover trickplay key
 STATUS_DIR=${STATUS_DIR:-/var/lib/homelab-backup}
 
 # tar messages that only mean a live app changed or deleted a file while we read it.
-VANISH_RE='No such file or directory|file changed as we read it|File removed before we read it|Exiting with failure status due to previous errors'
+LIVE_RE='No such file or directory|file changed as we read it|File removed before we read it|File shrank by [0-9]+ bytes?; padding with zeros'
+TAR_TRAILER='Exiting with failure status due to previous errors'
 SQLITE_MAGIC=53514c69746520666f726d6174203300 # "SQLite format 3\0"
 
 WORK=""
@@ -67,6 +81,7 @@ RUN_ISO=""
 CUR_LAST_OK="" # set once this run has published its archive
 CUR_ARCHIVE=""
 CUR_SIZE=""
+DB_FAILED=() # path-free reason per database that could not be backed up
 ISO_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 
 log() { printf '%s\n' "$*"; }
@@ -114,13 +129,14 @@ record_failure() {
   write_status false "$last_ok" "${RUN_ISO:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" "$archive" "$size" "${pub:0:300}"
 }
 
-notify_failure() {
+# push TITLE BODY: never fails the run.
+push() {
   local rc=0
   if [ ! -x "$NOTIFY_BIN" ]; then
-    log "notifier $NOTIFY_BIN is missing; failure not pushed" >&2
+    log "notifier $NOTIFY_BIN is missing; not pushed: $1" >&2
     return 0
   fi
-  "$NOTIFY_BIN" --tag backup --title "Backup failed" --body "$1" || rc=$?
+  "$NOTIFY_BIN" --tag backup --title "$1" --body "$2" || rc=$?
   if [ "$rc" -ne 0 ]; then
     log "homelab-notify exited $rc" >&2
   fi
@@ -134,7 +150,7 @@ on_exit() {
   if [ "$rc" -ne 0 ]; then
     log "backup FAILED: $reason" >&2
     record_failure || log "could not write $STATUS_DIR/status.json" >&2
-    notify_failure "${pub:0:300}"
+    push "Backup failed" "${pub:0:300}"
   fi
   exit "$rc"
 }
@@ -156,17 +172,27 @@ is_sqlite() {
   [ "$magic" = "$SQLITE_MAGIC" ]
 }
 
-# run_tar LABEL TAR-ARGS...: tolerates only "a live app changed/removed a file" complaints.
+# db_label REL: file name + app, no path.
+db_label() {
+  local label=${1##*/}
+  [[ $1 != */* ]] || label="$label (${1%%/*})"
+  printf '%s' "$label"
+}
+
+# run_tar LABEL TAR-ARGS...: tolerates only "a live app changed/removed a file" complaints. A
+# failure that names no such file (tar could not write its messages, say) is a failure.
 run_tar() {
-  local what=$1 rc=0
+  local what=$1 rc=0 bad live
   shift
   tar "$@" 2>"$WORK/tar.err" || rc=$?
   [ "$rc" -eq 0 ] && return 0
-  grep -v -E "$VANISH_RE" "$WORK/tar.err" >"$WORK/tar.bad" || true
-  if [ "$rc" -gt 2 ] || [ -s "$WORK/tar.bad" ]; then
+  bad=$(grep -v -E "$LIVE_RE|$TAR_TRAILER" "$WORK/tar.err") || true
+  live=$(grep -E "$LIVE_RE" "$WORK/tar.err") || true
+  if [ "$rc" -gt 2 ] || [ -n "$bad" ] || [ -z "$live" ]; then
     fail "tar of $what failed (exit $rc)" "$(head -c 200 "$WORK/tar.err")"
   fi
-  log "note: $what: $(grep -c 'No such file\|changed as we read\|removed before' "$WORK/tar.err") file(s) changed or vanished while archiving (normal for live apps)"
+  log "note: $what: $(wc -l <<<"$live") file(s) changed or vanished while archiving (normal for live apps)"
+  grep 'File shrank' <<<"$live" || true
 }
 
 # ro_uri PATH: a read-only SQLite URI for PATH. "%", "?" and "#" are escaped so they stay part
@@ -179,25 +205,36 @@ ro_uri() {
   printf 'file:%s?mode=ro' "$p"
 }
 
+# db_fail REASON DETAIL: this database is left out, the run goes on and ends as a partial one.
+db_fail() {
+  DB_FAILED+=("$1")
+  log "database left out: $1: $2" >&2
+}
+
 # Consistent online copy of one SQLite database, integrity-checked, into $OUT/sqlite/<rel>.
 # The source is opened read-only (mode=ro). A read-write connection that closes last runs a
 # checkpoint and deletes the app's -wal and -shm files; a read-only one never writes the
 # source, its -wal or its -shm. (2026-12-02: a live app lost its -shm and failed every query.)
 backup_db() {
-  local src=$1 rel=$2 tmp="$WORK/db.tmp" dst="$OUT/sqlite/$2" res label="${2##*/}"
-  [[ $rel != */* ]] || label="$label (${rel%%/*})" # file name + app, no path
+  local src=$1 rel=$2 tmp="$WORK/db.tmp" dst="$OUT/sqlite/$2" res label
+  label=$(db_label "$rel")
   rm -f -- "$tmp" "$tmp-wal" "$tmp-shm" "$tmp-journal"
   # -init /dev/null: a root ~/.sqliterc (e.g. ".headers on") must not change the output we parse.
   if ! "$SQLITE3" -init /dev/null -bail -cmd ".timeout 30000" "$(ro_uri "$src")" ".backup '$tmp'" </dev/null >"$WORK/sqlite.err" 2>&1; then
-    fail "sqlite backup of $label failed" "$rel: $(head -c 200 "$WORK/sqlite.err")"
+    db_fail "sqlite backup of $label failed" "$rel: $(head -c 200 "$WORK/sqlite.err")"
+    return 0
   fi
   res=$("$SQLITE3" -init /dev/null -bail "$tmp" "PRAGMA integrity_check;" </dev/null 2>&1) || true
   if [ "$res" != ok ]; then
-    fail "integrity check failed for $label" "$rel: ${res:0:200}"
+    db_fail "integrity check failed for $label" "$rel: ${res:0:200}"
+    return 0
+  fi
+  if ! { chown --reference="$src" -- "$tmp" && chmod --reference="$src" -- "$tmp"; } 2>"$WORK/ref.err"; then
+    db_fail "sqlite backup of $label failed" "$rel: removed while it was copied? $(head -c 200 "$WORK/ref.err")"
+    rm -f -- "$tmp"
+    return 0
   fi
   mkdir -p -- "$(dirname -- "$dst")"
-  chown --reference="$src" -- "$tmp"
-  chmod --reference="$src" -- "$tmp"
   mv -- "$tmp" "$dst"
 }
 
@@ -246,22 +283,64 @@ archive_dir() {
   tar --numeric-owner -czf "$OUT/$name.tar.gz" -C "$snap" -- "${members[@]}"
 }
 
-rotate() {
-  local -a all=()
-  local n i
+# list_archives: the complete ones into COMPLETE, the partial ones into PARTIAL, oldest first.
+list_archives() {
   shopt -s nullglob
-  all=("$BACKUP_ROOT"/appdata/appdata-*.tar)
+  COMPLETE=("$BACKUP_ROOT"/appdata/appdata-*Z.tar)
+  PARTIAL=("$BACKUP_ROOT"/appdata/appdata-*Z.partial.tar)
   shopt -u nullglob
-  n=${#all[@]}
-  for ((i = 0; i < n - KEEP; i++)); do
-    rm -f -- "${all[i]}"
-    log "rotated out ${all[i]##*/}"
+}
+
+# rotate NEW KEEP ARCHIVE...: deletes the oldest until KEEP are left, but never NEW (the archive
+# this run published): one dated in the future, from a wrong clock, goes instead.
+rotate() {
+  local new=$1 keep=$2 left a
+  shift 2
+  left=$#
+  for a in "$@"; do
+    [ "$left" -gt "$keep" ] || break
+    [ "$a" != "$new" ] || continue
+    rm -f -- "$a"
+    log "rotated out ${a##*/}"
+    left=$((left - 1))
   done
+}
+
+# drop_old_partials: once KEEP complete archives exist, a partial one older than all of them adds nothing.
+drop_old_partials() {
+  local a
+  list_archives
+  [ "${#COMPLETE[@]}" -ge "$KEEP" ] || return 0
+  for a in "${PARTIAL[@]}"; do
+    if [[ ${a##*/} < ${COMPLETE[0]##*/} ]]; then
+      rm -f -- "$a"
+      log "removed ${a##*/}: older than $KEEP complete archives"
+    fi
+  done
+}
+
+# warn_lost_databases REL...: pushes the ones (now plain files) that an archive kept here still
+# holds as a database.
+warn_lost_databases() {
+  local a rel names=""
+  [ "$#" -gt 0 ] || return 0
+  list_archives
+  for a in "${COMPLETE[@]}" "${PARTIAL[@]}"; do
+    tar --quoting-style=literal -tf "$a" 2>/dev/null || true
+  done >"$WORK/old.members"
+  for rel in "$@"; do
+    if grep -qxF -- "sqlite/$rel" "$WORK/old.members"; then
+      log "warning: $rel is no longer a SQLite database, but an older archive has it as one" >&2
+      names+="${names:+, }$(db_label "$rel")"
+    fi
+  done
+  [ -z "$names" ] || push "Backup warning" \
+    "no longer a SQLite database: ${names:0:200}. An older archive still has a good copy."
 }
 
 main() {
   local epoch stamp iso rel base p rc n_db=0 n_files final
-  local -a excl=() prune=() members=()
+  local -a excl=() prune=() members=() not_sqlite=()
   local -A is_db=()
 
   epoch=$(date -u +%s)
@@ -303,12 +382,17 @@ main() {
   # 2. SQLite databases: consistent copies via the online backup API.
   while IFS= read -r -d '' p <&3; do
     rel=${p#./}
-    if [ -f "$DATA_DIR/$rel" ] && [ ! -L "$DATA_DIR/$rel" ] && is_db_name "$rel" && is_sqlite "$DATA_DIR/$rel"; then
-      backup_db "$DATA_DIR/$rel" "$rel"
-      is_db[$rel]=1
-      n_db=$((n_db + 1))
+    if [ -f "$DATA_DIR/$rel" ] && [ ! -L "$DATA_DIR/$rel" ] && is_db_name "$rel"; then
+      if is_sqlite "$DATA_DIR/$rel"; then
+        backup_db "$DATA_DIR/$rel" "$rel"
+        is_db[$rel]=1 # also when it failed: a raw copy of a live or damaged database is no backup
+        n_db=$((n_db + 1))
+      else
+        not_sqlite+=("$rel")
+      fi
     fi
   done 3<"$WORK/all.list"
+  warn_lost_databases "${not_sqlite[@]}"
 
   # 3. Everything else, without the databases just copied and their live sidecars.
   : >"$WORK/files.list"
@@ -326,17 +410,23 @@ main() {
   n_files=$(tr -cd '\0' <"$WORK/files.list" | wc -c)
   run_tar "data files" --numeric-owner -czf "$OUT/files.tar.gz" -C "$DATA_DIR" --null --no-recursion -T "$WORK/files.list"
 
-  # 4. State kept outside $DATA_DIR: push store, boot gate, dashboard, alert history.
+  # 4. State kept outside $DATA_DIR: push store, boot gate, dashboard, alert history, version pins.
   archive_dir push "push store" "$PUSH_DIR"
   archive_dir bootgate "boot gate state" "$BOOTGATE_DIR"
   archive_dir dashboard "dashboard state" "$DASHBOARD_DIR"
   archive_dir notify "alert history" "$NOTIFY_STATE_DIR" history.jsonl
+  archive_dir pins "version pins" "$PINS_DIR" pins.json
 
-  # 5. Manifest (hashes of every member), then the outer tar with the manifest last.
+  # 5. Read every compressed member back in full, then the manifest (hashes of every member),
+  #    then the outer tar with the manifest last.
+  for p in "$OUT"/*.tar.gz; do
+    tar -tzf "$p" >/dev/null 2>"$WORK/tar.err" ||
+      fail "the new ${p##*/} is incomplete" "$(head -c 200 "$WORK/tar.err")"
+  done
   (cd "$OUT" && find . -type f -printf '%P\0' | sort -z | xargs -0 -r sha256sum --) >"$WORK/MANIFEST.sha256"
   mv -- "$WORK/MANIFEST.sha256" "$OUT/MANIFEST.sha256"
   members=(sqlite)
-  for p in files.tar.gz push.tar.gz bootgate.tar.gz dashboard.tar.gz notify.tar.gz; do
+  for p in files.tar.gz push.tar.gz bootgate.tar.gz dashboard.tar.gz notify.tar.gz pins.tar.gz; do
     if [ -f "$OUT/$p" ]; then members+=("$p"); fi
   done
   members+=(MANIFEST.sha256)
@@ -344,11 +434,26 @@ main() {
   tar -tf "$WORK/out.tar" >"$WORK/out.list" || fail "the new archive does not list cleanly"
   [ "$(tail -n 1 "$WORK/out.list")" = MANIFEST.sha256 ] || fail "MANIFEST.sha256 is not the last member"
 
-  # 6. Publish atomically (same filesystem), stamp LAST_OK, rotate.
+  # 6. Publish atomically (same filesystem). A complete archive also stamps LAST_OK and rotates; a
+  #    partial one leaves LAST_OK, status.json's last success and every complete archive alone.
   final="$BACKUP_ROOT/appdata/appdata-$stamp.tar"
+  [ "${#DB_FAILED[@]}" -eq 0 ] || final="${final%.tar}.partial.tar"
   chgrp -- "$BACKUP_GROUP" "$WORK/out.tar"
   chmod 0640 "$WORK/out.tar"
   mv -f -- "$WORK/out.tar" "$final"
+  list_archives
+  rotate "$final" "$KEEP_PARTIAL" "${PARTIAL[@]}"
+  if [ "${#DB_FAILED[@]}" -eq 1 ]; then
+    fail "${DB_FAILED[0]}; everything else was backed up" "in ${final##*/}"
+  elif [ "${#DB_FAILED[@]}" -gt 1 ]; then
+    p=$(printf ', %s' "${DB_FAILED[@]}")
+    p=${p//sqlite backup of /}
+    p=${p//integrity check failed for /}
+    p=${p// failed/}
+    p=${p:2}
+    [ "${#p}" -le 200 ] || p="${p:0:197}..."
+    fail "${#DB_FAILED[@]} databases failed: $p; everything else was backed up" "in ${final##*/}"
+  fi
   printf '%s\n' "$iso" >"$WORK/LAST_OK"
   chgrp -- "$BACKUP_GROUP" "$WORK/LAST_OK"
   chmod 0640 "$WORK/LAST_OK"
@@ -356,7 +461,8 @@ main() {
   CUR_LAST_OK=$iso
   CUR_ARCHIVE=${final##*/}
   CUR_SIZE=$(stat -c %s -- "$final")
-  rotate
+  rotate "$final" "$KEEP" "${COMPLETE[@]}"
+  drop_old_partials
   write_status true "$iso" "$iso" "$CUR_ARCHIVE" "$CUR_SIZE" "" || fail "could not write the status file" "$STATUS_DIR"
 
   log "backup ok: ${final##*/} ($(du -h -- "$final" | cut -f1)), $n_db database(s), $n_files other path(s)"

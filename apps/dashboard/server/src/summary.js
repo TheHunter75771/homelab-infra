@@ -66,7 +66,7 @@ export function createSummaryService({
   // right after a reboot (Docker held, no ps possible) still lists the real apps and their pins.
   const declaredFile = path.join(cfg.stateDir, 'declared.json');
   let declared = Array.isArray(readJson(declaredFile).value) ? readJson(declaredFile).value : null;
-  const slow = { media: null, split: null, boots: null, lastPull: null, mediaAt: 0, splitAt: 0, bootsAt: 0, lastPullAt: 0 };
+  const slow = { media: null, split: null, boots: null, lastPull: undefined, mediaAt: 0, splitAt: 0, bootsAt: 0, lastPullAt: 0 };
   let core = null; // latest core parts
   let current = null; // {summary, hash, etag}
   let coreRunning = null;
