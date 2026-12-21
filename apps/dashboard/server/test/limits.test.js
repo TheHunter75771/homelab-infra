@@ -63,7 +63,7 @@ test('the real server: //, /\\, /%, absolute-form and * are 400s and the process
   const conf = path.join(host.root, 'config.json');
   fs.writeFileSync(conf, JSON.stringify({
     state_dir: host.cfg.stateDir, push_dir: host.cfg.pushDir, web_dir: host.cfg.webDir, helper_socket: helper.socketPath,
-    gate_dir: host.cfg.gateDir, proc_dir: host.cfg.procDir, data_dir: host.cfg.dataDir, timezone: 'UTC',
+    gate_dir: host.cfg.gateDir, gate_run_state_dir: host.cfg.gateRunStateDir, proc_dir: host.cfg.procDir, data_dir: host.cfg.dataDir, timezone: 'UTC',
     backup_status_file: host.cfg.backupStatusFile, notify_history_file: host.cfg.notifyHistoryFile,
   }));
   const child = spawnServer(t, { host, env: { DASHBOARD_CONFIG: conf, PORT: '0', HOST: '127.0.0.1' } });

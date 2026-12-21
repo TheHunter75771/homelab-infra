@@ -53,6 +53,7 @@ function renderConfig(host, helperSocket) {
       media_mount: path.join(host.root, 'media'),
       helper_socket: helperSocket,
       gate_dir: c.gateDir,
+      gate_run_state_dir: c.gateRunStateDir,
       gate_rerun_file: c.gateRerunFile,
       gate_retry_timer: 'bootgate-retry.timer',
       gate_retry_service: 'bootgate-retry.service',

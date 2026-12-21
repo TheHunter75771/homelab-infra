@@ -218,6 +218,10 @@ jobs:
         run: ANSIBLE_VAULT_PASSWORD_FILE=/tmp/vault-pass ansible-playbook -i localhost, -c local roles/firewall/tests/test_ufw_sysctl.yml
       - name: gpu_gate deploy
         run: ANSIBLE_VAULT_PASSWORD_FILE=/tmp/vault-pass ansible-playbook -i localhost, -c local roles/gpu_gate/tests/test_gpu_gate.yml
+      - name: bootgate deploy (timers paused, resumed also after a failure; stubbed)
+        run: |
+          ANSIBLE_VAULT_PASSWORD_FILE=/tmp/vault-pass ansible-playbook -i localhost, -c local roles/bootgate/tests/test_deploy.yml
+          ANSIBLE_VAULT_PASSWORD_FILE=/tmp/vault-pass ansible-playbook --check -i localhost, -c local roles/bootgate/tests/test_deploy.yml
       - name: docker apt key and pin filters
         run: python3 -m unittest discover -s roles/docker/tests -v
       - name: firewall declared rules

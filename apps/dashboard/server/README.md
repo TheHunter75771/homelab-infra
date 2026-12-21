@@ -52,6 +52,7 @@ code 78 and a JSON `config error` line on stderr.
 | `media_mount` | `DASHBOARD_MEDIA_MOUNT` | `/media` | |
 | `helper_socket` | `DASHBOARD_DOCKERCTL_SOCKET` | `/run/homelab-dockerctl.sock` | |
 | `gate_dir` | `DASHBOARD_BOOTGATE_DIR` | `/var/lib/bootgate` | |
+| `gate_run_state_dir` | `DASHBOARD_BOOTGATE_RUN_STATE_DIR` | `/run/bootgate-state` | a status or marker here wins over the one in `gate_dir` (CONTRACTS §3) |
 | `gate_rerun_file` | `DASHBOARD_BOOTGATE_RERUN` | `/run/bootgate/rerun` | contract 2 |
 | `gate_retry_timer` / `gate_retry_service` | `DASHBOARD_BOOTGATE_RETRY_TIMER` | `bootgate-retry.timer` / derived `.service` | the next retry, and when a re-run finished |
 | `gate_retry_minutes` | `DASHBOARD_BOOTGATE_RETRY_MINUTES` | `5` | for the copy |

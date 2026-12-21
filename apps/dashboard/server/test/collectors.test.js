@@ -5,7 +5,9 @@ import path from 'node:path';
 import { appStatus, buildApps, imageTag, updateAvailable, HELD_REASON } from '../src/collectors/apps.js';
 import { classifyAlerts } from '../src/collectors/alerts.js';
 import { collectBackups } from '../src/collectors/backups.js';
-import { failuresByMonth, groupHistory, incidentStart, nextRetry, normBootId } from '../src/collectors/gate.js';
+import {
+  collectGate, failuresByMonth, groupHistory, incidentStart, nextRetry, normBootId, readGateStatus,
+} from '../src/collectors/gate.js';
 import { isMounted } from '../src/collectors/drive.js';
 import { parseLoadavg, parseMeminfo, statfsTimed, statfsUsage } from '../src/collectors/host.js';
 import { createMedia, parseSabTimeleft, readArrKey, readSabKey } from '../src/collectors/media.js';
@@ -533,4 +535,62 @@ test('stoppedReason: gate (held), docker-down, intentional (stopped on purpose o
   const lost = Object.fromEntries(mk({ psList: ps.map((p) => ({ ...p, state: p.name === 'cloudflared' ? 'running' : 'exited' })), gateStatus: 'media-lost' }).map((a) => [a.name, a.stoppedReason]));
   assert.equal(lost.sonarr, 'gate');
   assert.equal(lost.cloudflared, null);
+});
+
+test('gate: a re-run stays available while a restart of Docker or the media apps is unfinished', (t) => {
+  const dir = tempDir(t);
+  fs.writeFileSync(path.join(dir, 'status'), 'ok\n');
+  const cfg = { gateDir: dir, gateRunStateDir: path.join(dir, 'run') };
+  assert.equal(collectGate({ cfg, timeZone: 'UTC' }).canRerun, false);
+  assert.equal(readGateStatus(cfg).restartPending, false);
+  for (const marker of ['docker-start-pending', 'media-stopped']) {
+    fs.writeFileSync(path.join(dir, marker), 'x\n');
+    assert.equal(collectGate({ cfg, timeZone: 'UTC' }).canRerun, true, marker);
+    assert.equal(readGateStatus(cfg).restartPending, true, marker);
+    fs.unlinkSync(path.join(dir, marker));
+  }
+});
+
+test('gate: a value in the run-state directory wins over the one on the disk', (t) => {
+  const root = tempDir(t);
+  const cfg = { gateDir: path.join(root, 'disk'), gateRunStateDir: path.join(root, 'run') };
+  const put = (dir, name, text) => fs.writeFileSync(path.join(dir, name), text);
+  fs.mkdirSync(cfg.gateDir);
+  put(cfg.gateDir, 'status', 'ok\n');
+  assert.equal(readGateStatus(cfg).status, 'ok', 'no run-state directory');
+  fs.mkdirSync(cfg.gateRunStateDir);
+  assert.equal(readGateStatus(cfg).status, 'ok', 'no run-state copy');
+
+  put(cfg.gateRunStateDir, 'status', 'media-lost\n');
+  assert.equal(readGateStatus(cfg).status, 'media-lost');
+  assert.equal(collectGate({ cfg, timeZone: 'UTC' }).status, 'media-lost');
+  fs.unlinkSync(path.join(cfg.gateDir, 'status'));
+  assert.equal(readGateStatus(cfg).status, 'media-lost', 'also when the disk copy is gone');
+
+  // A marker: a copy with text means set, an empty one means removed.
+  put(cfg.gateRunStateDir, 'media-stopped', 'x\n');
+  assert.equal(collectGate({ cfg, timeZone: 'UTC' }).mediaStopped, true);
+  put(cfg.gateDir, 'media-stopped', 'x\n');
+  put(cfg.gateRunStateDir, 'media-stopped', '');
+  assert.equal(collectGate({ cfg, timeZone: 'UTC' }).mediaStopped, false);
+  assert.equal(readGateStatus(cfg).restartPending, false);
+});
+
+test('gate: a status that is there but unreadable is not ok', (t) => {
+  const root = tempDir(t);
+  const cfg = { gateDir: path.join(root, 'disk'), gateRunStateDir: path.join(root, 'run') };
+  fs.mkdirSync(cfg.gateDir);
+  fs.mkdirSync(path.join(cfg.gateRunStateDir, 'status'), { recursive: true });
+  fs.writeFileSync(path.join(cfg.gateDir, 'status'), 'ok\n');
+  assert.equal(readGateStatus(cfg).status, 'unknown', 'a directory in the run-state directory');
+  assert.equal(collectGate({ cfg, timeZone: 'UTC' }).status, 'unknown');
+  fs.rmdirSync(path.join(cfg.gateRunStateDir, 'status'));
+  for (const bad of [Buffer.from([0xff, 0xfe]), Buffer.from('')]) {
+    fs.writeFileSync(path.join(cfg.gateRunStateDir, 'status'), bad);
+    assert.equal(readGateStatus(cfg).status, 'unknown');
+  }
+  fs.unlinkSync(path.join(cfg.gateRunStateDir, 'status'));
+  fs.unlinkSync(path.join(cfg.gateDir, 'status'));
+  fs.mkdirSync(path.join(cfg.gateDir, 'status'));
+  assert.equal(readGateStatus(cfg).status, 'unknown', 'a directory on the disk');
 });

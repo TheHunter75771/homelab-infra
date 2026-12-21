@@ -427,7 +427,7 @@ def _read_state(path: str) -> dict:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
         return data if isinstance(data, dict) else {}
-    except (FileNotFoundError, ValueError):
+    except (OSError, ValueError):
         return {}
 
 
@@ -439,6 +439,40 @@ def _write_state(path: str, state: dict) -> None:
         fh.flush()
         os.fsync(fh.fileno())
     os.replace(tmp, path)
+
+
+def _load(state_path: str, run_path: str) -> dict:
+    """The copy in /run exists only while the disk refused the state, so it is the newer one."""
+    return _read_state(run_path if os.path.exists(run_path) else state_path)
+
+
+def _save(state_path: str, run_path: str, state: dict) -> None:
+    """Without its state the next run would push the same alerts again, so it is kept in /run
+    while the disk is full or read-only."""
+    try:
+        _write_state(state_path, state)
+    except OSError as exc:
+        log(f"could not write {state_path}: {exc}; keeping the state in {run_path}")
+        _write_state(run_path, state)
+        return
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(run_path)
+
+
+def _gate_status() -> str:
+    """CONTRACTS §3, reader rule: if the run-state copy exists it wins."""
+    for path in (
+        os.environ.get("HOMELAB_ALERTFLOOR_BOOTGATE_RUN_STATUS", "/run/bootgate-state/status"),
+        os.environ.get("HOMELAB_ALERTFLOOR_BOOTGATE_STATUS", "/var/lib/bootgate/status"),
+    ):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                return fh.read().strip()
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            return "unreadable"
+    return "unset"
 
 
 def make_notify():
@@ -464,18 +498,14 @@ def make_notify():
 
 def run(now: float | None = None, observe_fn=observe, notify=None) -> int:
     state_path = os.environ.get("HOMELAB_ALERTFLOOR_STATE", "/var/lib/homelab-alertfloor/state.json")
-    gate_path = os.environ.get("HOMELAB_ALERTFLOOR_BOOTGATE_STATUS", "/var/lib/bootgate/status")
-    try:
-        with open(gate_path, encoding="utf-8") as fh:
-            gate = fh.read().strip()
-    except FileNotFoundError:
-        gate = "unset"
+    run_path = os.environ.get("HOMELAB_ALERTFLOOR_RUN_STATE", "/run/homelab-alertfloor/state.json")
+    gate = _gate_status()
     if gate != "ok":
         log(f"boot gate status is {gate}; skipping (the gate alerts for itself)")
         return 0
 
     now = time.time() if now is None else now
-    state = _read_state(state_path)
+    state = _load(state_path, run_path)
     last = state.get("until")
     since = max(float(last), now - MAX_LOOKBACK) if isinstance(last, int | float) else now - FIRST_RUN_LOOKBACK
     prev = state.get("containers") or {}
@@ -529,7 +559,7 @@ def run(now: float | None = None, observe_fn=observe, notify=None) -> int:
     notify = notify or make_notify()
     state["announced"] = reconcile(announced, active, notify)
     state["notices"] = send_notices(state.get("notices") or {}, notices, notify, now)
-    _write_state(state_path, state)
+    _save(state_path, run_path, state)
     return 0
 
 

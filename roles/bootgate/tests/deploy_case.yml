@@ -1,0 +1,47 @@
+---
+# One deploy as in tasks/main.yml: pause, the update (here only a marker in the call log), resume.
+#   deploy_units (installed before), deploy_active, deploy_busy, deploy_fail (the update fails)
+- name: Clear what an earlier case registered
+  ansible.builtin.set_fact:
+    bootgate_paused: {}
+    deploy_failed: false
+
+- name: Set the scene
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      rm -rf "$BOOTGATE_TEST_DIR"; mkdir -p "$BOOTGATE_TEST_DIR/units"; cd "$BOOTGATE_TEST_DIR"
+      for u in {{ deploy_units | join(' ') }}; do : > "units/$u"; done
+      printf '%s' '{{ {'active': deploy_active, 'enabled': deploy_active, 'busy': deploy_busy | default(0)} | to_json }}' > world.json
+      : > calls
+  changed_when: false
+  check_mode: false
+
+- name: Deploy, and note a failure
+  block:
+    - name: Update with the watcher and the retries paused
+      block:
+        - name: Pause
+          ansible.builtin.include_tasks: ../tasks/pause.yml
+
+        - name: Install the units
+          ansible.builtin.shell:
+            cmd: |
+              set -eu
+              cd "$BOOTGATE_TEST_DIR"; echo update >> calls
+              {{ 'exit 1' if deploy_fail | default(false) else '' }}
+              for u in {{ bootgate_triggers | join(' ') }}; do : > "units/$u"; done
+          changed_when: false
+      always:
+        - name: Resume
+          ansible.builtin.include_tasks: ../tasks/resume.yml
+  rescue:
+    - name: Remember that the deploy failed
+      ansible.builtin.set_fact:
+        deploy_failed: true
+
+- name: Read back what happened
+  ansible.builtin.set_fact:
+    deploy_calls: "{{ lookup('ansible.builtin.file', deploy_dir ~ '/calls').splitlines() }}"
+    deploy_world: "{{ lookup('ansible.builtin.file', deploy_dir ~ '/world.json') | from_json }}"
+    deploy_changed: "{{ (bootgate_resumed.results | default([]) | selectattr('changed') | list | length) > 0 }}"

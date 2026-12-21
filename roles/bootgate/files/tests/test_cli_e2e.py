@@ -17,6 +17,7 @@ import io
 import json
 import os
 import pathlib
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -27,6 +28,8 @@ from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPT = HERE.parent / "bootgate.py"
+TEMPLATES = HERE.parents[1] / "templates"
+NOTIFIER_DIR = HERE.parents[2] / "notifier/files"
 UUID = "0f0e0d0c-1111-4222-8333-944445555666"  # synthetic test value, not a real disk
 
 STUB = textwrap.dedent(
@@ -284,6 +287,70 @@ class RetryWatchCli(CliTestCase):
         self.assertIn(["docker", "compose", "-f", "/srv/homelab/stacks/media/compose.yaml", "up", "-d"], self.calls())
         self.assertEqual(self.events(), ["pass", "media-lost", "retry-pass"])
 
+    def use_real_notifier(self, statuses, state_dir):
+        """BOOTGATE_NOTIFY runs the notifier role's CLI; only the web push itself is stubbed. It
+        answers with `statuses` in turn, then 201."""
+        push = self.root / "push"
+        push.mkdir()
+        (push / "subscriptions.json").write_text(
+            json.dumps([{"endpoint": "https://push.example.invalid/a", "keys": {"p256dh": "k", "auth": "a"}}])
+        )
+        (self.root / "notify.json").write_text(
+            json.dumps({"push_dir": str(push), "state_dir": str(state_dir), "rehearsal_flag": str(self.root / "none")})
+        )
+        (self.root / "statuses.json").write_text(json.dumps(statuses))
+        cli = self.bin / "homelab-notify"
+        cli.write_text(
+            textwrap.dedent(
+                f"""\
+                #!{sys.executable}
+                import json, pathlib, sys
+                sys.path.insert(0, {str(NOTIFIER_DIR)!r})
+                sys.dont_write_bytecode = True
+                import homelab_notify
+                root = pathlib.Path({str(self.root)!r})
+                def send(_sub, payload):
+                    left = json.loads((root / "statuses.json").read_text())
+                    status = left.pop(0) if left else 201
+                    (root / "statuses.json").write_text(json.dumps(left))
+                    with open(root / "pushes.jsonl", "a") as fh:
+                        fh.write(json.dumps([json.loads(payload)["title"], status]) + "\\n")
+                    return status
+                sys.exit(homelab_notify.main(sender=send))
+                """
+            )
+        )
+        self.env.update(HOMELAB_NOTIFY_CONFIG=str(self.root / "notify.json"), HOMELAB_NOTIFY_SYSLOG="0")
+
+    def pushes(self):
+        path = self.root / "pushes.jsonl"
+        return [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
+
+    def lose_drive_with_real_notifier(self, statuses, state_dir):
+        self.use_real_notifier(statuses, state_dir)
+        self.plug()
+        self.run_gate("check", "--boot")
+        self.world["mounted"] = False
+        self.save_world()
+        return [self.run_gate("watch") for _ in range(4)]
+
+    def end_backoff(self):
+        path = self.root / "var/lib/bootgate/lost-push-pending"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "due": 0}))
+
+    def test_lost_push_goes_out_when_the_notifier_cannot_store_anything(self):
+        (self.root / "blocked").write_text("")  # a file, so nothing can be created below it
+        out = self.lose_drive_with_real_notifier([], self.root / "blocked/notify")
+        self.assertEqual(self.pushes(), [["Media drive lost", 201]], out)
+
+    def test_lost_push_is_retried_with_the_real_notifier(self):
+        out = self.lose_drive_with_real_notifier([500, 500], self.root / "var/lib/homelab-notify")
+        lost = "Media drive lost"
+        self.assertEqual(self.pushes(), [[lost, 500], [lost, 500]], out)
+        self.end_backoff()
+        out = [self.run_gate("watch") for _ in range(2)]
+        self.assertEqual(self.pushes(), [[lost, 500], [lost, 500], [lost, 201]], out)
+
     def test_status_command(self):
         self.plug()
         self.run_gate("check", "--boot")
@@ -291,6 +358,102 @@ class RetryWatchCli(CliTestCase):
         self.assertEqual(rc, 0)
         self.assertIn("status:   ok", out)
         self.assertIn("usb-port: 2-2", out)
+
+
+class RerunTrigger(CliTestCase):
+    """Whatever kind of entry is at the trigger path, it is removed and the check still runs."""
+
+    def setUp(self):
+        super().setUp()
+        self.trigger = self.root / "run/bootgate/rerun"
+        self.outside = self.root / "outside"
+        self.outside.mkdir()
+        (self.outside / "keep").write_text("keep\n")
+
+    def make(self, kind):
+        if kind == "file":
+            self.trigger.write_text("")
+        elif kind == "empty directory":
+            self.trigger.mkdir()
+        elif kind == "directory":
+            (self.trigger / "sub").mkdir(parents=True)
+            (self.trigger / "sub/file").write_text("")
+            (self.trigger / "link").symlink_to(self.outside)
+        elif kind == "fifo":
+            os.mkfifo(self.trigger)
+        elif kind == "symlink to a directory":
+            self.trigger.symlink_to(self.outside)
+        else:
+            self.trigger.symlink_to(self.root / "nowhere")
+
+    KINDS = ("file", "empty directory", "directory", "fifo", "symlink to a directory", "dangling symlink")
+
+    def unit_command(self, key):
+        """The command of the retry unit's `key` line, for this test's trigger path."""
+        lines = (TEMPLATES / "bootgate-retry.service.j2").read_text().splitlines()
+        (value,) = [line.partition("=")[2] for line in lines if line.startswith(key + "=")]
+        self.assertTrue(value.startswith("-"), "a failure here must not stop the check")
+        return shlex.split(value[1:].replace("{{ bootgate_run_dir }}", str(self.trigger.parent)))
+
+    def test_the_check_removes_it_and_goes_on(self):
+        for kind in self.KINDS:
+            with self.subTest(kind=kind):
+                self.make(kind)
+                self.plug()
+                (self.root / "var/lib/bootgate").mkdir(parents=True, exist_ok=True)
+                (self.root / "var/lib/bootgate/status").write_text("failed\n")
+                rc, out = self.run_gate("check", "--retry")
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(self.state("status"), "ok", out)
+                self.assertFalse(os.path.lexists(self.trigger))
+                self.assertEqual((self.outside / "keep").read_text(), "keep\n")
+
+    def test_the_unit_removes_it_first(self):
+        for kind in self.KINDS:
+            with self.subTest(kind=kind):
+                self.make(kind)
+                subprocess.run(self.unit_command("ExecStartPre"), check=True, timeout=30)
+                self.assertFalse(os.path.lexists(self.trigger))
+                self.assertEqual((self.outside / "keep").read_text(), "keep\n")
+
+    def test_an_entry_that_stays_does_not_stop_the_check(self):
+        bg = load_bootgate()
+        self.make("directory")
+        with mock.patch.dict(os.environ, self.env):
+            log = bg.Log(stream=io.StringIO())
+            host = bg.Host(bg.Config(), log)
+        with mock.patch.object(bg.shutil, "rmtree", side_effect=OSError(16, "Device or resource busy")):
+            self.assertTrue(host.clear_rerun_trigger())
+        self.assertIn("could not remove", " ".join(log.lines))
+
+    def test_the_unit_pauses_only_if_the_entry_stays(self):
+        """PathExists= starts the unit again as soon as it is done, so an entry that can't be
+        removed must slow it down. A request made during a run must not: it is served next."""
+        (self.bin / "sleep").write_text('#!/bin/sh\necho "$@" >> "$BOOTGATE_ROOT/slept"\n')
+        (self.bin / "sleep").chmod(0o755)
+        command = self.unit_command("ExecStartPre")
+        env = {k: self.env[k] for k in ("PATH", "BOOTGATE_ROOT")}
+        for kind in (None, *self.KINDS):
+            with self.subTest(kind=kind):
+                if kind:
+                    self.make(kind)
+                subprocess.run(command, env=env, check=True, timeout=30)
+                self.assertFalse((self.root / "slept").exists())
+        (self.bin / "rm").write_text("#!/bin/sh\nexit 1\n")
+        (self.bin / "rm").chmod(0o755)
+        self.make("dangling symlink")
+        subprocess.run(command, env=env, check=True, timeout=30)
+        self.assertEqual((self.root / "slept").read_text(), "60\n")
+
+    def test_the_unit_does_nothing_after_the_check(self):
+        unit = (TEMPLATES / "bootgate-retry.service.j2").read_text()
+        self.assertNotIn("ExecStopPost", unit)
+        self.assertNotIn("ExecStartPost", unit)
+
+
+def proc_stat(pid, state, start):
+    """A /proc/<pid>/stat line; field 22 is the start time."""
+    return f"{pid} (python3 (x) y) {state} " + " ".join(["0"] * 18) + f" {start} 0 0\n"
 
 
 def load_bootgate():
@@ -382,7 +545,7 @@ class HungChildren(CliTestCase):
         self.assertEqual(self.run_gate("check", "--boot")[0], 0)  # gate passed earlier
         # From now on every drive probe hangs in D-state (sentinel stat / write never return).
         (self.root / "proc/4000000").mkdir(parents=True)
-        (self.root / "proc/4000000/cmdline").write_bytes(b"/usr/bin/python3\0bootgate\0_probe\0/media\0")
+        (self.root / "proc/4000000/stat").write_text(proc_stat(4000000, "D", 777))
         with self.popen_hanging("_probe"):
             started = time.monotonic()
             rc = self.bg.main(["watch"], log=self.log)
@@ -395,10 +558,10 @@ class HungChildren(CliTestCase):
         self.assertIn("drive probe hung", self.out.getvalue())  # the first check
         self.assertEqual(len(HungPopen.instances), 1, "the re-check must not start a second stuck probe")
         self.assertIn("still stuck", self.out.getvalue())
-        self.assertEqual(self.state("../../../run/bootgate/stuck-probe"), "4000000")
+        self.assertEqual((self.root / "run/bootgate-state/stuck-probe").read_text(), "4000000 777\n")
         self.assertIn(["docker", "compose", "-f", "/srv/homelab/stacks/media/compose.yaml", "stop"], self.calls())
         self.assertEqual(self.calls("homelab-notify")[-1][4], "Media drive lost")
-        fd = os.open(self.root / "var/lib/bootgate/.lock", os.O_RDWR)
+        fd = os.open(self.root / "run/bootgate-state/.lock", os.O_RDWR)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises if watch() still held it
         finally:
@@ -422,11 +585,43 @@ class HungChildren(CliTestCase):
         (self.root / "media/.homelab-media-sentinel").unlink()
         self.assertEqual(host.probe_drive(), (False, "sentinel .homelab-media-sentinel is missing"))
 
-    def test_stuck_marker_is_cleared_once_the_probe_dies(self):
-        (self.root / "run/bootgate/stuck-probe").write_text("4000123\n")  # no such /proc entry
+    def record_stuck(self, text):
+        path = self.root / "run/bootgate-state/stuck-probe"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def test_stuck_record_only_counts_for_the_same_live_process(self):
         host = self.bg.Host(self.bg.Config(), self.log)
+        stat = self.root / "proc/4000123/stat"
+        path = self.record_stuck("4000123 777\n")  # no such /proc entry
         self.assertIsNone(host._stuck_probe())
-        self.assertFalse((self.root / "run/bootgate/stuck-probe").exists())
+        self.assertFalse(path.exists())
+        stat.parent.mkdir(parents=True)
+        for state, start, expected in (("D", 777, 4000123), ("D", 778, None), ("Z", 777, None)):
+            self.record_stuck("4000123 777\n")
+            stat.write_text(proc_stat(4000123, state, start))
+            self.assertEqual(host._stuck_probe(), expected, (state, start))
+
+    def test_only_the_trigger_is_used_from_the_group_writable_directory(self):
+        self.plug()
+        (self.root / "proc/4000123").mkdir(parents=True)
+        (self.root / "proc/4000123/stat").write_text(proc_stat(4000123, "S", 777))
+        (self.root / "proc/4000123/cmdline").write_bytes(b"x\0_probe\0")
+        old = self.root / "run/bootgate/stuck-probe"
+        for text in ("4000123\n", "4000123 777\n"):
+            old.write_text(text)
+            rc, out = self.run_gate("check", "--boot")
+            self.assertEqual((rc, self.state("status")), (0, "ok"), out)
+        self.assertEqual(old.read_text(), "4000123 777\n")
+
+    def test_commands_need_no_temp_file(self):
+        self.plug()
+        rc, out = self.run_gate("check", "--boot", TMPDIR="/nonexistent")
+        self.assertEqual(rc, 0, out)
+        host = self.bg.Host(self.bg.Config(), self.log)
+        with mock.patch("tempfile.TemporaryFile", side_effect=OSError(28, "No space left on device")):
+            self.assertEqual(host._run(["echo", "hi"]), (0, "hi"))
 
 
 if __name__ == "__main__":

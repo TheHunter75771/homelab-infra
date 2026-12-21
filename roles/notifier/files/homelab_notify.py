@@ -16,6 +16,8 @@ Exit codes: 0 = delivered to at least one device (or suppressed as a duplicate),
            entries (CONTRACTS §4, amended), so lost -> back -> lost pushes and records the
            second loss. The clear and the new entry are one atomic state write. The tag also
            travels in the payload, so a phone can replace an older notification with it.
+           If the state can't be locked, read or written (full or read-only disk), it warns and
+           sends without dedupe.
 --test     send only to subscriptions labelled "test".
 Rehearsal: while /etc/homelab/rehearsal exists, titles get a "[REHEARSAL] " prefix and only
            subscriptions labelled "test" receive anything.
@@ -256,14 +258,32 @@ def make_pushcore_unsubscriber(base_url: str, timeout: float) -> Unsubscriber | 
 
 
 @contextlib.contextmanager
-def state_lock(state_dir: str):
-    os.makedirs(state_dir, mode=0o700, exist_ok=True)
-    fd = os.open(os.path.join(state_dir, ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+def state_lock(state_dir: str, log: Logger):
+    """Yields True when held. False when the state can't be used (e.g. a read-only disk): the push
+    matters more than its dedupe, so the caller sends it anyway."""
+    fd = None
     try:
+        os.makedirs(state_dir, mode=0o700, exist_ok=True)
+        fd = os.open(os.path.join(state_dir, ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
         fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
+        held = True
+    except OSError as exc:
+        log(f"can't use {state_dir}: {exc.strerror or type(exc).__name__}; sending without dedupe", "warn")
+        held = False
+    try:
+        yield held
     finally:
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)
+
+
+def load_dedupe(path: str, log: Logger) -> dict:
+    try:
+        state = read_json(path, {})
+    except (OSError, ValueError) as exc:
+        log(f"could not read the dedupe state: {type(exc).__name__}; sending without dedupe", "warn")
+        return {}
+    return state if isinstance(state, dict) else {}
 
 
 def history_entry(now: float, title: str, body: str, *, tag: str | None, delivered: int, failed: int) -> dict:
@@ -332,16 +352,27 @@ def trim_history(path: str, now: float, max_age: float, max_bytes: int) -> bool:
 
 
 def save_dedupe(state_dir: str, state: dict) -> None:
-    """Atomic (tmp + fsync + rename) write of this tool's own state file."""
+    """Atomic (tmp + fsync + rename) write of this tool's own state file. If that fails, the
+    outdated file is removed: an old entry must not hide a later alert."""
     path = os.path.join(state_dir, "dedupe.json")
     tmp = f"{path}.tmp.{os.getpid()}"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
-        os.write(fd, json.dumps(state).encode("utf-8"))
+        write_file(tmp, json.dumps(state).encode("utf-8"))
+        os.replace(tmp, path)
+    except OSError:
+        for leftover in (tmp, path):
+            with contextlib.suppress(OSError):
+                os.unlink(leftover)
+        raise
+
+
+def write_file(path: str, data: bytes) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, data)
         os.fsync(fd)
     finally:
         os.close(fd)
-    os.replace(tmp, path)
 
 
 # --------------------------------------------------------------------------- web push
@@ -403,7 +434,7 @@ def main(
             return EXIT_ERROR
         targets = select_targets(subs, rehearsal=rehearsal, test_only=args.test, test_label=cfg["test_label"])
 
-        with state_lock(cfg["state_dir"]):
+        with state_lock(cfg["state_dir"], log) as locked:
 
             def finish(code: int, delivered: int, failed: int) -> int:
                 entry = history_entry(now, title, args.body, tag=args.tag, delivered=delivered, failed=failed)
@@ -412,8 +443,7 @@ def main(
 
             window = float(cfg["dedupe_seconds"])
             dedupe_path = os.path.join(cfg["state_dir"], "dedupe.json")
-            state = read_json(dedupe_path, {})
-            state = prune_dedupe(state if isinstance(state, dict) else {}, now, window)
+            state = prune_dedupe(load_dedupe(dedupe_path, log) if locked else {}, now, window)
             key = dedupe_key(args.tag, title) if args.tag else None  # the title as sent
             if key and is_duplicate(state, key, now, window):
                 log(f"suppressed duplicate (tag {args.tag}, sent within {window / 60:.0f} min): {title}")
@@ -426,7 +456,7 @@ def main(
                 """ONE atomic write of the dedupe state: this tag's cleared entries plus, when the
                 push was delivered, the new entry. A send that reached nobody still clears: it is
                 in the history, so the next alert on the tag must not be suppressed."""
-                if not key or not (record or cleared):
+                if not locked or not key or not (record or cleared):
                     return
                 if record:
                     state[key] = now
