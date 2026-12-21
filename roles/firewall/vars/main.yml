@@ -31,6 +31,9 @@ firewall_comment_regex: " comment '.*'$"
 firewall_docker_user_script: /usr/local/sbin/homelab-docker-user
 firewall_tailnet_v4: 100.64.0.0/10
 firewall_tailnet_v6: fd7a:115c:a1e0::/48
+# Where the tunnel's network (firewall_public_bridge) may not open connections: private, tailnet, link-local.
+firewall_private_v4: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16]
+firewall_private_v6: ["fc00::/7", "fe80::/10"]
 
 # UFW's sysctl file (IPT_SYSCTL in /etc/default/ufw), applied on every UFW start (CONTRACTS §12.9).
 firewall_ufw_sysctl_file: /etc/ufw/sysctl.conf

@@ -9,6 +9,7 @@ ranges (RFC 5737), not real identifiers.
 
 import hashlib
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -25,6 +26,7 @@ from homelab_ufw import homelab_ufw_allow_rules as render  # noqa: E402
 
 LAN = "lan0"
 WIFI = "wlan0"
+BRIDGE = "br-hl-public"
 LAN_CIDR = "192.0.2.0/24"
 WORKSTATION = "192.0.2.10"
 MEDIASERVER = "192.0.2.20"
@@ -281,6 +283,12 @@ def _env():
     return env
 
 
+def role_yaml(*parts, role=ROLE):
+    import yaml
+    with open(os.path.join(role, *parts), encoding="utf-8") as handle:
+        return yaml.safe_load(handle)
+
+
 def render_script(**extra):
     with open(os.path.join(ROLE, "templates", "homelab-docker-user.sh.j2"), encoding="utf-8") as handle:
         source = handle.read()
@@ -290,6 +298,8 @@ def render_script(**extra):
         "firewall_tailnet_v4": "100.64.0.0/10",
         "firewall_tailnet_v6": "fd7a:115c:a1e0::/48",
         "docker_dns_ip": "172.17.0.1",
+        "firewall_private_v4": role_yaml("vars", "main.yml")["firewall_private_v4"],
+        "firewall_private_v6": role_yaml("vars", "main.yml")["firewall_private_v6"],
     }
     values.update(extra)
     return _env().from_string(source).render(**values)
@@ -426,6 +436,33 @@ class GuardScript(unittest.TestCase):
         self.assertEqual(v6_none, [line for line in v6_new if "tsdst" not in line])
         self.assertIn(FOREIGN, v4_none)
 
+    def test_public_bridge_drops_new_connections_to_private_ranges(self):
+        script = render_script(wifi_iface=WIFI, firewall_public_bridge=BRIDGE)
+        out, v4, v6 = self.run_guard(script, [DOCKER_DEFAULT], [DOCKER_DEFAULT])
+        for lines, ranges in ((v4, ["10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"]),
+                              (v6, ["fc00::/7", "fe80::/10"])):
+            rules = [line for line in lines if "homelab-du-pubpriv-" in line]
+            self.assertEqual(sorted(re.search(r" -d (\S+) ", line)[1] for line in rules), ranges)
+            for line in rules:
+                # Not back onto the same bridge (cloudflared -> Jellyfin), and only new connections (replies flow).
+                self.assertRegex(line, r"^-A DOCKER-USER -i %s ! -o %s -d \S+ -m conntrack --ctstate NEW -m comment "
+                                       r"--comment homelab-du-pubpriv-[0-9a-f]{10} -j DROP$" % (BRIDGE, BRIDGE))
+        self.assertEqual(out.count("inserted"), 8 + 7)
+        out2, v4_again, v6_again = self.run_guard(script, v4, v6)
+        self.assertEqual(out2, "")
+        self.assertEqual((v4_again, v6_again), (v4, v6))
+        # A host that no longer declares the bridge loses those rules and nothing else.
+        out3, v4_none, v6_none = self.run_guard(render_script(wifi_iface=WIFI), v4, v6)
+        self.assertEqual(out3.count("removed stale homelab-du-pubpriv-"), 7)
+        self.assertEqual(v4_none, [line for line in v4 if "pubpriv" not in line])
+        self.assertEqual(v6_none, [line for line in v6 if "pubpriv" not in line])
+
+    def test_media_server_declares_the_bridge_role_stacks_creates(self):
+        repo = os.path.dirname(os.path.dirname(ROLE))
+        media = role_yaml("inventory", "group_vars", "media_servers", "main.yml", role=repo)
+        stacks = role_yaml("roles", "stacks", "defaults", "main.yml", role=repo)
+        self.assertEqual(media["firewall_public_bridge"], stacks["stacks_public_bridge"])
+
     def test_missing_chain_fails_loudly(self):
         with tempfile.TemporaryDirectory() as tmp:
             guard = os.path.join(tmp, "guard.sh")
@@ -439,7 +476,8 @@ class GuardScript(unittest.TestCase):
 
     def test_all_variants_are_valid_sh(self):
         for script in (render_script(wifi_iface=WIFI), render_script(),
-                       render_script(wifi_iface=WIFI, tailnet_ip=TAILNET_IP, tailnet_ip6=TAILNET_IP6)):
+                       render_script(wifi_iface=WIFI, tailnet_ip=TAILNET_IP, tailnet_ip6=TAILNET_IP6),
+                       render_script(wifi_iface=WIFI, firewall_public_bridge=BRIDGE)):
             subprocess.run(["sh", "-n"], input=script.encode(), check=True)
 
 

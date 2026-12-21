@@ -18,6 +18,11 @@
 #     are dropped unless they arrive on {{ firewall_tailnet_iface }}: a LAN host could otherwise route to
 #     that address via the LAN interface, and Docker's DNAT would forward it past UFW;
 {% endif %}
+{% if firewall_public_bridge is defined %}
+#   - new connections from the tunnel's network ({{ firewall_public_bridge }}) to private, tailnet and link-local
+#     addresses are dropped: what sits there needs the internet and its neighbours on that bridge, not
+#     the home network. Traffic that stays on the bridge, and replies, are not matched;
+{% endif %}
 #   - forwarded DNS (53/udp+tcp) is dropped: containers resolve through the host's stub on
 #     {{ docker_dns_ip }} (DNS-over-TLS upstream), never straight to a plaintext server.
 # Idempotent: each rule is checked (-C) before it's inserted (-I). Every rule carries a tag made
@@ -50,10 +55,22 @@
 {% if tailnet_ip6 is defined %}
 {% set tsdst6_tag = 'tsdst6-' ~ (tsdst6_match | hash('sha1'))[:10] %}
 {% endif %}
+{# [tag, match] per range; both lists stay empty on a host without the tunnel's network #}
+{% set public4 = [] %}
+{% set public6 = [] %}
+{% if firewall_public_bridge is defined %}
+{% set bridge = firewall_public_bridge | quote %}
+{% for family, ranges in [(public4, firewall_private_v4), (public6, firewall_private_v6)] %}
+{% for range in ranges %}
+{% set match = '-i ' ~ bridge ~ ' ! -o ' ~ bridge ~ ' -d ' ~ range ~ ' -m conntrack --ctstate NEW' %}
+{% set _ = family.append(['pubpriv-' ~ (match | hash('sha1'))[:10], match]) %}
+{% endfor %}
+{% endfor %}
+{% endif %}
 {% set v4_tags = ([wifi_tag] if wifi_iface is defined else []) + [tailnet4_tag]
-   + ([tsdst4_tag] if tailnet_ip is defined else []) + [dnsudp_tag, dnstcp_tag] %}
+   + ([tsdst4_tag] if tailnet_ip is defined else []) + (public4 | map(attribute=0) | list) + [dnsudp_tag, dnstcp_tag] %}
 {% set v6_tags = ([wifi_tag] if wifi_iface is defined else []) + [tailnet6_tag]
-   + ([tsdst6_tag] if tailnet_ip6 is defined else []) + [dnsudp_tag, dnstcp_tag] %}
+   + ([tsdst6_tag] if tailnet_ip6 is defined else []) + (public6 | map(attribute=0) | list) + [dnsudp_tag, dnstcp_tag] %}
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
@@ -110,6 +127,9 @@ ensure iptables {{ tailnet4_tag }} {{ tailnet4_match }}
 {% if tailnet_ip is defined %}
 ensure iptables {{ tsdst4_tag }} {{ tsdst4_match }}
 {% endif %}
+{% for tag, match in public4 %}
+ensure iptables {{ tag }} {{ match }}
+{% endfor %}
 ensure iptables {{ dnsudp_tag }} {{ dnsudp_match }}
 ensure iptables {{ dnstcp_tag }} {{ dnstcp_match }}
 prune iptables {{ v4_tags | join(' ') }}
@@ -123,6 +143,9 @@ if ip6tables -w -S DOCKER-USER >/dev/null 2>&1; then
 {% if tailnet_ip6 is defined %}
 	ensure ip6tables {{ tsdst6_tag }} {{ tsdst6_match }}
 {% endif %}
+{% for tag, match in public6 %}
+	ensure ip6tables {{ tag }} {{ match }}
+{% endfor %}
 	ensure ip6tables {{ dnsudp_tag }} {{ dnsudp_match }}
 	ensure ip6tables {{ dnstcp_tag }} {{ dnstcp_match }}
 	prune ip6tables {{ v6_tags | join(' ') }}

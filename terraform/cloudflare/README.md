@@ -2,7 +2,8 @@
 
 The zone's Cloudflare configuration, which was first set up by hand in the dashboard
 (`docs/runbooks/cloudflare.md`), captured as OpenTofu code. The existing objects are adopted
-with `import {}` blocks (`imports.tf`): nothing is created, changed or deleted.
+with `import {}` blocks (`imports.tf`): adopting them creates, changes and deletes nothing. One
+resource is new rather than adopted: the sign-in rate limit (`ratelimit.tf`).
 
 **Before every apply, `./plan-guard.sh` must pass; apply that exact saved plan
 (`tofu apply <plan>`), never a fresh one.** Never apply without a reviewed plan, and never
@@ -22,10 +23,11 @@ machine that ran the plan.
 | `dns.tf` | All 8 DNS records: apex CNAME → Pages, `watch.` CNAME → the tunnel (proxied), `game.` A → the edge VPS (DNS-only), the Email Routing MX ×3, DKIM and SPF |
 | `zone.tf` | Always Use HTTPS, minimum TLS 1.2, TLS 1.3, SSL mode `full` (+ automatic mode `custom` so it stays put), HSTS (180 days, subdomains, nosniff, no preload) |
 | `cache.tf` | The zone's custom cache rules: bypass the cache for the whole `watch.` hostname |
+| `ratelimit.tf` | The zone's rate limit: Jellyfin sign-in, per client address |
 | `tunnel.tf` | The media server tunnel's remotely managed ingress: `watch.` → `http://jellyfin:8096`, everything else → 404 |
 | `pages.tf` | The apex's custom-domain binding to the homepage's Pages project |
 | `email.tf` | Email Routing: settings, the destination address, the `hello@` forward rule, the (disabled) catch-all |
-| `imports.tf` | One `import {}` block per resource (21) |
+| `imports.tf` | One `import {}` block per adopted resource (21) |
 | `plan-guard.sh` | Plans, then fails if any change deletes or replaces something (tests: `tests/test_plan_guard.sh`) |
 
 Every identifier (domain, account/zone/tunnel/record ids, the VPS address, the destination
@@ -81,7 +83,8 @@ unencrypted state.
   backup safely.
 - **If the passphrase is lost,** the state cannot be read. Nothing in Cloudflare is affected:
   move the old state aside, set a new passphrase, put the import blocks and the `*_id` values
-  back, and adopt everything again with a reviewed import-only plan.
+  back, add one for the live rate limit (`cloudflare_ruleset.ratelimit`, id
+  `zones/<zone_id>/<ruleset_id>`), and adopt everything again with a reviewed import-only plan.
 - Never print either file. Load them into the environment only:
   `set -a; . file; set +a`.
 
@@ -111,19 +114,44 @@ closed on a mismatch). With `--keep PATH` it saves the checked plan (encrypted, 
 `tofu apply` refuses a saved plan if the state changed since. It never applies. A deliberate,
 reviewed deletion runs it with `ALLOW_DESTROY=1`, which still lists every delete.
 
-**The first apply only imports.** Its plan must read exactly:
+**The first apply imports everything and adds one resource.** Its plan must read exactly:
 
 ```
-Plan: 21 to import, 0 to add, 0 to change, 0 to destroy.
+Plan: 21 to import, 1 to add, 0 to change, 0 to destroy.
 ```
 
-Anything else (a change, an add, a destroy) means the code no longer matches the live
+The one add is `cloudflare_ruleset.ratelimit` (next section); on a zone that is already adopted, the
+plan is just that add. Anything else (a change, another add, a destroy) means the code no longer matches the live
 configuration: stop and fix the code, don't apply. After the import, `tofu plan` must say
 `No changes.` From then on the import blocks are no-ops; remove them and the `*_id` variables in
 a reviewed follow-up.
 
 **After adoption, change Cloudflare through this code.** A dashboard edit shows up as drift in
 the next plan; either codify it or let the reviewed apply revert it.
+
+### Adding the sign-in rate limit
+
+`ratelimit.tf` is the only resource this module creates. Before its first plan:
+
+1. **Check the token.** It needs edit access to the zone's WAF rules, on top of what it already has.
+2. **Check that the zone has no rate limit yet.** A zone holds one ruleset for this phase, and the
+   Free plan one rule in it, so a create fails if one was ever made by hand. Define the `api` helper
+   from [Finding the ids](#finding-the-ids-read-only-api-calls), then:
+
+   ```bash
+   api "zones/<zone_id>/rulesets/phases/http_ratelimit/entrypoint" | jq '{success, errors, rules: .result.rules}'
+   ```
+
+   Go on only if the error says the ruleset was **not found**. An authentication or permission error
+   says nothing about the zone: fix the token and ask again. If a ruleset comes back, import it first
+   (`zones/<zone_id>/<ruleset_id>`, like the cache ruleset in `imports.tf`) and review the change.
+3. Plan with `plan-guard.sh`, review, apply the saved plan ([How to run](#how-to-run)).
+4. **Check it from off the tailnet:** on `https://<public_watch_host>/watch`, enter a made-up user
+   name and password more than five times within ten seconds. The later tries get HTTP 429 (the
+   browser's network tab shows it), and a normal sign-in works again about ten seconds later.
+
+If Cloudflare refuses the rule, its error names the part the plan doesn't allow. Nothing else depends
+on it, so leave it out of the apply and fix the rule in a reviewed change.
 
 ### Deletion protection
 

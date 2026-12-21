@@ -68,6 +68,13 @@ Docker-published ports are DNATed before UFW's INPUT rules see them, so `homelab
   own outbound tailnet traffic are untouched. On the media server nothing is published on the tailnet
   address (its apps sit on 127.0.0.1 behind `tailscale serve`, wol-relay is host-network on tailscale0),
   so no legitimate flow matches;
+- `-i <bridge> ! -o <bridge> -d <range> -m conntrack --ctstate NEW -j DROP` for each private, tailnet and
+  link-local range, **only when `firewall_public_bridge` is defined** (the media server: `br-hl-public`, where
+  cloudflared and Jellyfin sit). cloudflared can then open connections only to the internet and to Jellyfin on
+  its own bridge, not to the home network or the tailnet. Replies to LAN clients of Jellyfin still flow.
+  Jellyfin's own new connections to the home network and the tailnet are dropped too, because its default
+  route is this bridge; it still reaches the media stack directly. Nothing in this repo needs more, but a LAN
+  tuner or a webhook to a LAN host would;
 - `-p udp --dport 53 -j DROP` and `-p tcp --dport 53 -j DROP`: containers can't query a DNS server
   directly; they resolve through the host's stub on `docker_dns_ip` (INPUT, not forwarded);
 - the same rules in ip6tables (tailnet range `fd7a:115c:a1e0::/48`) when Docker has an IPv6 DOCKER-USER chain.
@@ -84,9 +91,9 @@ docker.service and its drop-ins are not touched. If Docker isn't running (or isn
 ai-box before role docker), the unit is only enabled and runs when Docker starts.
 
 Variables: `firewall_allow_rules` (group_vars); `docker_dns_ip` (group_vars); `lan_iface`, `wifi_iface`
-(optional) and whatever the allow rules reference, e.g. `lan_cidr` (network address), `gaming_pc_lan_ip`
+and `firewall_public_bridge` (both optional) and whatever the allow rules reference, e.g. `lan_cidr` (network address), `gaming_pc_lan_ip`
 (host_vars).
 
 Tests: `python3 -m unittest discover -s roles/firewall/tests -v` (the filter; two runs of the role's own
 add/compare/prune expressions from `vars/main.yml` and `tasks/ufw.yml` against a model of UFW whose
-`show added` printer is ufw's `get_command`; the guard script rendered with and without `wifi_iface`).
+`show added` printer is ufw's `get_command`; the guard script rendered with and without `wifi_iface` and `firewall_public_bridge`).
