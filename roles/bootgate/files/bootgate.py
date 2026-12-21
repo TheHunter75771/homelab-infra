@@ -20,7 +20,15 @@ variables of the same name override it. BOOTGATE_ROOT prefixes every host path (
 
 State lives in /var/lib/bootgate: status (ok|waiting|failed|media-lost), attempts (power-cycles
 spent on the current incident), usb-port (last USB port the drive was verified on),
-history.jsonl (one JSON event per line) and media-stopped (the watcher stopped the media stack).
+history.jsonl (one JSON event per line) and markers, each present only while it applies:
+media-stopped (the watcher stopped the media stack; start it again), media-stop-pending (that stop
+has not succeeded yet), docker-start-pending (the gate's start of Docker has not succeeded yet),
+lost-push-pending and back-push-pending (that push has not been sent yet).
+
+/run/bootgate-state (root-owned, gone after a reboot) holds the lock, the record of a stuck drive
+probe, and any status or marker that could not be written to /var/lib/bootgate. A copy there wins
+(docs/CONTRACTS.md §3, reader rule); an empty marker there means "removed".
+/run/bootgate is writable by group bootgate: only the re-run trigger is ever used from it.
 """
 
 from __future__ import annotations
@@ -31,10 +39,10 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 import traceback
 from datetime import UTC, datetime
@@ -57,6 +65,24 @@ HISTORY_KEEP_LINES = 2000
 # After SIGKILL, how long to wait for a child before abandoning it. A process stuck in
 # uninterruptible I/O on a hung USB device ignores SIGKILL; the gate must never wait for it.
 KILL_GRACE_SECONDS = 5.0
+# Markers (files in the state directory). They hold the time they were set; the two push markers hold
+# the last try (JSON) once there was one.
+MEDIA_STOPPED = "media-stopped"
+MEDIA_STOP_PENDING = "media-stop-pending"
+DOCKER_START_PENDING = "docker-start-pending"
+LOST_PUSH_PENDING = "lost-push-pending"
+BACK_PUSH_PENDING = "back-push-pending"
+MARKERS = (MEDIA_STOPPED, MEDIA_STOP_PENDING, DOCKER_START_PENDING, LOST_PUSH_PENDING, BACK_PUSH_PENDING)
+NOTIFY_DONE = (0, 2)  # sent (or a duplicate), or no device is subscribed
+# Seconds until a push that failed once, twice, more often is tried again. 0: on the next run, so a
+# minute later for the watcher. Every try is a row in the push history, hence the growing pause.
+PUSH_BACKOFF_SECONDS = (0, 300, 900)
+# How often "back, but Docker or the media apps did not start" is repeated while that lasts.
+PUSH_REPEAT_SECONDS = 1800
+COMPOSE_TIMEOUT_SECONDS = 300
+# How long a retry waits for another gate run. The longest one it can meet is a watcher run: two
+# drive checks, `compose stop` and the push.
+LOCK_WAIT_SECONDS = 600
 PROBE_RC_SENTINEL_MISSING = 3
 
 DEFAULTS = {
@@ -148,7 +174,13 @@ class Config:
 
     @property
     def run_dir(self) -> str:
+        """The re-run trigger directory. Group-writable, so nothing in it is trusted."""
         return self.host_path("/run/bootgate")
+
+    @property
+    def run_state_dir(self) -> str:
+        """Root-owned runtime state."""
+        return self.host_path("/run/bootgate-state")
 
     @property
     def dev_path(self) -> str:
@@ -198,47 +230,104 @@ def utc_now_iso() -> str:
 # --------------------------------------------------------------------------- state store
 class Store:
     """Files under /var/lib/bootgate. Every write is atomic and fsynced (the attempts file is
-    what stops a boot loop, so it has to survive the power-cycle that follows it)."""
+    what stops a boot loop, so it has to survive the power-cycle that follows it).
+
+    The status and the markers must stay true even when that disk is full or read-only: a write
+    that fails there removes the outdated file and keeps the value in the run-state directory,
+    until heal() can store it again. attempts is never kept there: it has to survive a reboot."""
 
     def __init__(self, cfg: Config, log: Log, dry_run: bool = False):
         self.cfg = cfg
         self.log = log
         self.dry_run = dry_run
         self.dir = cfg.state_dir
+        self.run_dir = cfg.run_state_dir
 
     def _path(self, name: str) -> str:
         return os.path.join(self.dir, name)
 
+    def _run_path(self, name: str) -> str:
+        return os.path.join(self.run_dir, name)
+
     def _read(self, name: str) -> str | None:
-        try:
-            with open(self._path(name), encoding="utf-8") as fh:
-                return fh.read().strip()
-        except FileNotFoundError:
-            return None
+        return _read_text(self._path(name))
 
     def _write(self, name: str, content: str) -> None:
         if self.dry_run:
             self.log.info(f"DRY-RUN would write {name}={content.strip()!r}")
             return
-        os.makedirs(self.dir, mode=0o755, exist_ok=True)
-        path = self._path(name)
-        tmp = f"{path}.tmp.{os.getpid()}"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+        _write_atomic(self.dir, name, content)
+
+    # values that survive an unwritable disk ----------------------------------
+    def _get(self, name: str) -> str | None:
+        """The run-state copy wins; an empty one means 'removed'."""
+        kept = _read_text(self._run_path(name))
+        return self._read(name) if kept is None else kept or None
+
+    def _put(self, name: str, content: str | None) -> None:
+        """Store a value, or remove it (None). Never raises."""
+        if self.dry_run:
+            action = f"remove {name}" if content is None else f"write {name}={content.strip()!r}"
+            self.log.info(f"DRY-RUN would {action}")
+            return
         try:
-            os.write(fd, content.encode("utf-8"))
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        os.replace(tmp, path)
-        _fsync_dir(self.dir)
+            self._store(name, content)
+        except OSError as exc:
+            self.log.error(f"could not update {name} in {self.dir}: {exc}; keeping it in {self.run_dir}")
+            with contextlib.suppress(OSError):
+                os.unlink(self._path(name))  # no value is better than an outdated one
+            try:
+                self._make_run_dir()
+                _write_atomic(self.run_dir, name, content or "")
+            except OSError as exc2:
+                self.log.error(f"could not keep {name} in {self.run_dir} either: {exc2}")
+                self._drop_kept(name, content)
+
+    def _drop_kept(self, name: str, content: str | None) -> None:
+        """Neither place took the value: an older copy in the run-state directory must not hide that.
+        An empty copy needs no space. It reads as 'removed' for a marker and as not ok for the
+        status, so it also covers an outdated 'ok' on the disk that can't be deleted."""
+        path = self._run_path(name)
+        with contextlib.suppress(OSError):
+            if content is None or (name == "status" and content.strip() != "ok"):
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+                try:
+                    os.fchmod(fd, 0o644)
+                finally:
+                    os.close(fd)
+            elif name == "status" or not _read_text(path):
+                os.unlink(path)
+
+    def _make_run_dir(self) -> None:
+        os.makedirs(self.run_dir, mode=0o755, exist_ok=True)
+        os.chmod(self.run_dir, 0o755)  # whatever the umask: the dashboard reads the status here
+
+    def _store(self, name: str, content: str | None) -> None:
+        if content is None:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(self._path(name))
+        else:
+            _write_atomic(self.dir, name, content)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(self._run_path(name))
+
+    def heal(self) -> None:
+        """Move values kept in the run-state directory back to the disk once it is writable."""
+        if self.dry_run:
+            return
+        for name in ("status", *MARKERS):
+            kept = _read_text(self._run_path(name))
+            if kept is not None:
+                with contextlib.suppress(OSError):
+                    self._store(name, kept + "\n" if kept else None)
 
     # status ---------------------------------------------------------------
     def status(self) -> str | None:
-        return self._read("status")
+        return self._get("status")
 
     def set_status(self, status: str) -> None:
         assert status in STATUSES, status
-        self._write("status", status + "\n")
+        self._put("status", status + "\n")
 
     # attempts -------------------------------------------------------------
     def attempts(self) -> int:
@@ -275,18 +364,30 @@ class Store:
     def set_usb_port(self, port: str) -> None:
         self._write("usb-port", port + "\n")
 
-    # media-stopped marker ---------------------------------------------------
+    # markers ----------------------------------------------------------------
+    def marked(self, name: str) -> bool:
+        return self._get(name) is not None
+
+    def mark(self, name: str, on: bool = True) -> None:
+        assert name in MARKERS, name
+        if on != self.marked(name):
+            self._put(name, utc_now_iso() + "\n" if on else None)
+
+    def last_push(self, marker: str) -> dict:
+        try:
+            value = json.loads(self._get(marker) or "")
+        except ValueError:
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def set_last_push(self, marker: str, value: dict) -> None:
+        self._put(marker, json.dumps(value) + "\n")
+
     def media_stopped(self) -> bool:
-        return os.path.exists(self._path("media-stopped"))
+        return self.marked(MEDIA_STOPPED)
 
     def set_media_stopped(self, on: bool) -> None:
-        if on:
-            self._write("media-stopped", utc_now_iso() + "\n")
-        elif self.media_stopped():
-            if self.dry_run:
-                self.log.info("DRY-RUN would remove media-stopped")
-                return
-            os.unlink(self._path("media-stopped"))
+        self.mark(MEDIA_STOPPED, on)
 
     # history --------------------------------------------------------------
     def history(self, event: str, detail: str, wait_seconds: float, boot_id: str) -> dict:
@@ -337,22 +438,57 @@ class Store:
 
     # lock -----------------------------------------------------------------
     @contextlib.contextmanager
-    def lock(self, blocking: bool):
-        """Serialise gate runs. Yields True when held, False when busy (non-blocking)."""
+    def lock(self, blocking: bool, wait: float = 0.0, clock=None):
+        """Serialise gate runs. Yields True when held, False when busy. Non-blocking calls give up
+        after `wait` seconds on `clock` (anything with now() and sleep()). The lock file is in the
+        run-state directory, so an unwritable disk cannot disable the gate."""
         if self.dry_run:
             yield True
             return
-        os.makedirs(self.dir, mode=0o755, exist_ok=True)
-        fd = os.open(self._path(".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        self._make_run_dir()
+        fd = os.open(self._run_path(".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        deadline = clock.now() + wait if clock else 0.0
         try:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
-            except BlockingIOError:
-                yield False
-                return
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+                    break
+                except BlockingIOError:
+                    if clock is None or clock.now() >= deadline:
+                        yield False
+                        return
+                clock.sleep(1.0)
             yield True
         finally:
             os.close(fd)
+
+
+def _read_text(path: str) -> str | None:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read().strip()
+    except FileNotFoundError:
+        return None
+
+
+def _write_atomic(directory: str, name: str, content: str) -> None:
+    os.makedirs(directory, mode=0o755, exist_ok=True)
+    path = os.path.join(directory, name)
+    tmp = f"{path}.tmp.{os.getpid()}"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+        try:
+            os.fchmod(fd, 0o644)  # whatever the umask: other users' readers depend on it
+            os.write(fd, content.encode("utf-8"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    _fsync_dir(directory)
 
 
 def _fsync_dir(path: str) -> None:
@@ -382,7 +518,8 @@ class Host:
     def _run(self, argv: list[str], timeout: float = 120, mutate: bool = False) -> tuple[int, str]:
         """Run argv (never a shell) with a hard bound on how long the gate can be held.
 
-        Output goes to an unlinked temp file, not a pipe, so there is no reader to block on.
+        Output goes to an in-memory file: not a pipe, so there is no reader to block on, and not
+        a temp file, so a full disk cannot fail a check of a healthy drive.
         On timeout the child is SIGKILLed and given KILL_GRACE_SECONDS to die; a child that is
         stuck in uninterruptible I/O (a hung USB disk) ignores SIGKILL, so it is abandoned and
         the call fails. subprocess.run() cannot do this: after kill() it waits without a bound.
@@ -392,7 +529,7 @@ class Host:
             return 0, ""
         self.last_abandoned_pid = None
         name = os.path.basename(argv[0])
-        with tempfile.TemporaryFile() as out:
+        with os.fdopen(os.memfd_create("bootgate-output"), "w+b") as out:
             try:
                 proc = subprocess.Popen(  # noqa: S603 - argv lists only, never a shell
                     argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT
@@ -481,10 +618,13 @@ class Host:
         rc, out = self._run(["systemctl", "start", "--no-ask-password", self.cfg.mount_unit], timeout=120, mutate=True)
         return rc == 0, out or f"systemctl start {self.cfg.mount_unit}: rc={rc}"
 
-    def stop_mount(self) -> str:
+    def stop_mount(self, lazy: bool = True) -> str:
+        """Stop the mount unit. lazy: detach a mount that is still in use (a dead or foreign one)."""
         rc, out = self._run(["systemctl", "stop", "--no-ask-password", self.cfg.mount_unit], timeout=60, mutate=True)
         if rc == 0 and (self.dry_run or self.mount_info() is None):
             return f"stopped {self.cfg.mount_unit}"
+        if not lazy:
+            return f"systemctl stop {self.cfg.mount_unit}: rc={rc} ({out})"
         rc2, out2 = self._run(["umount", "-l", self.cfg.mount], timeout=30, mutate=True)
         return f"systemctl stop rc={rc} ({out}); umount -l rc={rc2} ({out2})"
 
@@ -509,33 +649,39 @@ class Host:
             return False, f"drive probe hung: {out}"
         return False, f"write test failed: {out or f'rc={rc}'}"
 
+    # The record of a stuck probe: "<pid> <start time>". It is in the run-state directory, which
+    # only root can write and a reboot clears; the start time tells a reused pid apart.
     def _stuck_file(self) -> str:
-        return os.path.join(self.cfg.run_dir, "stuck-probe")
+        return os.path.join(self.cfg.run_state_dir, "stuck-probe")
+
+    def _process_start(self, pid: int) -> str | None:
+        """Start time (clock ticks since boot) of a live process; None if it is gone or a zombie."""
+        try:
+            with open(self.cfg.host_path(f"/proc/{pid}/stat"), encoding="utf-8", errors="replace") as fh:
+                fields = fh.read().rpartition(")")[2].split()  # the name may hold spaces and ")"
+            return None if fields[0] in "ZX" else fields[19]
+        except (OSError, IndexError):
+            return None
 
     def _stuck_probe(self) -> int | None:
         try:
-            with open(self._stuck_file(), encoding="ascii") as fh:
-                pid = int(fh.read().strip())
+            pid_text, start = (_read_text(self._stuck_file()) or "").split()
+            pid = int(pid_text)
         except (OSError, ValueError):
             return None
-        try:
-            with open(self.cfg.host_path(f"/proc/{pid}/cmdline"), "rb") as fh:
-                if b"_probe" in fh.read():
-                    return pid
-        except OSError:
-            pass
+        if self._process_start(pid) == start:
+            return pid
         if not self.dry_run:  # it finally died (or the pid is someone else's now)
             with contextlib.suppress(OSError):
                 os.unlink(self._stuck_file())
         return None
 
     def _remember_stuck(self, pid: int) -> None:
-        if self.dry_run:
+        start = self._process_start(pid)
+        if self.dry_run or start is None:
             return
         try:
-            os.makedirs(self.cfg.run_dir, exist_ok=True)
-            with open(self._stuck_file(), "w", encoding="ascii") as fh:
-                fh.write(f"{pid}\n")
+            _write_atomic(self.cfg.run_state_dir, "stuck-probe", f"{pid} {start}\n")
         except OSError as exc:
             self.log.warn(f"could not record the stuck probe: {exc}")
 
@@ -604,12 +750,18 @@ class Host:
         rc, out = self._run(["systemctl", "start", "--no-ask-password", "docker.service"], timeout=300, mutate=True)
         return rc == 0, out or f"rc={rc}"
 
+    def docker_active(self) -> bool:
+        """Asks systemd, not the docker CLI: a CLI call would start a stopped Docker."""
+        rc, _ = self._run(["systemctl", "is-active", "--quiet", "docker.service"], timeout=15)
+        return rc == 0
+
     def compose_available(self) -> bool:
         return os.path.isfile(self.cfg.host_path(self.cfg.media_compose))
 
     def compose(self, action: str) -> tuple[bool, str]:
         verb = ["up", "-d"] if action == "up" else ["stop"]
-        rc, out = self._run(["docker", "compose", "-f", self.cfg.media_compose, *verb], timeout=300, mutate=True)
+        argv = ["docker", "compose", "-f", self.cfg.media_compose, *verb]
+        rc, out = self._run(argv, timeout=COMPOSE_TIMEOUT_SECONDS, mutate=True)
         return rc == 0, out or f"rc={rc}"
 
     def notify(self, title: str, body: str) -> int:
@@ -623,14 +775,23 @@ class Host:
         return rc
 
     def clear_rerun_trigger(self) -> bool:
+        """Remove the trigger, whatever kind of entry it is. Never follows a symlink, never raises:
+        a trigger that stays must not stop the check."""
         path = os.path.join(self.cfg.run_dir, "rerun")
         if not os.path.lexists(path):
             return False
         if self.dry_run:
             self.log.info(f"DRY-RUN would remove {path}")
             return True
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(path)
+        try:
+            if stat.S_ISDIR(os.lstat(path).st_mode):
+                shutil.rmtree(path)
+            else:
+                os.unlink(path)
+        except FileNotFoundError:
+            pass
+        except (OSError, RecursionError) as exc:
+            self.log.warn(f"could not remove the re-run trigger: {exc}; checking anyway")
         return True
 
 
@@ -712,12 +873,6 @@ class Gate:
         except OSError as exc:  # a full or read-only /var must not flip the gate's verdict
             self.log.error(f"could not append history: {exc}")
 
-    def set_status(self, status: str) -> None:
-        try:
-            self.store.set_status(status)
-        except OSError as exc:
-            self.log.error(f"could not write status {status}: {exc}")
-
     # building blocks -----------------------------------------------------------
     def wait_for_device(self, limit: float) -> tuple[bool, float]:
         start = self.host.now()
@@ -779,6 +934,60 @@ class Gate:
             return False, f"mount failed: {msg}"
         return self.verify()
 
+    def recover_mount(self) -> tuple[bool, str]:
+        """For retries: mount and verify. After an I/O error the right filesystem can stay mounted
+        but refuse writes until it is mounted afresh, so a failed write test on it gets one
+        unmount + mount. Not while the media apps may still run: a container has its own view of
+        the mount, so the unmount can work although they use it. The unmount is a plain one, which
+        fails if a process on the host uses the mount."""
+        ok, why = self.mount_and_verify()
+        if ok or not why.startswith("write test failed") or self.mount_state()[0] != "ok":
+            return ok, why
+        if self.store.marked(MEDIA_STOP_PENDING) and self.host.docker_active():
+            return False, f"{why}; the media apps are not stopped yet, so it was not mounted afresh"
+        self.log.warn(f"{why}; mounting the drive afresh, once")
+        self.log.info(self.host.stop_mount(lazy=False))
+        if self.host.mount_info() is not None:
+            return False, f"{why}; {self.cfg.mount} is still in use, so it was not mounted afresh"
+        ok, why = self.mount_and_verify()
+        return ok, f"{why} after mounting afresh"
+
+    def stop_media_apps(self) -> tuple[bool, str]:
+        """Stop the media stack and clear media-stop-pending once that worked. Never starts Docker."""
+        if not self.host.docker_active():
+            return False, "Docker is not running"
+        ok, msg = self.host.compose("stop")
+        if ok:
+            self.store.mark(MEDIA_STOP_PENDING, False)
+        return ok, msg
+
+    def push(self, marker: str, title: str, body: str) -> None:
+        """Send a push; `marker` stays until it was sent, so a later run tries again, with a
+        growing pause. A new title or a reboot ends the pause."""
+        self.store.mark(marker)
+        last = self.store.last_push(marker)
+        same = last.get("title") == title and last.get("boot") == self.boot_id
+        try:
+            due, tries = float(last.get("due", 0)), max(0, int(last.get("tries", 0)))
+        except (TypeError, ValueError, OverflowError):  # damaged: push rather than stay silent
+            due, tries = 0.0, 0
+        if same and 0 < due - self.host.now() <= PUSH_REPEAT_SECONDS:
+            return
+        rc = self.host.notify(title, body)
+        if rc in NOTIFY_DONE:
+            if title in (TITLE_LOST, TITLE_BACK):
+                self.store.mark(marker, False)
+                return
+            tries, pause = 0, PUSH_REPEAT_SECONDS  # the plain "back" is still to come
+        else:
+            tries = (tries if same else 0) + 1
+            pause = PUSH_BACKOFF_SECONDS[min(tries, len(PUSH_BACKOFF_SECONDS)) - 1]
+            when = f"in {pause / 60:.0f} min" if pause else "on the next run"
+            self.log.warn(f"push {title!r} was not sent (rc={rc}, try {tries}); trying again {when}")
+        self.store.set_last_push(
+            marker, {"title": title, "boot": self.boot_id, "tries": tries, "due": self.host.now() + pause}
+        )
+
     def remember_usb_port(self) -> None:
         try:
             port = self.host.usb_port_live()
@@ -790,7 +999,8 @@ class Gate:
 
     def succeed(self, event: str, detail: str, waited: float) -> None:
         self.store.set_attempts(0)
-        self.set_status("ok")
+        self.store.set_status("ok")
+        self.store.mark(LOST_PUSH_PENDING, False)
         self.event(event, detail, waited)
         self.remember_usb_port()
 
@@ -846,7 +1056,7 @@ class Gate:
         if not booting:
             self.log.info("not a boot-time run: short wait, and no power-cycle whatever happens")
         with self.store.lock(blocking=True):
-            self.set_status("waiting")
+            self.store.set_status("waiting")
             present, waited = self.wait_for_device(limit)
             if present:
                 ok, why = self.mount_and_verify()
@@ -878,65 +1088,109 @@ class Gate:
                 )
                 result = self.host.power_cycle()  # normally does not come back
                 why += f"; {result}"
-            self.set_status("failed")
+            self.store.set_status("failed")
             self.event("fail", why + "; docker stays down", waited)
             return 1
 
     def check_retry(self) -> int:
         if self.host.clear_rerun_trigger():
             self.log.info("manual re-run requested")
-        with self.store.lock(blocking=False) as held:
+        # Wait for a watcher that is still stopping the apps, so a requested re-run is not lost.
+        with self.store.lock(blocking=False, wait=LOCK_WAIT_SECONDS, clock=self.host) as held:
             if not held:
                 self.log.info("another gate run is in progress; nothing to do")
                 return 0
+            self.store.heal()
             status = self.store.status()
             restore_only = False
+            if status not in STATUSES:
+                self.log.warn(f"status is {status or 'missing'}; treating it as 'waiting'")
+                status = "waiting"
             if status in ("failed", "media-lost", "waiting"):
                 if status == "waiting":
                     self.log.warn("status is 'waiting' but no gate run holds the lock; treating it as failed")
+                if self.store.marked(MEDIA_STOP_PENDING):
+                    self.stop_media_apps()  # they would keep the lost drive's mount in use
                 present, waited = self.wait_for_device(self.cfg.retry_wait_seconds)
-                ok, why = self.mount_and_verify() if present else (False, "media device is not present")
+                ok, why = self.recover_mount() if present else (False, "media device is not present")
                 if not ok:
                     self.log.info(f"retry: still failing ({why}); status stays {status}")
                     return 0
+                # Marked before the status says ok, so an interrupted run is picked up again.
+                self.store.mark(DOCKER_START_PENDING)
+                self.store.mark(BACK_PUSH_PENDING)
+                if status == "media-lost":
+                    self.store.set_media_stopped(True)
                 self.succeed("retry-pass", f"was {status}; {why}", waited)
-            elif status == "ok" and self.store.media_stopped():
+            elif any(map(self.store.marked, (MEDIA_STOPPED, DOCKER_START_PENDING, BACK_PUSH_PENDING))):
                 restore_only = True
-                self.log.info("the media stack was stopped by the watcher; restarting it")
+                self.log.info("the drive is verified; finishing the restart of Docker and the media apps")
             else:
-                self.log.info(f"status is {status or 'unset'}; nothing to retry")
+                self.log.info(f"status is {status}; nothing to retry")
                 return 0
-            restore_media = self.store.media_stopped() or status == "media-lost"
+            start = not restore_only or self.store.media_stopped() or self.store.marked(DOCKER_START_PENDING)
 
         # Outside the lock: starting docker.service may start bootgate.service, which takes it.
-        notes = []
-        media_ok = True
-        docker_ok, msg = self.host.start_docker()
-        notes.append("docker running" if docker_ok else f"docker start FAILED: {msg[-300:]}")
-        if restore_media and docker_ok:
-            if self.host.compose_available():
-                media_ok, msg = self.host.compose("up")
-                notes.append("media apps restarted" if media_ok else f"media apps restart FAILED: {msg[-300:]}")
-                if media_ok:
-                    self.store.set_media_stopped(False)  # else: kept, so the next retry tries again
+        docker_ok, msg = self.host.start_docker() if start else (True, "")
+        if docker_ok:
+            # At once: if this run is cut short now, the next one must not start a Docker that was
+            # stopped by hand in between.
+            self.store.mark(DOCKER_START_PENDING, False)
+        # The rest is under the lock again: the watcher must not stop the apps while they start,
+        # and its "lost" push must not be overtaken by this run's "back".
+        with self.store.lock(blocking=False, wait=LOCK_WAIT_SECONDS, clock=self.host) as held:
+            if not held or (self.store.status() != "ok" and not self.store.dry_run):
+                self.log.warn("the drive's state changed or a gate run is busy; leaving the rest to the next retry")
+                return 0
+            up = "docker running" if start or self.host.docker_active() else "docker is not running"
+            notes = [up if docker_ok else f"docker start FAILED: {msg[-300:]}"]
+            if not docker_ok:
+                self.store.mark(DOCKER_START_PENDING)
+            media_ok = self.restore_media(notes) if docker_ok and self.store.media_stopped() else True
+            if not docker_ok:
+                title = TITLE_BACK_NO_DOCKER
+            elif not media_ok:
+                title = TITLE_BACK_NO_MEDIA
             else:
-                notes.append("media stack not deployed")
-                self.store.set_media_stopped(False)
-        if not docker_ok:
-            title = TITLE_BACK_NO_DOCKER
-        elif not media_ok:
-            title = TITLE_BACK_NO_MEDIA
-        else:
-            title = TITLE_BACK  # only when Docker is up AND the media apps (if stopped) restarted
-        body = ("Verified again" if not restore_only else "Drive verified") + "; " + "; ".join(notes) + "."
-        self.host.notify(title, body)
+                title = TITLE_BACK  # only when Docker is up AND the media apps (if stopped) restarted
+            body = ("Verified again" if not restore_only else "Drive verified") + "; " + "; ".join(notes) + "."
+            self.push(BACK_PUSH_PENDING, title, body)
         return 0 if docker_ok and media_ok else 1
 
+    def restore_media(self, notes: list[str]) -> bool:
+        """Start the media stack again. The markers stay until it worked, so the next retry goes on."""
+        if not self.host.compose_available():
+            notes.append("media stack not deployed")
+        else:
+            if self.store.marked(MEDIA_STOP_PENDING):
+                # Still running on the lost drive's mount: `up` alone would leave them there.
+                ok, msg = self.stop_media_apps()
+                if not ok:
+                    notes.append(f"stopping the media apps first FAILED: {msg[-300:]}")
+                    return False
+            ok, msg = self.host.compose("up")
+            notes.append("media apps restarted" if ok else f"media apps restart FAILED: {msg[-300:]}")
+            if not ok:
+                return False
+        self.store.mark(MEDIA_STOP_PENDING, False)
+        self.store.set_media_stopped(False)
+        return True
+
     def watch(self) -> int:
+        # The lock is held until the apps are stopped and the push is out: a retry that restarts
+        # them has to come after that.
         with self.store.lock(blocking=False) as held:
             if not held:
                 return 0
-            if self.store.status() != "ok":
+            self.store.heal()
+            status = self.store.status()
+            if status == "media-lost" and self.store.marked(MEDIA_STOP_PENDING):
+                ok, msg = self.stop_media_apps()
+                self.log.info("watch: media apps stopped" if ok else f"watch: media apps still not stopped: {msg}")
+            if status == "media-lost" and self.store.marked(LOST_PUSH_PENDING):
+                pending = self.store.marked(MEDIA_STOP_PENDING)
+                self.push_lost("media apps not stopped yet, trying again" if pending else "media apps stopped")
+            if status != "ok":
                 return 0
             ok, why = self.verify()
             if ok:
@@ -948,21 +1202,25 @@ class Gate:
             if ok:
                 self.log.info("watch: transient, verified on re-check")
                 return 0
-            self.set_status("media-lost")
             have_stack = self.host.compose_available()
             if have_stack:
                 self.store.set_media_stopped(True)
+                self.store.mark(MEDIA_STOP_PENDING)
+            self.store.set_last_push(LOST_PUSH_PENDING, {})  # marks it, without an earlier loss's pause
+            self.store.mark(BACK_PUSH_PENDING, False)
+            self.store.set_status("media-lost")
             self.event("media-lost", why)
-        if have_stack:
-            stop_ok, msg = self.host.compose("stop")
-            stopped = "media apps stopped" if stop_ok else f"stopping the media apps FAILED: {msg}"
-        else:
-            stopped = "media stack not deployed"
-        self.host.notify(
-            TITLE_LOST,
-            f"Media drive lost; {stopped}. {why}. Retrying every {self.cfg.retry_minutes} min.",
-        )
+            if have_stack:
+                stop_ok, msg = self.stop_media_apps()
+                stopped = "media apps stopped" if stop_ok else f"stopping the media apps FAILED, trying again: {msg}"
+            else:
+                stopped = "media stack not deployed"
+            self.push_lost(f"{stopped}. {why}")
         return 0
+
+    def push_lost(self, detail: str) -> None:
+        body = f"Media drive lost; {detail}. Retrying every {self.cfg.retry_minutes} min."
+        self.push(LOST_PUSH_PENDING, TITLE_LOST, body)
 
     def alert(self) -> int:
         last_fail = next((e for e in reversed(self.store.last_events(20)) if e.get("event") == "fail"), None)
@@ -987,6 +1245,8 @@ class Gate:
         print(f"attempts: {self.store.attempts()}")
         print(f"usb-port: {self.store.usb_port() or 'unknown'}")
         print(f"media stack stopped by the watcher: {'yes' if self.store.media_stopped() else 'no'}")
+        print(f"media stack stop still pending: {'yes' if self.store.marked(MEDIA_STOP_PENDING) else 'no'}")
+        print(f"docker start still pending: {'yes' if self.store.marked(DOCKER_START_PENDING) else 'no'}")
         for entry in self.store.last_events(10):
             print(json.dumps(entry))
         return 0

@@ -360,6 +360,7 @@ export function buildHost(t, scenario = 'normal', { helperSocket = '/nonexistent
       proc_dir: path.join(root, 'proc'),
       helper_socket: helperSocket,
       gate_dir: path.join(root, 'var/lib/bootgate'),
+      gate_run_state_dir: path.join(root, 'run/bootgate-state'),
       gate_rerun_file: path.join(root, 'run/bootgate/rerun'),
       reboot_required_file: path.join(root, 'run/reboot-required'),
       backup_status_file: path.join(root, 'var/lib/homelab-backup/status.json'),

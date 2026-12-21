@@ -21,7 +21,8 @@ through role `notifier`'s `homelab-notify`.
 | `bootgate-rerun.path` | Contract 2: `touch /run/bootgate/rerun` (group `bootgate`) starts the retry, which deletes the file |
 | `bootgate-watch.service` + `.timer` | every 60 s; `watch` |
 | `/etc/tmpfiles.d/bootgate.conf` | `/run/bootgate` 0770 root:bootgate |
-| `/var/lib/bootgate/` | `status`, `attempts`, `usb-port`, `history.jsonl` (Contract 1), `media-stopped` |
+| `/var/lib/bootgate/` | `status`, `attempts`, `usb-port`, `history.jsonl` (Contract 1), and the markers `media-stopped`, `media-stop-pending`, `docker-start-pending`, `lost-push-pending`, `back-push-pending` |
+| `/run/bootgate-state/` | root-owned runtime state, created by the gate: the lock, the record of a stuck probe, and any status or marker the disk refused |
 
 It also removes the old setup's `docker.service.d/wait-for-media.conf(.disabled)`
 (`RequiresMountsFor=/media`), which would let Docker pull the mount in by itself.
@@ -46,8 +47,14 @@ check --boot   (bootgate.service; docker waits on it)
               otherwise -> status=failed, "fail", exit 1
                            docker stays down; bootgate-alert pushes "Media drive failed"
 
-check --retry  (timer + rerun path; acts on failed | media-lost | stale waiting)
+check --retry  (timer + rerun path; acts on failed | media-lost | stale waiting (also: status missing, empty
+                or unknown), or on ok with a marker left: media-stopped, docker-start-pending or
+                back-push-pending)
+  waits up to 10 min for a running watcher -> finish a pending stop of the media apps
   wait 30 s -> mount (replacing a stale/foreign mount) -> verify
+     write test fails on the right mount -> unmount + mount once, verify
+       (skipped while Docker runs and media-stop-pending is set; a plain unmount, so it fails
+       if a process on the host uses the mount)
      pass -> attempts=0, status=ok, "retry-pass"; systemctl start docker.service;
              docker compose up -d of the media stack if the watcher had stopped it;
              push "Media drive back" (Docker up AND media apps back, rc 0),
@@ -56,9 +63,12 @@ check --retry  (timer + rerun path; acts on failed | media-lost | stale waiting)
              counts as a recovery on the dashboard; the qualified ones keep the incident open.
      fail -> nothing changes (no history spam). NEVER reboots, never runs the USB rungs.
 
-watch          (every 60 s; acts only when status=ok)
-  verify fails twice, 5 s apart -> status=media-lost, "media-lost", mark media-stopped,
-  docker compose -f <stacks>/media/compose.yaml stop, push "Media drive lost; media apps stopped"
+watch          (every 60 s; acts when status=ok, or media-lost with media-stop-pending or
+                lost-push-pending)
+  verify fails twice, 5 s apart -> status=media-lost, "media-lost", mark media-stopped
+  and media-stop-pending, docker compose -f <stacks>/media/compose.yaml stop, push "Media drive
+  lost; media apps stopped". A stop that fails is tried again every 60 s until it works, once; a push on
+  the next run, after 5 min, then every 15 min.
 ```
 The drive's USB port id (e.g. `2-2`) is written to `usb-port` every time it is verified, so a
 re-bind still knows where to look once the drive has dropped off the bus.
@@ -82,18 +92,40 @@ re-bind still knows where to look once the drive has dropped off the bus.
   touches the drive's filesystem itself. The sentinel stat and the write + fsync + delete
   run in one child (`bootgate _probe`). sysfs unbind/bind/disable writes run in another
   (`_write-sysfs`), since they can block in the kernel while a hung device is torn down.
-  Every child runs under `Host._run`: `Popen`, with output to an unlinked temp file (never a
-  pipe). On timeout it sends SIGKILL and waits at most 5 s. A child stuck in uninterruptible
+  Every child runs under `Host._run`: `Popen`, with output to an in-memory file (never a
+  pipe, never a temp file). On timeout it sends SIGKILL and waits at most 5 s. A child stuck in uninterruptible
   I/O ignores SIGKILL, so it is abandoned and the call fails. (`subprocess.run(timeout=)`
-  would wait for it forever after the kill.) Its pid goes to `/run/bootgate/stuck-probe`.
+  would wait for it forever after the kill.) Its pid and start time go to
+  `/run/bootgate-state/stuck-probe`, so a reused pid never counts.
   While that process is still alive, no new probe is started, so stuck processes can't pile
   up. The watcher then reports `media-lost` and releases its lock.
 - `media.mount` has no `BindsTo=` on the device. After a drop-out the dead mount stays and
   returns I/O errors, so apps never see an empty folder they could write into. The gate spots
   it: the UUID goes missing, or the mount's MAJ:MIN differs from the device that now holds the
-  UUID. It unmounts only a mount like that, never a good one.
+  UUID. It unmounts a mount like that even while it is in use, because it is dead. The right,
+  current mount is unmounted only to renew it after a failed write test (see the state machine).
 - Retry releases its lock before `systemctl start docker.service`, which can itself start
-  `bootgate.service` (that run passes at once, because the drive was just verified).
+  `bootgate.service` (that run passes at once, because the drive was just verified). It takes the
+  lock again to start the media apps, and only if the status is still `ok`.
+- **The watcher holds the lock until the apps are stopped and the push is sent**, so a restart
+  can't overlap a stop. A retry waits up to 10 min for it. The unit timeouts add up to more than
+  the steps they cover, including that wait.
+- **One-shot actions are finished later.** `media-stop-pending` and `docker-start-pending` exist
+  only until the gate's own stop or start has worked. After that the gate leaves Docker and the
+  apps as you set them. Watcher and retry never use the docker CLI for a stop while Docker is
+  down, because that would start it. To cancel a pending action, delete its marker as root.
+- **A full or read-only system disk changes no decision.** If the status or a marker can't be
+  written, the outdated file is removed if possible and the value is kept in `/run/bootgate-state`
+  until the disk accepts it again. Readers look there first (CONTRACTS §3, reader rule). A reboot
+  clears the kept values. If `/run` refuses the value too, an older copy there is emptied, which
+  reads as not ok; only if even that fails can an old `ok` stay visible. What to do then is in
+  `docs/runbooks/media-drive-failure.md`. `attempts` is never kept there: without it on disk there
+  is no power-cycle.
+- **A deploy never overlaps a run.** The timers and the re-run path are stopped, a run in progress
+  is waited for (up to 20 min, then the play fails), the script, settings and units are installed,
+  and everything is started again in an `always:` section, so also after a failed task. If the play
+  is cut off (lost connection, Ctrl-C), a transient `bootgate-resume.timer` starts them after 90 min.
+- **`/run/bootgate` is only for the trigger.** The gate's own state is in root-owned directories.
 - The watcher writes once a minute, which keeps the USB disk from spinning down.
 - Never restart `bootgate.service` by hand or from a handler. Docker `Requires=` it, so a
   restart restarts Docker. Use the re-run trigger instead.
@@ -114,13 +146,15 @@ Then stop the media stack by hand. The next Ansible run puts the drop-in back.
 ## Tests
 ```bash
 python3 -m unittest discover -s roles/bootgate/files/tests -v
+ansible-playbook -i localhost, -c local roles/bootgate/tests/test_deploy.yml   # also with --check
 ```
 - `test_gate_logic.py` uses a fake host and a fake clock: pass, late arrival (559 s), missing
   → ladder → exactly one power-cycle, then the next boot fails with no reboot. It also covers
   attempts ≥ 1, never power-cycling outside boot, unwritable or garbage attempts, repair by
   udev and by USB re-bind, fsck on mount failure, the sentinel, stale and foreign mounts, the
   history format, retry (pass, never reboots, lock, stale waiting), media-lost and restore,
-  the boot-pass-after-media-lost restore, and alert retries.
+  the boot-pass-after-media-lost restore, alert retries, mounting afresh, the stop/restart order,
+  an unwritable state disk, and unfinished stops, starts and pushes.
 - `test_cli_e2e.py` runs the real CLI and `Host` class against stub `systemctl`, `findmnt`,
   `udevadm`, `fsck`, `docker` etc. in a fake root. It checks the exact commands run, sysfs
   re-bind writes, that fsck only ever gets `-n`, the rtcwake argv, that `--dry-run` writes
@@ -128,6 +162,8 @@ python3 -m unittest discover -s roles/bootgate/files/tests -v
   `wait()` never returns and ignores kill. They check that `_run` abandons it in bounded time,
   that `watch()` still reports `media-lost`, stops the stack, pushes and frees its lock, that
   only one stuck probe is ever started, and that the gate process never stats the sentinel
-  itself.
+  itself. It also covers every kind of entry at the trigger path, and the "lost" push through the
+  real `homelab_notify.py`.
+- `roles/bootgate/tests/test_deploy.yml` runs the pause and resume tasks against a stub `systemctl`.
 
 Run as an unprivileged user; nothing touches the real system.

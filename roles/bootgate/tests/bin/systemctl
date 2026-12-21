@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Stub systemctl (and systemd-run, a symlink to it) for test_deploy.yml. Nothing real is touched.
+
+$BOOTGATE_TEST_DIR holds world.json ({"active": [...], "enabled": [...], "busy": n}: a watcher run is
+in progress for the next n looks), units/ (the installed unit files) and calls (one line per call)."""
+
+import json
+import os
+import pathlib
+import sys
+
+root = pathlib.Path(os.environ["BOOTGATE_TEST_DIR"])
+name = os.path.basename(sys.argv[0])
+args = [a for a in sys.argv[1:] if not a.startswith("-")]
+options = [a for a in sys.argv[1:] if a.startswith("-")]
+world = json.loads((root / "world.json").read_text())
+rc = 0
+
+
+def installed(unit: str) -> bool:
+    return (root / "units" / unit).exists() or unit in world["active"]
+
+
+if name == "systemd-run":
+    (unit,) = [o.partition("=")[2] for o in options if o.startswith("--unit=")]
+    if f"{unit}.timer" in world["active"]:
+        rc = 1  # as the real one: the transient unit exists already
+    else:
+        world["active"].append(f"{unit}.timer")
+    call = " ".join([name, *args])
+else:
+    verb, units = args[0], args[1:]
+    call = " ".join([verb, *units])
+    if verb == "show" and "--value" in options:
+        for unit in units:
+            print("activating" if world["busy"] and unit == "bootgate-watch.service" else "inactive")
+        world["busy"] = max(0, world["busy"] - 1)
+        call = f"wait busy={world['busy']}"
+    elif verb == "show":
+        call = ""
+        state = "active" if units[0] in world["active"] else "inactive"
+        load = "loaded" if installed(units[0]) else "not-found"
+        print(f"Id={units[0]}\nLoadState={load}\nActiveState={state}\nUnitFileState=enabled")
+    elif verb == "is-enabled":
+        call = ""
+        on = units[0] in world["enabled"]
+        print("enabled" if on else "disabled")
+        rc = 0 if on else 1
+    elif verb == "is-active":
+        call = ""
+        rc = 0 if units[0] in world["active"] else 3
+    elif verb in ("start", "stop", "enable"):
+        for unit in units:
+            if not installed(unit):
+                rc = 5
+                continue
+            key = "enabled" if verb == "enable" else "active"
+            world[key] = [u for u in world[key] if u != unit] + ([] if verb == "stop" else [unit])
+
+(root / "world.json").write_text(json.dumps(world))
+if call:
+    with open(root / "calls", "a", encoding="utf-8") as fh:
+        fh.write(call + "\n")
+sys.exit(rc)

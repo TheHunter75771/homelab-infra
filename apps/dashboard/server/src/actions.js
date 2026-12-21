@@ -442,13 +442,13 @@ export function createActions({
       if (gateAction) throw new ActionError(409, 'A re-run is already in progress.');
       if (rebootAction || mediaBusy()) throw new ActionError(409, BUSY_REASON);
       let status;
-      let mediaStopped;
+      let restartPending;
       try {
-        ({ status, mediaStopped } = readGateStatus(cfg));
+        ({ status, restartPending } = readGateStatus(cfg));
       } catch (err) {
         throw new ActionError(503, `Can't read the gate status (${err.code || 'error'}).`);
       }
-      const can = ['failed', 'media-lost', 'waiting'].includes(status) || (status === 'ok' && mediaStopped);
+      const can = ['failed', 'media-lost', 'waiting'].includes(status) || (status === 'ok' && restartPending);
       if (!can) {
         throw new ActionError(
           409,

@@ -84,6 +84,7 @@ dashboard_pinned_images: >-
 
 # What the dashboard reads (owned by other roles; paths fixed by the contract).
 dashboard_bootgate_state_dir: /var/lib/bootgate
+dashboard_bootgate_run_state_dir: /run/bootgate-state  # a value here wins (CONTRACTS §3, reader rule)
 dashboard_bootgate_run_dir: /run/bootgate
 dashboard_bootgate_retry_timer: bootgate-retry.timer
 dashboard_bootgate_retry_service: bootgate-retry.service
