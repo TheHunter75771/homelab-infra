@@ -162,7 +162,20 @@ Checked on systemd 259 with transient user units built from the rendered templat
   process group, which is ended as a whole.
 - **Gate hold (an extra safety rule):** while the boot gate status isn't `ok`, `start`, `restart`
   and `update` of apps in a gate-held stack (`media`) are refused with `held-by-gate`. `stop` is
-  always allowed.
+  always allowed. `update` and `set-pin` read the status again right before every `compose up`, the rollback's
+  included: a held app's files are restored, and the app isn't started.
+- **Which gate status:** `/run/bootgate-state/status` when it exists (the gate writes it only while the system disk
+  refuses the normal file), else `/var/lib/bootgate/status`. If the runtime file exists but can't be read, isn't a
+  root-owned file only root can write, or isn't one word and a newline, the status is `unknown`, so not ok.
+- **Only forward** (`set-pin`): an older version is refused before the download. After it, the image's own
+  `org.opencontainers.image.version` label must equal the requested tag. An image without that label is refused, nothing
+  changed (the dashboard never offers one; move such an app with a repo deploy). To go back to an older version, revert
+  the pin in `versions.yml` and deploy, or, if the dashboard's pin was never synced to the repo, deploy with
+  `-e stacks_drop_host_pins=true` (CONTRACTS §11.7.4).
+- **Deploys win** (`set-pin`): if the compose file or the pin record changed during the download, the run stops with
+  nothing changed. A rollback restores the compose file only while it still holds what the helper wrote. Role `stacks`
+  takes no lock. Both sides compare right before they write, but a small window remains: don't deploy the media stack
+  during a dashboard update (CONTRACTS §11.7.1, "Remaining window").
 - **Locks:** at most one action per container at a time (otherwise `busy`).
 - **Logging:** every request is logged to journald (`homelab-dockerctl`): the peer uid and pid,
   the op and its fields, then the result and duration. Container output and log lines never go to

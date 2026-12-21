@@ -19,6 +19,7 @@
         ai_control_guard_allow_users: "{{ case.vars.get('ai_control_guard_allow_users', ['root']) }}"
         ai_control_tailscale_iface: "{{ case.vars.get('ai_control_tailscale_iface', 'tailscale0') }}"
         ai_control_iface_check_argv: "{{ case.vars.get('ai_control_iface_check_argv', ['/usr/bin/true']) }}"
+        ai_control_tailscale_version_argv: "{{ case.vars.get('ai_control_tailscale_version_argv', ['echo', '1.98.0']) }}"
         ai_control_tailnet_ip6: "{{ case.vars.get('ai_control_tailnet_ip6', 'fd7a:115c:a1e0::a') }}"
         tailnet_ip: "{{ case.vars.get('tailnet_ip', '100.64.0.10') }}"
 

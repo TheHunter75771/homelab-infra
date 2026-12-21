@@ -99,15 +99,16 @@ class PlayTests(unittest.TestCase):
         changed = sum(int(r[1]) for r in recap)
         return proc.returncode, out, changed
 
-    def merge(self, content=None, check=False, drop=False):
+    def merge(self, content=None, check=False, drop=False, meanwhile=()):
         if content is not None and not os.path.exists(self.pins):
             with open(self.pins, "w") as fh:
                 fh.write(content)
         extra = {"stacks_host_pins_file": self.pins, "images": IMAGES, "stacks_media_apps": APPS,
-                 "stacks_drop_host_pins": drop, "test_result_file": self.result,
+                 "stacks_drop_host_pins": drop, "test_result_file": self.result, "test_meanwhile": list(meanwhile),
                  "ansible_python_interpreter": "{{ ansible_playbook_python }}"}
-        if os.path.exists(self.result):
-            os.unlink(self.result)
+        for path in (self.result, self.result + ".rendered"):
+            if os.path.exists(path):
+                os.unlink(path)
         rc, out, changed = self.run_play(PLAY, extra, check=check)
         result = None
         if os.path.exists(self.result):
@@ -211,6 +212,44 @@ class PlayTests(unittest.TestCase):
         rc, out, changed, result = self.merge()
         self.assertNotEqual(rc, 0, out)
         self.assertIn("not a regular file", out)
+
+    # --- the record changing between the merge and the compose write ------------------------------------------------
+    def rendered(self):
+        return os.path.exists(self.result + ".rendered")
+
+    def test_a_record_that_changed_stops_before_the_compose_file(self):
+        behind = record(sonarr=(SONARR_NEW, SONARR_OLD))
+        other = os.path.join(self.tmp, "other.json")
+        with open(other, "w") as fh:
+            fh.write(record(sonarr=(SONARR_OTHER, SONARR_OLD)))
+        for name, before, meanwhile in (
+                ("removed", behind, ["rm", self.pins]),
+                ("rewritten", behind, ["cp", other, self.pins]),
+                ("created", None, ["cp", other, self.pins]),
+                ("replaced by a link", behind, ["ln", "-sf", other, self.pins]),
+                ("a link where there was none", None, ["ln", "-s", other, self.pins])):
+            for check in (False, True):
+                with self.subTest(name=name, check=check):
+                    if os.path.lexists(self.pins):
+                        os.unlink(self.pins)
+                    rc, out, _, _ = self.merge(before, meanwhile=meanwhile, check=check)
+                    self.assertNotEqual(rc, 0, out)
+                    self.assertIn("changed while this run was deploying", out)
+                    self.assertFalse(self.rendered(), out)
+
+    def test_an_unchanged_or_missing_record_goes_on(self):
+        for content in (None, record(sonarr=(SONARR_NEW, SONARR_OLD))):
+            for check in (False, True):
+                with self.subTest(content=content, check=check):
+                    rc, out, changed, _ = self.merge(content, check=check)
+                    self.assertEqual((rc, changed), (0, 0), out)
+                    self.assertTrue(self.rendered())
+
+    def test_media_yml_checks_the_record_right_before_the_compose_file(self):
+        with open(os.path.join(ROLE, "tasks", "media.yml")) as fh:
+            names = re.findall(r"^- name: (.*)\n  (\S+):(?: (\S+))?", fh.read(), re.MULTILINE)
+        at = [n[0] for n in names].index("Media | compose definition")
+        self.assertEqual(names[at - 1][1:], ("ansible.builtin.import_tasks", "host_pins_recheck.yml"))
 
     # --- playbooks/sync-pins.yml --------------------------------------------------------------------------------
     def sync(self, check=False):

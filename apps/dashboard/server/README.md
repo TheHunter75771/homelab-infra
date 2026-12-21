@@ -185,7 +185,8 @@ header = sha256 of the body) → the `linux/amd64` manifest → the config's `or
 label → `HEAD manifests/<version>` must return the same digest. Errors are short reasons with no URL or
 token. At most 3 lookups run in parallel. An app is `current` when the pin's digest is the index digest or
 the amd64 manifest digest. It is `ahead` when the registry's latest is older than the pin (leading dotted
-numbers, then the `-lsN` build; when the order can't be told, a different digest is `update`).
+numbers, then the `-lsN` build; when the order can't be told, a different digest is `update`). A latest release without a
+version number is an `error`, never offered, when the pin has one: the helper would refuse it.
 
 A failed retry writes no gate history, so the re-run's outcome is the service finishing plus the gate status
 afterwards:
@@ -338,7 +339,7 @@ connection, carrying only the fields the op accepts.
 | `disk-split` | – | `{sizes: {tv, movies, downloads}, computed_at, stale}` | drive; the helper runs `du` only when the drive is verified, else returns its stale cache |
 | `boots` | – | `{boots: [{boot_id, first_entry, last_entry}]}` | box uptime |
 | `reboot` | – | `{scheduled_in}`; refused `too-soon` / `busy` / `failed` | `POST /api/host/reboot` (not a Docker op: works while Docker is held) |
-| `set-pin` | `name, pin` | stream: header `{name, from, to}`, steps `pulling → pinning → recreating → waiting-health → done`, or `rolling-back` then `failed` (`failed_step, code, message, rolled_back`) | `POST /api/media/update`; never cancelled from here |
+| `set-pin` | `name, pin` | stream: header `{name, from, to}`, steps `pulling → pinning → recreating → waiting-health → done`, or `rolling-back` then `failed` (`failed_step, code, message, rolled_back`; besides `held-by-gate`, the codes `wrong-version` and `files-changed` mean nothing newer was overwritten); an older version is refused `not-allowed` | `POST /api/media/update`; never cancelled from here |
 
 ## Data files (`DASHBOARD_DATA_DIR`)
 

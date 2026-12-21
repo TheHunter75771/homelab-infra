@@ -58,7 +58,8 @@ separate origin from AI Control's 443. Playbook: `playbooks/mission-control.yml`
      - its table is loaded and has the interface rule;
      - as `nobody`, TCP to 127.0.0.1:8097 and to :8443 on ai-box's tailnet IPv4 and IPv6 is refused;
      - as root, 8097 connects and both :8443 are refused;
-     - as `nobody`, a dial through tailscaled's local API to both :8443 gets no HTTP answer;
+     - as `nobody`, a dial through tailscaled's local API to both :8443 gets no HTTP answer, and one to
+       127.0.0.1:8097 is never upgraded;
      - `ufw reload` (when UFW is active) leaves the table's rules unchanged;
    - **the IP filter and the /run allowlist, live** (below);
    - **no secrets in the journal:** both units' whole journal is searched for the VAPID private key (as stored,
@@ -309,6 +310,11 @@ own serve traffic from a local user's. The interface can:
 
 Both of those last two get a reset. From the box itself, even root is refused on :8443.
 
+- **Tailscale 1.98 or newer.** The output rule trusts sockets owned by root, tailscaled's among them. That is only right
+  from Tailscale 1.98 on, where the local API no longer opens loopback connections for other accounts (the same
+  requirement as role movie_request, CONTRACTS §19.4). Tailscale is installed outside this repo, so preflight reads
+  `tailscale version` and stops below `mission_control_tailscale_min` (1.98.0), or when the version can't be read,
+  before anything is written.
 - **Loading:** `mission-control-guard.service` (oneshot, `RemainAfterExit`, enabled, `After=nftables.service`,
   `Before=mission-control.service`) runs `nft -f /etc/mission-control/guard.nft`. A reload re-applies it. The
   server unit `Requires=` it, so the server never listens unguarded.
@@ -431,7 +437,7 @@ roles/mission_control/tests/run.sh       # from anywhere; the repo's .venv; no r
    `no_log`.
 2. `test_mission_control.yml` with `-vvv --diff` against `tests/inventory.yml`. Two local hosts:
    - **`box`** runs the role's task files into a scratch dir with stub handlers:
-     - **preflight:** passes, plus 134 refusals (72 of them B2/B1): the login (empty, newline, space, not a login), the account, the
+     - **preflight:** passes, plus 138 refusals (72 of them B2/B1): Tailscale 1.96.5, 1.97.99, unreadable or missing, the login (empty, newline, space, not a login), the account, the
        time, the zones, the subject, role-owned extras, units/backups/links shapes, Money Hub/ERAU/mediaserver
        addresses, the container allow list, the IP filter widened (LAN, tailnet, any, deny without 10/8, without
        CGNAT, deny everything), the pins (pywebpush and aiohttp moved or missing, a hashless lock), and the serve
@@ -492,7 +498,7 @@ roles/mission_control/tests/run.sh       # from anywhere; the repo's .venv; no r
          - crypto broken, a target missing, garbage.
 
          A widened plan fails before probing;
-       - `verify_guard_assert.yml` on 13 canned answer sets: nobody reaching the server or IPv6 serve; root refused
+       - `verify_guard_assert.yml` on 17 canned answer sets (the loopback dial upgraded, closed or not run among them): nobody reaching the server or IPv6 serve; root refused
          on the server; root reaching :8443 over v4 or v6 from the box; a local-API dial getting a 200 or a 403;
          a timeout instead of a reset; the table missing, changed by `ufw reload`, or without the interface rule;
          garbage;
