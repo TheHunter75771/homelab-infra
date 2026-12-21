@@ -282,9 +282,10 @@ test('backups: the PC pull is judged too, apart from the nightly status', (t) =>
 test('backups: no PC pull on record is only a verdict once the box had time for one', (t) => {
   const file = path.join(tempDir(t), 'status.json');
   fs.writeFileSync(file, JSON.stringify({ last_ok: '2026-10-24T03:00:00Z', ok: true }));
+  const made = fs.statSync(path.dirname(file)).birthtimeMs; // not Date.now(): the time-travel run shifts that, not the disk
   const run = (hours, backupStatusFile = file) => collectBackups({
     cfg: { backupStatusFile, backupPullMaxAgeH: 96 }, settings: { thresholds: { backupMaxAgeH: 36 } },
-    now: Date.now() + hours * 3_600_000, lastPull: null,
+    now: made + hours * 3_600_000, lastPull: null,
   }).pullStatus;
   assert.equal(run(3), 'unknown', 'first backup 3 h ago: the first pull may not have been due');
   assert.equal(run(97), 'none');
