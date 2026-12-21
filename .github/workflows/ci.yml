@@ -126,6 +126,16 @@ jobs:
           tofu validate
       - name: plan guard tests
         run: bash terraform/cloudflare/tests/test_plan_guard.sh
+      - name: tailnet policy tests (offline)
+        run: python3 -m unittest discover -s terraform/tailscale/tests -p test_policy.py -v
+      - name: tofu validate (tailscale)
+        working-directory: terraform/tailscale
+        run: |
+          tofu init -backend=false -input=false
+          cat .terraform.lock.hcl
+          tofu validate
+      - name: tailscale drift check (real provider, fake API, no credential)
+        run: python3 terraform/tailscale/tests/test_drift.py -v
 
   role-tests-core:
     runs-on: ubuntu-latest
@@ -140,7 +150,7 @@ jobs:
           python-version: "3.13"
       - uses: ./.github/actions/role-test-setup
       - name: shellcheck
-        run: shellcheck roles/*/files/*.sh roles/*/tests/*.sh terraform/cloudflare/*.sh terraform/cloudflare/tests/*.sh
+        run: shellcheck roles/*/files/*.sh roles/*/tests/*.sh terraform/cloudflare/*.sh terraform/cloudflare/tests/*.sh terraform/tailscale/*.sh
       - name: backups
         run: bash roles/backups/tests/test_backup.sh
       - name: backups (playlist export, CONTRACTS §16.7)

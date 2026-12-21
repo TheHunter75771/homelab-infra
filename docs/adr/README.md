@@ -21,3 +21,4 @@ Short records of why things are the way they are. Format: context, decision, con
 - [ADR 0017: The household calendar is Radicale from the distro, on the host, tailnet only](0017-household-calendar-radicale-on-the-host.md)
 - [ADR 0018: The wall-screen calendar view is a read-only page fed by a read-only CalDAV login](0018-wall-screen-calendar-view.md)
 - [ADR 0019: Updates by hand, security fixes first; no Renovate](0019-updates-by-hand-security-fixes-first.md)
+- [ADR 0020: The tailnet policy is code, and only an exact plan passes](0020-tailnet-policy-as-code.md)
