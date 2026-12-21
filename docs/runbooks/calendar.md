@@ -157,13 +157,15 @@ sudo journalctl -u homelab-calendar --no-pager | grep -i 'storage hook'   # "Exe
 ## Restore everything from the nightly backup
 The nightly archive (`/srv/homelab/backups/appdata/appdata-<UTC time>.tar`, role `backups`) holds
 `files.tar.gz` with all of `/srv/homelab/data/`, including `calendar/` and its git history.
-1. Pick the archive and check it against its manifest, in a root-only folder (as in
+1. Pick the newest complete archive (a `.partial.tar` one has the calendar too) and check it against its manifest, in a root-only folder (as in
    `restore-from-scratch.md` §4). **Stop if any line isn't OK.**
    ```bash
-   R=/var/tmp/restore; sudo install -d -m 0700 "$R"
-   sudo tar -xpf /srv/homelab/backups/appdata/appdata-<stamp>.tar -C "$R"
-   sudo sh -c "cd $R && sha256sum -c MANIFEST.sha256"
+   R=/var/tmp/restore
+   sudo mkdir -m 0700 "$R" &&
+     sudo tar -xpf /srv/homelab/backups/appdata/appdata-<stamp>.tar -C "$R" &&
+     sudo sh -c "cd $R && sha256sum -c MANIFEST.sha256"
    ```
+   `File exists` means an earlier attempt left the folder: `sudo rm -rf "$R"`, then run them again.
 2. Stop the view, then the calendar, and move the current data aside (keep it until the restore is proven):
    ```bash
    sudo systemctl stop homelab-calendar-view   # first: it would start the calendar again

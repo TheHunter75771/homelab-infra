@@ -262,6 +262,51 @@ test('backups: ok / stale / failed / none / unknown', (t) => {
   assert.equal(run('{garbage'), 'unknown');
 });
 
+test('backups: the PC pull is judged too, apart from the nightly status', (t) => {
+  const file = path.join(tempDir(t), 'status.json');
+  fs.writeFileSync(file, JSON.stringify({ last_ok: '2026-10-24T03:00:00Z', ok: true }));
+  const settings = { thresholds: { backupMaxAgeH: 36 } };
+  const now = Date.parse('2026-10-24T14:00:00Z');
+  const run = (lastPull, backupPullMaxAgeH = 96) => {
+    const b = collectBackups({ cfg: { backupStatusFile: file, backupPullMaxAgeH }, settings, now, lastPull });
+    assert.equal(b.status, 'ok');
+    return [b.pullStatus, b.lastPull];
+  };
+  assert.deepEqual(run('2026-10-23T21:40:00.000Z'), ['ok', '2026-10-23T21:40:00.000Z']);
+  assert.deepEqual(run('2026-10-20T13:59:00.000Z'), ['stale', '2026-10-20T13:59:00.000Z']);
+  assert.deepEqual(run(undefined), ['unknown', null], 'the helper has not answered yet: no verdict');
+  assert.deepEqual(run(null, 0), ['off', null]);
+  assert.deepEqual(run('2026-09-01T00:00:00.000Z', 0), ['off', '2026-09-01T00:00:00.000Z']);
+});
+
+test('backups: no PC pull on record is only a verdict once the box had time for one', (t) => {
+  const file = path.join(tempDir(t), 'status.json');
+  fs.writeFileSync(file, JSON.stringify({ last_ok: '2026-10-24T03:00:00Z', ok: true }));
+  const run = (hours, backupStatusFile = file) => collectBackups({
+    cfg: { backupStatusFile, backupPullMaxAgeH: 96 }, settings: { thresholds: { backupMaxAgeH: 36 } },
+    now: Date.now() + hours * 3_600_000, lastPull: null,
+  }).pullStatus;
+  assert.equal(run(3), 'unknown', 'first backup 3 h ago: the first pull may not have been due');
+  assert.equal(run(97), 'none');
+  assert.equal(run(3, path.join(path.dirname(file), 'missing', 'status.json')), 'none');
+});
+
+test('issues: a PC pull that stopped, next to any nightly issue', () => {
+  const base = {
+    gate: { status: 'ok' }, helper: { reachable: true }, docker: { state: 'active' }, apps: [],
+    drive: { warn: false, mounted: true }, media: { checks: [] }, push: { storeError: false }, subscriptions: [],
+  };
+  const now = Date.parse('2026-10-24T14:00:00Z');
+  const texts = (backups) => buildIssues({ ...base, backups }, { now, timeZone: 'UTC' }).map((i) => [i.severity, i.text, i.target]);
+  const stale = { status: 'ok', pullStatus: 'stale', lastPull: '2026-10-14T06:00:00Z' };
+  assert.deepEqual(texts(stale), [['warn', 'The PC last connected for backups 10 days ago.', 'backups']]);
+  assert.equal(texts({ ...stale, status: 'failed' }).length, 2);
+  assert.deepEqual(texts({ status: 'ok', pullStatus: 'none', lastPull: null }), [['warn', 'No backup pull from the PC on record.', 'backups']]);
+  for (const b of [{ status: 'none', pullStatus: 'none' }, { status: 'ok', pullStatus: 'unknown' }, { status: 'ok', pullStatus: 'off' }, { status: 'ok', pullStatus: 'ok' }]) {
+    assert.deepEqual(texts(b), [], JSON.stringify(b));
+  }
+});
+
 test('issues: backups, drive threshold, docker failed, unhealthy app, Usenet login', () => {
   const base = {
     gate: { status: 'ok' },

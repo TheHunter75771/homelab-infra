@@ -58,6 +58,7 @@ export const DEFAULTS = Object.freeze({
   gateRetryMinutes: 5,
   rebootRequiredFile: '/run/reboot-required',
   backupStatusFile: '/var/lib/homelab-backup/status.json',
+  backupPullMaxAgeH: 0, // hours without a pull from the PC before it is an issue; 0 = no pull expected
   notifyHistoryFile: '/var/lib/homelab-notify/history.jsonl',
   rehearsalFlag: '/etc/homelab/rehearsal',
 
@@ -98,6 +99,7 @@ export const CONFIG_KEYS = {
   gate_retry_minutes: 'gateRetryMinutes',
   reboot_required_file: 'rebootRequiredFile',
   backup_status_file: 'backupStatusFile',
+  backup_pull_max_age_h: 'backupPullMaxAgeH',
   notify_history_file: 'notifyHistoryFile',
   rehearsal_flag: 'rehearsalFlag',
   apps: 'apps',
@@ -128,6 +130,7 @@ const CHECKS = {
   gateRetryTimer: [(v) => typeof v === 'string' && /^[A-Za-z0-9@_.:-]{1,128}\.timer$/.test(v), 'a systemd .timer unit name'],
   gateRetryService: [(v) => typeof v === 'string' && /^[A-Za-z0-9@_.:-]{1,128}\.service$/.test(v), 'a systemd .service unit name'],
   gateRetryMinutes: [intIn(1, 1440), 'a whole number of minutes 1-1440'],
+  backupPullMaxAgeH: [intIn(0, 1080), 'a whole number of hours 0-1080 (0 = off)'],
   integrationTimeoutMs: [intIn(100, 60_000), 'a whole number of milliseconds 100-60000'],
   pushEndpointHosts: [(v) => v === null || typeof v === 'string', 'a string'],
   runbookBaseUrl: [(v) => v === null || str(500)(v), 'an https:// URL'],

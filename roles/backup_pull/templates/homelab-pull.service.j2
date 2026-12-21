@@ -9,6 +9,8 @@ Environment="PULL_HOST={{ pull_source_host }}"
 Environment="PULL_KEY={{ backup_pull_key_path }}"
 Environment="PULL_DEST={{ backup_pull_dest_path }}"
 Environment="PULL_MAX_AGE_HOURS={{ backup_pull_max_age_hours }}"
+Environment="PULL_KEEP={{ backup_pull_keep }}"
+Environment="PULL_MIN_AGE_DAYS={{ backup_pull_min_age_days }}"
 ExecStart={{ backup_pull_home }}/.local/bin/homelab-pull
 TimeoutStartSec=1h
 Nice=10

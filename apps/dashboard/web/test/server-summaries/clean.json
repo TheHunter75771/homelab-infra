@@ -333,6 +333,7 @@
   "backups": {
     "maxAgeHours": 36,
     "lastPull": null,
+    "pullStatus": "off",
     "status": "none",
     "lastOk": null,
     "archive": null,
