@@ -13,9 +13,10 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "mediaserver" {
   config = {
     ingress = [
       # The whole watch. hostname goes to Jellyfin (ADR 0016). cloudflared shares only the
-      # hl-public network with Jellyfin, so no route can reach anything else. Origin options
-      # stay at their defaults (plain HTTP inside Docker); the dashboard stores that as an
-      # empty object, so it is written out to match.
+      # hl-public network with Jellyfin, and the DOCKER-USER guard (role firewall) keeps that network
+      # from opening connections to the home network or the tailnet. Origin options stay at their
+      # defaults (plain HTTP inside Docker); the dashboard stores that as an empty object, so it is
+      # written out to match.
       {
         hostname       = local.watch_host
         service        = "http://jellyfin:8096"

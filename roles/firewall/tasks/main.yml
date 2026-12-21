@@ -27,6 +27,14 @@
     fail_msg: "tailnet_ip must be an IPv4 address and tailnet_ip6 an IPv6 address (no prefix): {{ tailnet_ip | default('') }} {{ tailnet_ip6 | default('') }}"
     quiet: true
 
+# Only the host with the public tunnel (the media server) defines it. An interface name is 15 characters at most.
+- name: The tunnel's bridge is a plain interface name
+  ansible.builtin.assert:
+    that: firewall_public_bridge is match('^[A-Za-z0-9_.-]{1,15}$')
+    fail_msg: firewall_public_bridge must be the bridge name role stacks creates (stacks_public_bridge), or left undefined.
+    quiet: true
+  when: firewall_public_bridge is defined
+
 # Rendering the list also validates every item (filter_plugins/homelab_ufw.py). A rule with from and to may
 # leave iface out (it then counts as '' here), and such a rule matches on any interface, the Wi-Fi uplink too:
 # its from/to pair is what limits it.

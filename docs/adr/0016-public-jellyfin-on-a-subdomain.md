@@ -14,4 +14,5 @@ Public Jellyfin was planned at the apex domain under `/watch`, through the Cloud
 - **Jellyfin URL:** the public URL is `https://watch.<domain>/watch`. Typing `https://watch.<domain>` redirects there.
 - **VAPID subject:** `vapid_subject` follows `public_watch_host`. It's only a contact URL in the push JWT, so existing phone subscriptions keep working.
 - **Unchanged:** TVs on the LAN keep using `http://<lan_ip>:8096/watch`.
+- **Accepted risk (2026-12-21):** library limits and account removal are not a security boundary for media files on this server. Don't keep private files (home videos, documents) in a library on it.
 - **Homepage status:** the homepage's status chips need a small public status source that can't reach anything private, such as a Worker. That gets designed when the homepage is built.
