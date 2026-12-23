@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import types
@@ -62,6 +63,8 @@ class WholeRun(unittest.TestCase):
                     enroll.main()
                     return enroll.existing()
 
+            env = dict(os.environ, ANSIBLE_VAULT_PASSWORD_FILE=str(pw))
+
             first = run()
             raw = path.read_text()
             self.assertTrue(raw.startswith("$ANSIBLE_VAULT;"))
@@ -70,6 +73,9 @@ class WholeRun(unittest.TestCase):
             self.assertEqual(len(first["home_iot_devices"]), 3)
             self.assertGreaterEqual(len(first["home_iot_web_token"]), 24)
             self.assertEqual(run()["home_iot_web_token"], first["home_iot_web_token"])
+            subprocess.run(["ansible-vault", "encrypt", "--output", str(Path(tmp) / "vault.yml"), "-"], check=True, env=env,
+                           input='home_iot_web_token: "set-by-hand"\n', text=True, capture_output=True)
+            self.assertNotIn("home_iot_web_token", run())  # a token in vault.yml is left in charge
             for secret in ("fake-key-one", "hidden-value", first["home_iot_web_token"]):
                 self.assertNotIn(secret, shown.getvalue() + raw)
             self.assertIn("home_iot_devices", json.dumps(first))

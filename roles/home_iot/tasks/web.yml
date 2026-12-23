@@ -83,6 +83,15 @@
   become: false
   check_mode: false
 
+- name: Web | the last build's server
+  ansible.builtin.stat:
+    path: "{{ home_iot_build_dir }}/web/.next/standalone/server.js"
+  register: home_iot_web_built
+  delegate_to: localhost
+  become: false
+  check_mode: false
+
+# Also when the output is gone: a failed build of another version removes it but leaves the older stamp.
 - name: Web | npm ci and the standalone build
   ansible.builtin.command:
     argv: "{{ item }}"
@@ -93,7 +102,9 @@
   environment:
     npm_config_update_notifier: "false"
     NEXT_TELEMETRY_DISABLED: "1"
-  when: home_iot_web_stamp.content | default('') | b64decode | trim != home_iot_web_hash.stdout
+  when: >-
+    not home_iot_web_built.stat.exists
+    or home_iot_web_stamp.content | default('') | b64decode | trim != home_iot_web_hash.stdout
   changed_when: true
   delegate_to: localhost
   become: false

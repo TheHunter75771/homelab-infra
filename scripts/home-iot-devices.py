@@ -18,6 +18,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -79,8 +80,14 @@ def tuya_entries(cloud_devices, found, taken, ask=ask_ip):
     return out
 
 
+def vault_command():
+    """The checkout's own .venv first (as the other runbooks use it), then PATH."""
+    local = REPO / ".venv/bin/ansible-vault"
+    return str(local) if local.exists() else shutil.which("ansible-vault")
+
+
 def vault(args, text=None):
-    done = subprocess.run(["ansible-vault", *args], input=text, text=True, capture_output=True, cwd=REPO, check=False)
+    done = subprocess.run([vault_command(), *args], input=text, text=True, capture_output=True, cwd=REPO, check=False)
     if done.returncode != 0:
         sys.exit(f"ansible-vault failed: {done.stderr.strip()}")
     return done.stdout
@@ -89,6 +96,12 @@ def vault(args, text=None):
 def existing():
     """The current file's values. It is written as JSON, which is also YAML."""
     return json.loads(vault(["view", str(VAULT)])) if VAULT.exists() else {}
+
+
+def token_in_main_vault():
+    """True when vault.yml sets home_iot_web_token by hand. This file loads later and would override it."""
+    main_vault = VAULT.with_name("vault.yml")
+    return main_vault.exists() and re.search(r"^home_iot_web_token:", vault(["view", str(main_vault)]), re.M) is not None
 
 
 def save(values):
@@ -108,7 +121,10 @@ def main():
 
     if not VAULT.parent.is_dir():
         sys.exit(f"{VAULT.parent} does not exist. Run this from the checkout that deploys ai-box.")
+    if not vault_command():
+        sys.exit("ansible-vault was not found. Activate the environment that has Ansible, then run this again.")
     old = existing()
+    own_token = not token_in_main_vault()
 
     print("Tuya cloud project (iot.tuya.com, your project, Overview):")
     region = input("  Data center [us = Western America, us-e = Eastern America] (us): ").strip() or "us"
@@ -129,7 +145,9 @@ def main():
     taken = set()
     entries = tuya_entries(devices, found, taken)
 
-    values = {"home_iot_web_token": old.get("home_iot_web_token") or secrets.token_urlsafe(24)}
+    values = {}
+    if own_token:
+        values["home_iot_web_token"] = old.get("home_iot_web_token") or secrets.token_urlsafe(24)
     if input("Add the Tapo plug too? [Y/n] ").strip().lower() not in ("n", "no"):
         name = input("  Plug name (Room plug): ").strip() or "Room plug"
         ip = ask_ip("  Plug IP address (Tapo app, plug settings, Device Info): ")
@@ -144,7 +162,7 @@ def main():
     for e in entries:
         print(f"  {e['id']}: {e['name']} ({e['kind']})")
     print("Give each one a fixed address in the router. To see the sign-in token for the web page:")
-    print(f"  ansible-vault view {VAULT.relative_to(REPO)} | grep web_token")
+    print(f"  ansible-vault view {(VAULT if own_token else VAULT.with_name('vault.yml')).relative_to(REPO)} | grep web_token")
 
 
 if __name__ == "__main__":

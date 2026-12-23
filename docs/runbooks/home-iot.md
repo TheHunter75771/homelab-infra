@@ -42,7 +42,7 @@ Role `home_iot`, contract §17. Home Assistant keeps running beside it until the
    home_iot_devices: []            # bulbs and plug later, same shape as Home-AI iot-manager/devices.example.json
    # home_iot_tapo_email / home_iot_tapo_password once the plug is listed
    ```
-4. **host_vars** `inventory/host_vars/ai-box.yml`: `home_iot_lan_clients: ["{{ gaming_pc_lan_ip }}"]` for testing
+4. **host_vars** `inventory/host_vars/ai-box/main.yml` (Ansible ignores `ai-box.yml` once the `ai-box/` folder exists): `home_iot_lan_clients: ["{{ gaming_pc_lan_ip }}"]` for testing
    from the tower; add each node's fixed lease later.
 
 ## Run
@@ -75,13 +75,20 @@ Re-pairing a bulb changes its key: run step 3 again and deploy.
 
 ## Web page for phones (§17.5)
 
-1. host_vars for ai-box: add this to `ai_control_serve_extra_handlers`, keeping what is there:
+1. The sign-in: the script above makes `home_iot_web_token`. To deploy the page before any bulb is set up, put your own
+   in `vault.yml` instead (`openssl rand -base64 32`); the script then leaves it alone.
+2. `inventory/host_vars/ai-box/main.yml`: add this to `ai_control_serve_extra_handlers`, keeping what is there:
    `{port: 8455, mount: /, backend: "http://127.0.0.1:8098"}`
-2. `ansible-playbook playbooks/home-iot.yml --tags web --check --diff`, then without `--check`, then again (`changed=0`).
-3. On a phone with Tailscale on, open `https://<ai-box tailnet name>:8455/devices` and sign in with `home_iot_web_token`.
+3. `ansible-playbook playbooks/home-iot.yml --tags web --check --diff`, then without `--check`, then again (`changed=0`).
+4. On a phone with Tailscale on, open `https://<ai-box tailnet name>:8455/devices` and sign in with `home_iot_web_token`.
 
 Rollback: `sudo systemctl disable --now home-ai-web` and `sudo tailscale serve --https=8455 off`, and take the handler out
 of host_vars.
+
+## Restarting Mosquitto
+
+Use `docker restart mosquitto`, never `docker kill -s HUP`. Docker marks a container as stopped by hand after any
+`docker kill`, and `unless-stopped` then leaves it down after the next reboot (it happened 2026-12-07 to 12-23).
 
 ## Logs and rollback
 
