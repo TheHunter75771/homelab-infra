@@ -1,0 +1,80 @@
+---
+# The app's code only -> movie_request_app_dir: the launcher (0755) and the movie_request package (*.py, 0644), in
+# root-owned 0755 directories. No tests, README, example config or caches. Anything else in the directory (a
+# module that no longer exists, a stray file, a __pycache__) is removed. tests/test_offline.yml runs this
+# unprivileged into a scratch dir.
+- name: Install | the package's modules on the controller
+  ansible.builtin.set_fact:
+    movie_request_modules: >-
+      {{ query('ansible.builtin.fileglob', movie_request_src_dir ~ '/' ~ movie_request_package ~ '/*.py')
+         | map('basename') | sort }}
+
+- name: Install | the source tree looks like movie-request
+  ansible.builtin.assert:
+    that:
+      - "'__main__.py' in movie_request_modules"
+      - "'server.py' in movie_request_modules"
+      - (movie_request_src_dir ~ '/' ~ movie_request_launcher) is file
+    fail_msg: "{{ movie_request_src_dir }} doesn't hold the movie-request launcher and package."
+    quiet: true
+
+# The prune below deletes everything else in the install dir: never point it at a shared directory.
+- name: Install | the install dir is a dedicated movie-request directory
+  ansible.builtin.assert:
+    that:
+      - movie_request_app_dir is abs
+      - movie_request_app_dir | basename == 'homelab-movie-request'
+    fail_msg: movie_request_app_dir must be an absolute path ending in /homelab-movie-request (it is pruned), not {{ movie_request_app_dir }}.
+    quiet: true
+
+- name: Install | code directories (root-owned, read-only to the service)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ movie_request_root_owner }}"
+    group: "{{ movie_request_root_owner }}"
+    mode: "0755"
+  loop:
+    - "{{ movie_request_app_dir }}"
+    - "{{ movie_request_app_dir }}/{{ movie_request_package }}"
+
+- name: Install | launcher
+  ansible.builtin.copy:
+    src: "{{ movie_request_src_dir }}/{{ movie_request_launcher }}"
+    dest: "{{ movie_request_app_dir }}/{{ movie_request_launcher }}"
+    owner: "{{ movie_request_root_owner }}"
+    group: "{{ movie_request_root_owner }}"
+    mode: "0755"
+    follow: false
+  notify: Movie request restart
+
+- name: Install | package modules
+  ansible.builtin.copy:
+    src: "{{ movie_request_src_dir }}/{{ movie_request_package }}/{{ item }}"
+    dest: "{{ movie_request_app_dir }}/{{ movie_request_package }}/{{ item }}"
+    owner: "{{ movie_request_root_owner }}"
+    group: "{{ movie_request_root_owner }}"
+    mode: "0644"
+    follow: false
+  loop: "{{ movie_request_modules }}"
+  notify: Movie request restart
+
+- name: Install | what is in the install dir now
+  ansible.builtin.find:
+    paths: "{{ movie_request_app_dir }}"
+    recurse: true
+    follow: false
+    file_type: any
+    hidden: true
+  register: movie_request_installed
+
+- name: Install | anything else is removed
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ movie_request_installed.files | map(attribute='path') | reject('in', movie_request_wanted) | sort }}"
+  vars:
+    movie_request_wanted: >-
+      {{ [movie_request_app_dir ~ '/' ~ movie_request_launcher, movie_request_app_dir ~ '/' ~ movie_request_package]
+         + (movie_request_modules | map('regex_replace', '^', movie_request_app_dir ~ '/' ~ movie_request_package ~ '/') | list) }}
+  notify: Movie request restart

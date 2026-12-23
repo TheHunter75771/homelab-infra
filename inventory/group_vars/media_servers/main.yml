@@ -22,6 +22,9 @@ lidarr_api_key: "{{ vault_lidarr_api_key }}"
 music_explo_ui_password: "{{ vault_music_explo_ui_password }}"
 music_navidrome_logins: "{{ vault_music_navidrome_logins | default({}) }}"
 music_explo_scan_password: "{{ vault_music_explo_scan_password | default('') }}"
+# §19 movie requests. Added to the vault at deploy time (Jellyseerr > Settings > General > API Key); until then the
+# role's preflight stops with that instruction, and nothing else reads it.
+movie_request_seerr_api_key: "{{ vault_movie_request_seerr_api_key | default('') }}"
 # Apple rejects some VAPID subjects (e.g. mailto:…@localhost). An https URL is known to work on iPhone.
 vapid_subject: "https://{{ public_watch_host }}"
 # Declared inbound UFW rules (docs/CONTRACTS.md §7, §12.2). The role prefixes comments with "homelab: ".

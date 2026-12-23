@@ -57,6 +57,32 @@ ansible-playbook playbooks/home-iot.yml </dev/null 2>&1 | cat                  #
 
 Then from the tower, Home-AI `docs/iot/testing.md` stage 3 (fake node against ai-box, then the smoke test).
 
+## Bulbs and plug
+
+1. Tapo app: Me, Third-Party Services, turn on Third-Party Compatibility. Note the plug's address. Don't update its firmware.
+2. Pair each Feit bulb in Smart Life. At iot.tuya.com, make a Smart Home cloud project and link the Smart Life account
+   (Devices, Link App Account). IoT Core must be subscribed under Service API.
+3. On the tower, in this checkout, with the tower on the same network as the bulbs:
+   ```bash
+   python3 -m venv ~/.cache/tinytuya && ~/.cache/tinytuya/bin/pip install tinytuya==1.22.0
+   ~/.cache/tinytuya/bin/python scripts/home-iot-devices.py
+   ```
+   It writes `inventory/host_vars/ai-box/vault_devices.yml`, encrypted. That file loads after `vault.yml`, so its
+   `home_iot_devices` wins over the empty list there. It also makes `home_iot_web_token`, the web page's sign-in.
+4. Give the bulbs and the plug fixed addresses in the router, then deploy (above).
+
+Re-pairing a bulb changes its key: run step 3 again and deploy.
+
+## Web page for phones (§17.5)
+
+1. host_vars for ai-box: add this to `ai_control_serve_extra_handlers`, keeping what is there:
+   `{port: 8446, mount: /, backend: "http://127.0.0.1:8098"}`
+2. `ansible-playbook playbooks/home-iot.yml --tags web --check --diff`, then without `--check`, then again (`changed=0`).
+3. On a phone with Tailscale on, open `https://<ai-box tailnet name>:8446/devices` and sign in with `home_iot_web_token`.
+
+Rollback: `sudo systemctl disable --now home-ai-web` and `sudo tailscale serve --https=8446 off`, and take the handler out
+of host_vars.
+
 ## Logs and rollback
 
 - `journalctl -u iot-manager -f`, `journalctl -u jarvis-voice -f` (transcripts are not logged).

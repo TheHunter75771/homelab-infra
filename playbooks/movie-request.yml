@@ -1,0 +1,16 @@
+---
+# Movie requests (docs/CONTRACTS.md §19): the targeted deploy for this item. It touches nothing else on the box:
+#   movie_request    the movreq account, the nftables package, /opt/homelab-movie-request/,
+#                    /etc/homelab-movie-request/ (config.json, guard.nft), homelab-movie-request.service
+#                    (loopback 5056) and homelab-movie-request-guard.service (nft table movie_request_guard)
+# No tailscale_serve here on purpose (§19.6): the committed serve role resets the whole serve config on drift,
+# and the live box can carry handlers this branch doesn't (§16.1). The 8448 handler is added through the live
+# safe-apply serve role, with the full handler list, after this playbook has passed.
+# Run with the vault (vault_movie_request_seerr_api_key) and host_vars (movie_request_users) in place:
+#   .venv/bin/ansible-playbook playbooks/movie-request.yml --check --diff
+#   .venv/bin/ansible-playbook playbooks/movie-request.yml
+- name: Movie requests on the media server
+  hosts: media_servers
+  become: true
+  roles:
+    - role: movie_request

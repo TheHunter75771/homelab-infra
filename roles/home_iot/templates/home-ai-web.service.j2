@@ -1,0 +1,51 @@
+# {{ ansible_managed }} (role home_iot, docs/CONTRACTS.md §17.5)
+[Unit]
+Description=Home AI web app
+After=network-online.target iot-manager.service
+Wants=network-online.target
+
+[Service]
+User={{ home_iot_web_user }}
+Group={{ home_iot_web_user }}
+WorkingDirectory={{ home_iot_web_dir }}
+ExecStart={{ home_iot_web_node }} start.mjs
+Restart=on-failure
+RestartSec=5
+
+Environment=NODE_ENV=production
+Environment=NEXT_TELEMETRY_DISABLED=1
+Environment=HOME_AI_BIND=127.0.0.1
+Environment=PORT={{ home_iot_web_port }}
+Environment=IOT_MANAGER_URL=http://127.0.0.1:{{ home_iot_manager_port }}
+Environment=AI_PROVIDER=ollama
+Environment=OLLAMA_BASE_URL={{ home_iot_brain_url }}/v1
+Environment=OLLAMA_MODEL={{ home_iot_brain_model }}
+LoadCredential=web_token:{{ home_iot_web_conf_dir }}/web-token
+LoadCredential=iot_api_token:{{ home_iot_web_conf_dir }}/iot-api-token
+Environment=HOME_AI_TOKEN_FILE=%d/web_token
+Environment=IOT_API_TOKEN_FILE=%d/iot_api_token
+
+MemoryMax=384M
+TasksMax=64
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

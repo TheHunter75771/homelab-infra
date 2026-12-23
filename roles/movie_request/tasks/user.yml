@@ -1,0 +1,28 @@
+---
+- name: User | nftables from the Ubuntu archive (the guard's nft)
+  ansible.builtin.apt:
+    name: "{{ movie_request_packages }}"
+    state: present
+    install_recommends: false
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: User | movreq group
+  ansible.builtin.group:
+    name: "{{ movie_request_user }}"
+    system: true
+
+# groups "" with append: false keeps the supplementary list empty.
+- name: User | movreq system user (no login, no home, no other groups)
+  ansible.builtin.user:
+    name: "{{ movie_request_user }}"
+    group: "{{ movie_request_user }}"
+    groups: ""
+    append: false
+    system: true
+    comment: Movie requests
+    shell: /usr/sbin/nologin
+    home: /nonexistent
+    create_home: false
+    password_lock: true
+  notify: Movie request restart

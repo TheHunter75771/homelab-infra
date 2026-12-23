@@ -1,0 +1,234 @@
+---
+# The Home AI web app (/devices) on ai-box, docs/CONTRACTS.md §17.5. Self-contained, so `--tags web` runs it alone.
+- name: Web | inputs
+  ansible.builtin.assert:
+    that:
+      - home_iot_api_token | default('') | length >= 24
+      - home_iot_web_token | default('') | length >= 24
+      - home_iot_web_token != home_iot_api_token
+    fail_msg: Set home_iot_api_token and home_iot_web_token (two different values, 24+ chars) in the ai-box vault.
+    quiet: true
+  no_log: true
+
+- name: Web | ai_control_serve_extra_handlers keeps this app's handler
+  ansible.builtin.assert:
+    that: home_iot_web_serve_handler in (ai_control_serve_extra_handlers | default([]))
+    fail_msg: >-
+      Add {{ home_iot_web_serve_handler | to_json }} to ai_control_serve_extra_handlers in ai-box's host_vars. Without it
+      the next ai-control.yml run resets this handler away.
+    quiet: true
+
+- name: Web | the pinned Node on the host
+  ansible.builtin.stat:
+    path: "{{ home_iot_web_node }}"
+  register: home_iot_web_node_stat
+
+- name: Web | the pinned Node exists
+  ansible.builtin.assert:
+    that: home_iot_web_node_stat.stat.exists
+    fail_msg: "{{ home_iot_web_node }} is missing; run the whole playbook once (it installs Node)."
+    quiet: true
+  when: not ansible_check_mode
+
+# --- Build on the controller, only when the source changed ---
+- name: Web | build directory
+  ansible.builtin.file:
+    path: "{{ home_iot_build_dir }}/web"
+    state: directory
+    mode: "0755"
+  delegate_to: localhost
+  become: false
+  check_mode: false
+
+- name: Web | source for the build
+  ansible.builtin.command:
+    argv:
+      - rsync
+      - -rlpc
+      - --delete
+      - --exclude=/.git
+      - --exclude=/.dev/
+      - --exclude=/.next/
+      - --exclude=/.source-stamp
+      - --exclude=.env*
+      - --exclude=node_modules/
+      - --exclude=/next-env.d.ts
+      - --exclude=*.tsbuildinfo
+      - --exclude=/docs/
+      - --exclude=/firmware/
+      - --exclude=/iot-manager/
+      - --exclude=/voice-service/
+      - "{{ home_iot_src }}/"
+      - "{{ home_iot_build_dir }}/web/"
+  changed_when: false
+  delegate_to: localhost
+  become: false
+  check_mode: false
+
+- name: Web | source files
+  ansible.builtin.command:
+    argv: [bash, "{{ role_path }}/files/tree-hash.sh", "{{ home_iot_build_dir }}/web"]
+  register: home_iot_web_hash
+  changed_when: false
+  delegate_to: localhost
+  become: false
+  check_mode: false
+
+- name: Web | the source the last build was made from
+  ansible.builtin.slurp:
+    src: "{{ home_iot_build_dir }}/web/.source-stamp"
+  register: home_iot_web_stamp
+  failed_when: false
+  delegate_to: localhost
+  become: false
+  check_mode: false
+
+- name: Web | npm ci and the standalone build
+  ansible.builtin.command:
+    argv: "{{ item }}"
+    chdir: "{{ home_iot_build_dir }}/web"
+  loop:
+    - [npm, ci, --no-audit, --no-fund]
+    - [npm, run, "build:standalone"]
+  environment:
+    npm_config_update_notifier: "false"
+    NEXT_TELEMETRY_DISABLED: "1"
+  when: home_iot_web_stamp.content | default('') | b64decode | trim != home_iot_web_hash.stdout
+  changed_when: true
+  delegate_to: localhost
+  become: false
+  check_mode: false
+
+# Written only after the build succeeded (a half-finished build is redone next run).
+- name: Web | build stamp
+  ansible.builtin.copy:
+    content: "{{ home_iot_web_hash.stdout }}\n"
+    dest: "{{ home_iot_build_dir }}/web/.source-stamp"
+    mode: "0644"
+  delegate_to: localhost
+  become: false
+  check_mode: false
+
+# --- ai-box ---
+- name: Web | service account (no login)
+  ansible.builtin.user:
+    name: "{{ home_iot_web_user }}"
+    system: true
+    shell: /usr/sbin/nologin
+    home: "{{ home_iot_web_dir }}"
+    create_home: false
+
+- name: Web | directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "{{ home_iot_web_dir }}", mode: "0755" }
+    - { path: "{{ home_iot_web_conf_dir }}", mode: "0700" }
+
+- name: Web | code
+  ansible.posix.synchronize:
+    src: "{{ home_iot_build_dir }}/web/.next/standalone/"
+    dest: "{{ home_iot_web_dir }}/"
+    delete: true
+    checksum: true
+    times: false
+    owner: false
+    group: false
+    perms: true
+    rsync_path: "{{ ansible_become_exe | default('sudo') }} -n rsync"
+    rsync_opts: ["--chmod=D0755,F0644"]
+  notify: Restart home-ai-web
+
+- name: Web | secrets
+  ansible.builtin.copy:
+    content: "{{ item.value }}\n"
+    dest: "{{ home_iot_web_conf_dir }}/{{ item.name }}"
+    owner: root
+    group: root
+    mode: "0600"
+  loop:
+    - { name: web-token, value: "{{ home_iot_web_token }}" }
+    - { name: iot-api-token, value: "{{ home_iot_api_token }}" }
+  loop_control:
+    label: "{{ item.name }}"
+  no_log: true
+  notify: Restart home-ai-web
+
+- name: Web | unit file
+  ansible.builtin.template:
+    src: home-ai-web.service.j2
+    dest: /etc/systemd/system/home-ai-web.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload systemd for home_iot
+    - Restart home-ai-web
+
+- name: Web | pending handlers now
+  ansible.builtin.meta: flush_handlers
+
+- name: Web | enabled and running
+  ansible.builtin.systemd_service:
+    name: home-ai-web.service
+    enabled: true
+    state: started
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Web | asks for a sign-in and serves nothing without one
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ home_iot_web_port }}/api/iot/devices"
+    status_code: 401
+  register: home_iot_web_anon
+  until: home_iot_web_anon.status == 401
+  retries: 20
+  delay: 2
+  when: not ansible_check_mode
+
+- name: Web | reaches the device manager when signed in
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ home_iot_web_port }}/api/iot/devices"
+    headers:
+      Authorization: "Bearer {{ home_iot_web_token }}"
+  no_log: true
+  when: not ansible_check_mode
+
+# --- Tailnet address: add one handler, never reset the others ---
+- name: Web | live serve config
+  ansible.builtin.command:
+    argv: [tailscale, serve, status, --json]
+  register: home_iot_web_serve
+  changed_when: false
+  check_mode: false
+
+- name: Web | what the port carries now
+  ansible.builtin.set_fact:
+    home_iot_web_live: >-
+      {{ (home_iot_web_serve.stdout | from_json).Web | default({}) | dict2items
+         | selectattr('key', 'search', ':' ~ home_iot_web_serve_port ~ '$')
+         | map(attribute='value.Handlers') | list }}
+    home_iot_web_want: [{"/": {"Proxy": "{{ home_iot_web_serve_handler.backend }}"}}]
+
+- name: Web | the port is free or already ours
+  ansible.builtin.assert:
+    that: home_iot_web_live | length == 0 or home_iot_web_live == home_iot_web_want
+    fail_msg: "tailscale serve port {{ home_iot_web_serve_port }} already carries something else; pick another home_iot_web_serve_port."
+    quiet: true
+
+- name: Web | publish on the tailnet (HTTPS, never funnel)
+  ansible.builtin.command:
+    argv:
+      - tailscale
+      - serve
+      - --bg
+      - --yes
+      - "--https={{ home_iot_web_serve_port }}"
+      - --set-path=/
+      - "{{ home_iot_web_serve_handler.backend }}"
+  changed_when: true
+  timeout: 60
+  when: home_iot_web_live | length == 0

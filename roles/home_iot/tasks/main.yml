@@ -27,3 +27,7 @@
   when:
     - home_iot_verify | bool
     - not ansible_check_mode
+
+- name: Web app (phones, over the tailnet)
+  ansible.builtin.import_tasks: web.yml
+  tags: [web]

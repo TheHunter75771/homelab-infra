@@ -1,0 +1,60 @@
+---
+- name: Service | homelab-movie-request unit
+  ansible.builtin.template:
+    src: homelab-movie-request.service.j2
+    dest: /etc/systemd/system/{{ movie_request_service }}
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Movie request daemon-reload
+    - Movie request restart
+
+# Reload the units, re-apply the guard, then restart the service if anything it reads changed.
+- name: Service | apply pending reloads and restarts
+  ansible.builtin.meta: flush_handlers
+
+- name: Service | the guard and the service run on every boot
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop:
+    - "{{ movie_request_guard_unit }}"
+    - "{{ movie_request_service }}"
+  ignore_errors: "{{ ansible_check_mode }}"
+
+# 200 needs Jellyseerr up and taking the key. Jellyseerr is a container behind the boot gate, so "unreachable"
+# only warns (the service keeps answering the Shortcut with a "try later" message); a refused key fails the play.
+- name: Service | /healthz answers
+  ansible.builtin.uri:
+    url: "{{ movie_request_healthz_url }}"
+    status_code: [200, 503]
+    return_content: true
+  register: movie_request_healthz
+  until: movie_request_healthz.status == 200
+  retries: 10
+  delay: 3
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: Service | the service runs and Jellyseerr takes its key
+  ansible.builtin.assert:
+    that:
+      - movie_request_healthz.status in [200, 503]
+      - (movie_request_healthz.json | default({})).message | default('') != 'seerr refused the api key'
+    fail_msg: >-
+      {{ movie_request_healthz_url }} answered {{ movie_request_healthz.status | default('nothing') }}
+      ({{ (movie_request_healthz.json | default({})).message | default('no reason') }}). No answer: see
+      `journalctl -u {{ movie_request_service }}`. "seerr refused the api key": copy the key again from Jellyseerr >
+      Settings > General into vault_movie_request_seerr_api_key.
+    quiet: true
+  when: not ansible_check_mode
+
+- name: Service | Jellyseerr wasn't reachable (requests answer "try later" until it is)
+  ansible.builtin.debug:
+    msg: >-
+      movie-request is running, but {{ (movie_request_healthz.json | default({})).message | default('Jellyseerr is down') }}.
+      Check the media stack (Jellyseerr at {{ movie_request_seerr_url }}); nothing to re-run here.
+  when: not ansible_check_mode and movie_request_healthz.status == 503

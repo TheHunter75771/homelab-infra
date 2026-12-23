@@ -1,0 +1,59 @@
+---
+- name: Preflight | where it listens and where Jellyseerr is
+  ansible.builtin.assert:
+    that:
+      # Exactly 127.0.0.1: role tailscale_serve proxies 8448 to http://127.0.0.1:5056 only.
+      - movie_request_listen_host == '127.0.0.1'
+      - movie_request_port | string is match('^[0-9]{1,5}$')
+      - movie_request_port | int > 1023 and movie_request_port | int < 65536
+      - movie_request_port | int != 5055
+      # The API key goes over this in clear: loopback only (the app refuses anything else too).
+      - movie_request_seerr_url is match('^http://127[.]0[.]0[.]1:[0-9]{1,5}$')
+      # localhost, then Docker's range or networks inside it (172.16.0.0/12) only: never a public address (§19.5).
+      - movie_request_ip_allow is sequence and movie_request_ip_allow is not string
+      - movie_request_ip_allow | first == 'localhost'
+      - movie_request_ip_allow[1:] | map('string')
+        | select('match', '^172[.](1[6-9]|2[0-9]|3[01])[.][0-9]{1,3}[.][0-9]{1,3}/(1[2-9]|2[0-9]|3[0-2])$')
+        | list | length == movie_request_ip_allow | length - 1
+    fail_msg: >-
+      movie_request_listen_host must be exactly 127.0.0.1 (tailscale serve proxies 8448 there),
+      movie_request_port an unprivileged port other than Jellyseerr's 5055, movie_request_seerr_url
+      http://127.0.0.1:<port>, and movie_request_ip_allow localhost followed only by networks inside 172.16.0.0/12.
+    quiet: true
+
+- name: Preflight | who may request (movie_request_users in host_vars)
+  ansible.builtin.assert:
+    that:
+      - movie_request_users is sequence and movie_request_users is not string and movie_request_users is not mapping
+      - movie_request_users | length > 0 and movie_request_users | length <= 50
+      - movie_request_users | select('mapping') | list | length == movie_request_users | length
+      - movie_request_users | rejectattr('login', 'defined') | list | length == 0
+      - movie_request_users | rejectattr('seerr_user_id', 'defined') | list | length == 0
+      - movie_request_users | rejectattr('name', 'defined') | list | length == 0
+      - movie_request_users | map(attribute='login') | map('string') | select('match', '^[^\s@]{1,128}@[^\s@]{1,125}$')
+        | list | length == movie_request_users | length
+      - movie_request_users | map(attribute='login') | map('lower') | unique | list | length == movie_request_users | length
+      - movie_request_users | map(attribute='seerr_user_id') | map('string') | select('match', '^[1-9][0-9]{0,6}$')
+        | list | length == movie_request_users | length
+      - movie_request_users | map(attribute='name') | map('string') | map('trim') | select | reject('search', '^.{41,}$')
+        | list | length == movie_request_users | length
+    fail_msg: >-
+      movie_request_users (host_vars) must list 1 to 50 people as {login, seerr_user_id, name}: a unique Tailscale
+      login such as someone@example.com, the number from their Jellyseerr profile address (/users/<id>), and a
+      name of 1 to 40 characters.
+    quiet: true
+
+# Only a yes/no leaves this task; no_log keeps the value out of any error.
+- name: Preflight | the Jellyseerr API key looks right (value never printed)
+  ansible.builtin.set_fact:
+    movie_request_api_key_ok: >-
+      {{ movie_request_seerr_api_key is string and movie_request_seerr_api_key is match('^[A-Za-z0-9+/=_-]{16,256}$') }}
+  no_log: true
+
+- name: Preflight | the Jellyseerr API key is in the vault
+  ansible.builtin.assert:
+    that: movie_request_api_key_ok | bool
+    fail_msg: >-
+      movie_request_seerr_api_key (vault_movie_request_seerr_api_key) must be Jellyseerr's API key, from Jellyseerr >
+      Settings > General > API Key (16 to 256 characters of A-Z a-z 0-9 + / = _ -).
+    quiet: true

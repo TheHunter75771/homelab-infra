@@ -24,5 +24,7 @@
     - role: calendar
     # read-only wall-screen view of the calendar (CONTRACTS §14)
     - role: calendar_view
+    # iPhone Shortcut movie requests relay to Jellyseerr; host service, before tailscale_serve (CONTRACTS §19)
+    - role: movie_request
     - role: tailscale_serve
     - role: backups

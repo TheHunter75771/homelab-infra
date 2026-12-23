@@ -93,6 +93,25 @@
         full_voice: "{{ lookup('ansible.builtin.file', out ~ '/full-jarvis-voice.service') }}"
         full_cfg: "{{ lookup('ansible.builtin.file', out ~ '/full-jarvis-voice-config.json') | from_json }}"
 
+    - name: Render the web app unit
+      ansible.builtin.template:
+        src: "{{ tpl_dir }}/home-ai-web.service.j2"
+        dest: "{{ out }}/home-ai-web.service"
+        mode: "0600"
+
+    - name: The web app listens on loopback, reads its tokens from credentials, and its handler is well-formed
+      ansible.builtin.assert:
+        that:
+          - "'Environment=HOME_AI_BIND=127.0.0.1' in web"
+          - "'Environment=PORT=8098' in web"
+          - "'ExecStart=/opt/node22/bin/node start.mjs' in web"
+          - "'LoadCredential=web_token:/etc/home-ai-web/web-token' in web"
+          - "'LoadCredential=iot_api_token:/etc/home-ai-web/iot-api-token' in web"
+          - "'a' * 48 not in web"
+          - "home_iot_web_serve_handler == {'port': 8446, 'mount': '/', 'backend': 'http://127.0.0.1:8098'}"
+      vars:
+        web: "{{ lookup('ansible.builtin.file', out ~ '/home-ai-web.service') }}"
+
     - name: Clean up
       ansible.builtin.file:
         path: "{{ out }}"

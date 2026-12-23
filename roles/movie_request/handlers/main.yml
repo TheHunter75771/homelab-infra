@@ -1,0 +1,20 @@
+---
+# Order matters: handlers run in this order, so the units are reloaded, then the guard re-applied, then the
+# service restarted.
+- name: Movie request daemon-reload
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+# reloaded also starts the guard if it isn't running yet (first install).
+- name: Movie request guard reload
+  ansible.builtin.systemd_service:
+    name: "{{ movie_request_guard_unit }}"
+    state: reloaded
+  ignore_errors: "{{ ansible_check_mode }}"
+
+# In check mode on a fresh host the unit isn't installed yet, which systemd_service reports as an error.
+- name: Movie request restart
+  ansible.builtin.systemd_service:
+    name: "{{ movie_request_service }}"
+    state: restarted
+  ignore_errors: "{{ ansible_check_mode }}"
