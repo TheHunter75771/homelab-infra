@@ -90,7 +90,7 @@
       - --disable-pip-version-check
       - --no-input
       - --require-hashes
-      - --only-binary=:all:
+      - "--only-binary=:all:"
       - --no-deps
       - -r
       - "{{ home_iot_app_dir }}/voice-requirements.lock"

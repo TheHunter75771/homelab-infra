@@ -34,7 +34,12 @@ home_iot_manager_conf_dir: /etc/iot-manager
 home_iot_voice_conf_dir: /etc/jarvis-voice
 
 # --- Node.js (Ubuntu archive; npm stays off the host, dependencies are built on the controller) ---
-home_iot_packages: [nodejs, python3-venv, rsync]
+home_iot_packages: [python3-venv, rsync, xz-utils]
+# Node.js: the official build pinned in versions.yml (node_release), unpacked to /opt/node-<version>; /opt/node22 points
+# at it. Ubuntu's nodejs has no TypeScript support, so it is not used.
+home_iot_node_root: /opt/node{{ home_iot_node_major }}
+home_iot_node_bin: "{{ home_iot_node_root }}/bin/node"
+home_iot_node_cache: /var/cache/home-iot
 home_iot_node_major: 22
 home_iot_node_min_minor: 18                  # 22.18 runs TypeScript directly (type stripping on by default)
 

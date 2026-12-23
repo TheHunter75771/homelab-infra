@@ -61,6 +61,11 @@ ollama_release:
   assets:
     ollama-linux-amd64.tar.zst: "7bedab90dd122661be78798e9f0edf37fccf0cccf2699d2c58ea1a3afdc04b6d"
     ollama-linux-amd64-rocm.tar.zst: "0e45493c905b781108cdce1986dfcdb629b29c829f326ded12fc4abde1299d8e"
+# §17 Node.js for iot-manager on ai-box (role home_iot). Official build: Ubuntu's nodejs is compiled without
+# TypeScript support (ERR_NO_TYPESCRIPT), and the manager runs src/*.ts directly. sha256 from the release's SHASUMS256.txt.
+node_release:
+  version: "v22.23.5"
+  sha256: "cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8"
 # §17 speech models for jarvis-voice (role home_iot), Hugging Face repos pinned to a commit. Home-AI's
 # scripts/fetch-models.sh downloads exactly these on the controller and records each file's sha256 in
 # scripts/models.sha256 (first download); role home_iot checks both and copies the files to ai-box.
