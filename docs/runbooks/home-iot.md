@@ -76,11 +76,11 @@ Re-pairing a bulb changes its key: run step 3 again and deploy.
 ## Web page for phones (§17.5)
 
 1. host_vars for ai-box: add this to `ai_control_serve_extra_handlers`, keeping what is there:
-   `{port: 8446, mount: /, backend: "http://127.0.0.1:8098"}`
+   `{port: 8455, mount: /, backend: "http://127.0.0.1:8098"}`
 2. `ansible-playbook playbooks/home-iot.yml --tags web --check --diff`, then without `--check`, then again (`changed=0`).
-3. On a phone with Tailscale on, open `https://<ai-box tailnet name>:8446/devices` and sign in with `home_iot_web_token`.
+3. On a phone with Tailscale on, open `https://<ai-box tailnet name>:8455/devices` and sign in with `home_iot_web_token`.
 
-Rollback: `sudo systemctl disable --now home-ai-web` and `sudo tailscale serve --https=8446 off`, and take the handler out
+Rollback: `sudo systemctl disable --now home-ai-web` and `sudo tailscale serve --https=8455 off`, and take the handler out
 of host_vars.
 
 ## Logs and rollback

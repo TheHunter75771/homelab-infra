@@ -75,7 +75,7 @@ home_iot_web_dir: /opt/home-ai/web
 home_iot_web_conf_dir: /etc/home-ai-web
 home_iot_web_node: /opt/node22/bin/node
 home_iot_web_port: 8098
-home_iot_web_serve_port: 8446
+home_iot_web_serve_port: 8455
 # List exactly this in host_vars ai_control_serve_extra_handlers too.
 home_iot_web_serve_handler:
   port: "{{ home_iot_web_serve_port | int }}"

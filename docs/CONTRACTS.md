@@ -3368,7 +3368,7 @@ Noah's ask: control the lights and plug from his phone with the tower off. The H
   the self-contained output, no npm.
 - Secrets: vault `home_iot_web_token` (24+ characters, what Noah types to sign in) and the existing `home_iot_api_token`,
   both through `LoadCredential`. The browser never gets the manager's token.
-- Published on the tailnet at https **:8446** by one additive `tailscale serve` handler. The task adds it only when missing,
+- Published on the tailnet at https **:8455** by one additive `tailscale serve` handler. The task adds it only when missing,
   refuses a port that already carries something else, and never resets the serve config. `ai_control_serve_extra_handlers`
   (host_vars) must list the same handler, or the next `ai-control.yml` would reset it away; the preflight checks that.
 - The app has its own sign-in and does not trust Tailscale identity headers, so it needs no local-access guard.

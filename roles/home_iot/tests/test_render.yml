@@ -108,7 +108,7 @@
           - "'LoadCredential=web_token:/etc/home-ai-web/web-token' in web"
           - "'LoadCredential=iot_api_token:/etc/home-ai-web/iot-api-token' in web"
           - "'a' * 48 not in web"
-          - "home_iot_web_serve_handler == {'port': 8446, 'mount': '/', 'backend': 'http://127.0.0.1:8098'}"
+          - "home_iot_web_serve_handler == {'port': 8455, 'mount': '/', 'backend': 'http://127.0.0.1:8098'}"
       vars:
         web: "{{ lookup('ansible.builtin.file', out ~ '/home-ai-web.service') }}"
 
