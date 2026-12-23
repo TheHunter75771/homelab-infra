@@ -52,7 +52,7 @@
   notify: Restart iot-manager
   ignore_errors: "{{ ansible_check_mode }}"   # --check on a fresh host: the tarball is not there yet
 
-- name: Base | {{ home_iot_node_root }} points at the pinned release
+- name: Base | The Node symlink points at the pinned release
   ansible.builtin.file:
     src: "/opt/node-{{ node_release.version }}"
     dest: "{{ home_iot_node_root }}"
