@@ -1,0 +1,58 @@
+---
+# Settings are plain files (0640 root:<service group>); secrets are 0600 root files read through systemd
+# LoadCredential, so they never sit in a config file, the environment or the journal.
+- name: Config | config directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: "{{ item.group }}"
+    mode: "0750"
+  loop:
+    - { path: "{{ home_iot_manager_conf_dir }}", group: "{{ home_iot_manager_user }}" }
+    - { path: "{{ home_iot_voice_conf_dir }}", group: "{{ home_iot_voice_user }}" }
+
+- name: Config | devices.json (Tuya local keys, so a credential too)
+  ansible.builtin.copy:
+    content: "{{ {'devices': home_iot_devices} | to_nice_json }}\n"
+    dest: "{{ home_iot_manager_conf_dir }}/devices.json"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart iot-manager
+
+- name: Config | manager secrets
+  ansible.builtin.copy:
+    content: "{{ item.value }}\n"
+    dest: "{{ home_iot_manager_conf_dir }}/{{ item.name }}"
+    owner: root
+    group: root
+    mode: "0600"
+  loop: "{{ home_iot_manager_secrets }}"
+  loop_control:
+    label: "{{ item.name }}"
+  no_log: true
+  notify: Restart iot-manager
+
+- name: Config | voice service secrets
+  ansible.builtin.copy:
+    content: "{{ item.value }}\n"
+    dest: "{{ home_iot_voice_conf_dir }}/{{ item.name }}"
+    owner: root
+    group: root
+    mode: "0600"
+  loop: "{{ home_iot_voice_secrets }}"
+  loop_control:
+    label: "{{ item.name }}"
+  no_log: true
+  notify: Restart jarvis-voice
+
+- name: Config | voice service settings
+  ansible.builtin.template:
+    src: jarvis-voice-config.json.j2
+    dest: "{{ home_iot_voice_conf_dir }}/config.json"
+    owner: root
+    group: "{{ home_iot_voice_user }}"
+    mode: "0640"
+  notify: Restart jarvis-voice

@@ -1,0 +1,122 @@
+---
+# Inputs first (controller), then Mosquitto on the host. Nothing is changed here.
+- name: Preflight | identifiers and secrets are set
+  ansible.builtin.assert:
+    that:
+      - lan_ip | default('') is match(home_iot_ipv4_re)
+      - tailnet_ip | default('') | length > 0
+      - lan_iface | default('') | length > 0
+      - home_iot_api_token | default('') | length >= 24
+      - home_iot_mqtt_password | default('') | length >= 12
+      - home_iot_device_tokens is mapping
+      - home_iot_device_tokens | length > 0
+      - home_iot_devices is sequence and home_iot_devices is not string
+    fail_msg: >-
+      Set lan_ip, lan_iface, tailnet_ip (host_vars) and, in the vault, home_iot_api_token (24+ chars),
+      home_iot_mqtt_password (12+), home_iot_device_tokens ({"room-audio-1": "<token>"}) and home_iot_devices
+      ([] for MQTT nodes only). See docs/runbooks/home-iot.md.
+    quiet: true
+  no_log: true
+
+- name: Preflight | device tokens are well-formed (ids [a-z0-9-]{3,32}, tokens 24+ chars)
+  ansible.builtin.assert:
+    that:
+      - item.key is match('^[a-z0-9-]{3,32}$')
+      - item.value is string
+      - item.value | length >= 24
+    fail_msg: "home_iot_device_tokens: bad entry for device id {{ item.key }}"
+    quiet: true
+  loop: "{{ home_iot_device_tokens | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: Preflight | Tapo credentials when a Tapo device is listed
+  ansible.builtin.assert:
+    that:
+      - home_iot_tapo_email | default('') | length > 0
+      - home_iot_tapo_password | default('') | length > 0
+    fail_msg: home_iot_devices lists a tapo device; set home_iot_tapo_email and home_iot_tapo_password in the vault.
+    quiet: true
+  when: home_iot_devices | selectattr('driver', 'equalto', 'tapo') | list | length > 0
+  no_log: true
+
+- name: Preflight | LAN clients are single IPv4 addresses
+  ansible.builtin.assert:
+    that: item is string and item is match(home_iot_ipv4_re)
+    fail_msg: "home_iot_lan_clients: {{ item }} is not one IPv4 address"
+    quiet: true
+  loop: "{{ home_iot_lan_clients }}"
+
+- name: Preflight | the Home-AI checkout on the controller
+  ansible.builtin.stat:
+    path: "{{ home_iot_src }}/{{ item }}"
+  loop:
+    - iot-manager/package-lock.json
+    - iot-manager/src/main.ts
+    - voice-service/jarvis_voice/__main__.py
+    - voice-service/requirements.txt
+    - scripts/fetch-models.sh
+  register: home_iot_src_stat
+  delegate_to: localhost
+  become: false
+  check_mode: false
+
+- name: Preflight | the Home-AI checkout has the room stack
+  ansible.builtin.assert:
+    that: home_iot_src_stat.results | rejectattr('stat.exists') | list | length == 0
+    fail_msg: >-
+      {{ home_iot_src }} is missing {{ home_iot_src_stat.results | rejectattr('stat.exists') | map(attribute='item') | list }}.
+      Clone Home-AI next to homelab-infra (or set home_iot_src) on the branch you are testing.
+    quiet: true
+
+- name: Preflight | Home-AI's voice requirements match versions.yml
+  ansible.builtin.assert:
+    that:
+      - ('aiohttp==' ~ python_packages.aiohttp) in home_iot_reqs
+      - ('faster-whisper==' ~ python_packages.faster_whisper) in home_iot_reqs
+      - ('piper-tts==' ~ python_packages.piper_tts) in home_iot_reqs
+    fail_msg: >-
+      voice-service/requirements.txt pins {{ home_iot_reqs | select('match', '^[a-z]') | list }}, versions.yml
+      python_packages pins aiohttp {{ python_packages.aiohttp }}, faster-whisper {{ python_packages.faster_whisper }},
+      piper-tts {{ python_packages.piper_tts }}. Bump both (and files/requirements.lock) together.
+    quiet: true
+  vars:
+    home_iot_reqs: "{{ lookup('ansible.builtin.file', home_iot_src ~ '/voice-service/requirements.txt').splitlines() | map('trim') | list }}"
+
+- name: Preflight | fetch-models.sh pins the same model commits as versions.yml
+  ansible.builtin.assert:
+    that:
+      - ('WHISPER_REV=' ~ speech_models.whisper.revision) in home_iot_fetch
+      - ('PIPER_REV=' ~ speech_models.piper.revision) in home_iot_fetch
+    fail_msg: Home-AI scripts/fetch-models.sh and versions.yml speech_models name different commits; align them.
+    quiet: true
+  vars:
+    home_iot_fetch: "{{ lookup('ansible.builtin.file', home_iot_src ~ '/scripts/fetch-models.sh') }}"
+
+# Mosquitto belongs to Home Assistant's local-only role. The manager needs it on loopback; nodes need it on the LAN.
+- name: Preflight | Mosquitto answers on 127.0.0.1:1883
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: 1883
+    timeout: 5
+  check_mode: false
+
+- name: Preflight | who listens on 1883
+  ansible.builtin.command:
+    argv: [ss, -Hltnp, "sport = :1883"]
+  register: home_iot_mqtt_listeners
+  changed_when: false
+  check_mode: false
+
+- name: Preflight | Mosquitto also listens where LAN nodes can reach it
+  ansible.builtin.assert:
+    that: >-
+      home_iot_mqtt_listeners.stdout_lines
+      | select('search', '(0\.0\.0\.0|\*|\[::\]|' ~ (lan_ip | regex_escape) ~ '):1883\s') | list | length > 0
+    fail_msg: >-
+      home_iot_lan_clients is set, but nothing listens on {{ lan_ip }}:1883 (listeners: {{ home_iot_mqtt_listeners.stdout_lines }}).
+      Add `listener 1883 {{ '{{' }} lan_ip {{ '}}' }}` (with allow_anonymous false and the password file) to Mosquitto's
+      config in the local Home Assistant role, or empty home_iot_lan_clients to deploy loopback-only first.
+      If Mosquitto runs in Docker with a published port, UFW does not see it: see docs/runbooks/home-iot.md.
+    quiet: true
+  when: home_iot_lan_clients | length > 0

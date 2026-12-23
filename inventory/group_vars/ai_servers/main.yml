@@ -11,7 +11,7 @@ ssh_hardening_allow_users:
   - "{{ operator_user }}"
   - "{{ backup_pull_user | default('backuppull') }}"   # §12.28: Open WebUI backup pull, rrsync + from= the gaming PC only
 # §12.2: declared inbound rules. Default deny everything else.
-firewall_allow_rules:
+ai_servers_firewall_base_rules:
   - { port: 22, proto: tcp, iface: tailscale0, comment: "ssh over tailnet" }
   - { port: 22, proto: tcp, iface: "{{ lan_iface }}", from: "{{ gaming_pc_lan_ip }}", comment: "ssh gaming-pc lan" }
   - { port: 22, proto: tcp, iface: "{{ lan_iface }}", from: "{{ mediaserver_lan_ip }}", comment: "ssh mediaserver recovery" }
@@ -23,6 +23,17 @@ firewall_allow_rules:
   - { port: 443, proto: tcp, iface: tailscale0, comment: "ai-control via tailscale serve" }
   # §12.25: forge-api listens on the ai bridge gateway; only open-webui (pinned .4) may connect. No iface: from+to pin it.
   - { port: 879, proto: tcp, from: "{{ ai_stack_webui_ip }}", to: 172.20.0.1, comment: "forge-api from open-webui" }
+# §17 room stack (role home_iot): each LAN client in home_iot_lan_clients (host_vars; the room nodes' fixed leases, and
+# gaming_pc_lan_ip while the tower stands in as a fake node) may reach Mosquitto 1883 and jarvis-voice 8093. Nothing
+# else on the LAN. Empty list: no rules.
+home_iot_firewall_rules: >-
+  {%- set rules = [] -%}
+  {%- for ip in home_iot_lan_clients | default([]) -%}
+  {%- set _ = rules.append({'port': 1883, 'proto': 'tcp', 'iface': lan_iface, 'from': ip, 'comment': 'mqtt from room node'}) -%}
+  {%- set _ = rules.append({'port': 8093, 'proto': 'tcp', 'iface': lan_iface, 'from': ip, 'comment': 'jarvis-voice from room node'}) -%}
+  {%- endfor -%}
+  {{ rules }}
+firewall_allow_rules: "{{ ai_servers_firewall_base_rules + home_iot_firewall_rules }}"
 # §12.8: install Docker from Docker's apt repo (pinned in versions.yml -> apt_packages, held).
 docker_install: true
 operator_key_from: ["{{ gaming_pc_tailnet_ip }}", "{{ gaming_pc_lan_ip }}"]

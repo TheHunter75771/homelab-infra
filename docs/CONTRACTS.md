@@ -3299,6 +3299,88 @@ Phone apps log in with the Navidrome username and password (Subsonic API).
 - MusicBrainz tagging quality decides Explo's match rate; duplicates are possible. Review after the first week.
 - Explo's next release should update playlists in place (merged upstream after v1.2.0). Re-pin when it ships.
 
+## 17. Room stack on ai-box: IoT manager and Jarvis voice (build started 2026-12-07)
+Asked by Noah 2026-12-07 ("set it up for testing"). Deploys the Home-AI repo's `iot-manager/` (replaces Home Assistant
+as the controller of the room: Feit/Tuya bulbs, the Tapo plug, ESP32 nodes over MQTT) and `voice-service/` (replaces HA
+Assist: Whisper and Piper on the CPU, room commands to the manager, questions to the broker's `assistant`) on ai-box,
+**beside** Home Assistant. HA and Mosquitto stay as they are (their role is local-only on ai-box and not in this repo).
+Retiring HA is a later, separate change after a side-by-side week. §15 and §16 are used, so this is §17.
+
+### 17.1 Runtime (role `home_iot`, playbook `playbooks/home-iot.yml`)
+| Piece | Where | Account | Listens |
+|---|---|---|---|
+| iot-manager | `/opt/home-ai/iot-manager`, `/opt/node22/bin/node src/main.ts` (official Node 22, pinned in versions.yml) | `iot` | `127.0.0.1:8099` only |
+| jarvis-voice | `/opt/home-ai/voice-service`, venv `/opt/jarvis-voice-venv` (CPython 3.14) | `jvoice` | `lan_ip:8093` |
+| Speech models | `/opt/jarvis-voice-models` (faster-whisper base.en, Piper en_US-lessac-medium), root 0644 | - | - |
+
+- Source is the controller's Home-AI checkout (`home_iot_src`, default `../Home-AI` beside this repo). Nothing is cloned on
+  ai-box. The manager's production `node_modules` is built on the controller (`npm ci --omit=dev --ignore-scripts`), as
+  role `dashboard` does. No npm on ai-box.
+- The venv installs exactly `roles/home_iot/files/requirements.lock` (33 wheels, `--require-hashes --only-binary=:all:
+  --no-deps`). `versions.yml python_packages` names aiohttp, faster_whisper, piper_tts, numpy; preflight checks that
+  Home-AI's `voice-service/requirements.txt` pins the same three direct versions.
+- Models: `versions.yml speech_models` pins each Hugging Face repo to a commit. Home-AI's `scripts/fetch-models.sh`
+  downloads them on the controller and records each file's sha256 in `scripts/models.sha256` on the first download
+  (trust on first use: the cloud build could not reach Hugging Face). The role refuses a file without a recorded hash or
+  with a different one, then copies the files. `HF_HUB_OFFLINE=1` in the unit: the service never downloads.
+- Secrets: vault `home_iot_api_token`, `home_iot_mqtt_password`, `home_iot_device_tokens`, `home_iot_devices` (Tuya local
+  keys), optional `home_iot_tapo_email`/`_password` and `home_iot_navidrome_password`. Each is a 0600 root file under
+  `/etc/iot-manager/` or `/etc/jarvis-voice/`, read through `LoadCredential`; units list only the files that exist.
+- Units are hardened like the Home-AI originals (ProtectSystem=strict, no capabilities, AF_INET/INET6/UNIX only).
+  Fixed from the original voice unit: `python -I` ignores PYTHONPATH, so the module was never found; the role uses
+  `-s -P -B` (Home-AI fixed the same).
+- Music (`home_iot_music`) is off by default.
+
+### 17.2 Network (Lead: `group_vars/ai_servers/main.yml`; module A rules unchanged)
+- `firewall_allow_rules` is now `ai_servers_firewall_base_rules` (the existing list, unchanged) plus
+  `home_iot_firewall_rules`, generated from host_vars `home_iot_lan_clients`: for each address, `1883/tcp` and `8093/tcp`
+  on `lan_iface` from that address only. Room nodes have fixed DHCP leases. During testing the tower's
+  `gaming_pc_lan_ip` is in the list (it stands in as a node); take it out after the real node works.
+- Mosquitto must listen on `lan_ip:1883` (or all addresses) with passwords required. That config lives in the local HA
+  role; preflight fails with the fix when `home_iot_lan_clients` is non-empty and nothing listens there. If Mosquitto is
+  a Docker container with a published port, UFW INPUT rules do not apply (§12.10): the DOCKER-USER guard decides, and
+  that needs its own module A change.
+- Questions go to the broker at `tailnet_ip:11434` (the published port, as role `voice_profile`).
+
+### 17.3 Checks
+- Offline: `roles/home_iot/tests/test_render.yml` (units carry exactly the credentials that exist, the voice unit
+  imports its package, config values). Preflight and build were exercised against a stand-in broker with fake model
+  files: good path, Mosquitto loopback-only, a tampered model, no recorded hashes (each refused with its message).
+- On ai-box (verify.yml, read-only): both `/healthz`, the manager's current run logged `[mqtt] connected to the broker`,
+  and the device list with online state.
+- End to end from the tower: Home-AI `scripts/smoke-test.sh` against ai-box (Home-AI `docs/iot/testing.md`, stage 3).
+
+### 17.4 Module ownership
+| Module | Owns in §17 |
+|---|---|
+| S room stack (new) | `roles/home_iot/`, `playbooks/home-iot.yml`, `docs/runbooks/home-iot.md`, `scripts/home-iot-devices.py` |
+| Lead | `versions.yml` entries, `group_vars/ai_servers/main.yml` (rule list split and `home_iot_firewall_rules`), this section |
+| Integration | first run `--check --diff`, then deploy, idempotence (second run `changed=0`), the smoke test |
+
+### 17.5 Web app on ai-box (added 2026-12-23, module S)
+Noah's ask: control the lights and plug from his phone with the tower off. The Home-AI web app (`/devices`) runs on ai-box.
+
+| Piece | Where | Account | Listens |
+|---|---|---|---|
+| home-ai-web | `/opt/home-ai/web`, `start.mjs` on the role's pinned Node | `homeaiweb` | `127.0.0.1:8098` only |
+
+- Built on the controller from the Home-AI checkout (`npm run build:standalone`), only when its source changed. ai-box gets
+  the self-contained output, no npm.
+- Secrets: vault `home_iot_web_token` (24+ characters, what Noah types to sign in) and the existing `home_iot_api_token`,
+  both through `LoadCredential`. The browser never gets the manager's token.
+- Published on the tailnet at https **:8455** by one additive `tailscale serve` handler. The task adds it only when missing,
+  refuses a port that already carries something else, and never resets the serve config. `ai_control_serve_extra_handlers`
+  (host_vars) must list the same handler, or the next `ai-control.yml` would reset it away; the preflight checks that.
+- The app has its own sign-in and does not trust Tailscale identity headers, so it needs no local-access guard.
+- `playbooks/home-iot.yml --tags web` deploys only this piece and leaves the manager and the voice service alone.
+
+### 17.6 Open points
+- Not run on ai-box yet (no machine was reachable on 2026-12-07). The Integrator's first run proves it.
+- Whether Mosquitto on ai-box is native or Docker, and what it listens on, is unknown from this repo (17.2).
+- Ubuntu's nodejs (22.22.1 on 26.04) is compiled without TypeScript support (`ERR_NO_TYPESCRIPT`), so the role installs
+  the official Node build pinned in versions.yml (`node_release`, sha256 checked) to `/opt/node-<version>` with
+  `/opt/node22` pointing at it. base.yml checks the version and `process.features.typescript` and stops if either is wrong.
+
 ## 19. Movie requests from a phone Shortcut (build started 2026-12-19)
 Asked for by Noah on 2026-12-19:
 - Request a movie from an iPhone Shortcut without logging in to Jellyseerr each time.
