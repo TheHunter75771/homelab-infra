@@ -85,8 +85,9 @@ tower, in this checkout:
 python3 scripts/home-iot-devices.py bulb path/to/secrets.yaml   # the file the bulb was built with
 ```
 
-It asks for the bulb's name and address, checks that the bulb accepts the password, and saves it encrypted beside the
-plug. Then deploy (above). When a bulb gets another address, run it again with the same name.
+It asks for the bulb's name, the ESPHome name it was built with and its address, checks that the bulb accepts the
+password, and saves it encrypted beside the plug. Then deploy (above). When the bulb gets another address, the manager
+finds it by its ESPHome name.
 
 ## Bulbs and plug (with Tuya's and TP-Link's cloud)
 

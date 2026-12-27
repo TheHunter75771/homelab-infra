@@ -243,11 +243,11 @@ def light_answers(ip, password, port=80):
         return str(getattr(err, "reason", err))
 
 
-def with_bulb(devices, name, ip, password):
+def with_bulb(devices, name, host, ip, password):
     """The device list with this bulb added, or updated in place when an ESPHome bulb has the same name."""
     if any(d["driver"] == "esphome" and d["esphome"]["ip"] == ip and d["name"] != name for d in devices):
         sys.exit("Another bulb is saved with that address. Check the address.")
-    settings = {"ip": ip, "password": password}
+    settings = {"ip": ip, "host": host, "password": password}
     for i, d in enumerate(devices):
         if d["driver"] == "esphome" and d["name"] == name:
             return [*devices[:i], {**d, "esphome": {**d["esphome"], **settings}}, *devices[i + 1:]]
@@ -264,11 +264,14 @@ def add_bulb(secrets_file):
     old = existing()
     own_token = not token_in_main_vault()
     name = input("  Bulb name (Room bulb 1): ").strip() or "Room bulb 1"
+    host = input(f"  Name it was built with ({slug(name, set())}): ").strip() or slug(name, set())
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", host):
+        sys.exit("That is not an ESPHome name, such as room-bulb-1.")
     ip = ask_ip("  Bulb IP address: ")
     problem = light_answers(ip, password)
     if problem:
         sys.exit(f"The bulb did not answer as expected: {problem}. Nothing was saved.")
-    values = {**old, "home_iot_devices": with_bulb(old.get("home_iot_devices") or [], name, ip, password)}
+    values = {**old, "home_iot_devices": with_bulb(old.get("home_iot_devices") or [], name, host, ip, password)}
     if own_token:
         values["home_iot_web_token"] = old.get("home_iot_web_token") or secrets.token_urlsafe(24)
     save(values)

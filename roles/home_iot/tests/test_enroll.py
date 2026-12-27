@@ -188,21 +188,21 @@ class OwnBulb(HomekitPlug):
         good = self.secrets_file("fake-web-pass")
         self.run_with(enroll.add_homekit_plug, "", "192.0.2.9")
         token = enroll.existing()["home_iot_web_token"]
-        self.run_with(lambda: enroll.add_bulb(good), "", "192.0.2.20")
-        self.run_with(lambda: enroll.add_bulb(good), "", "192.0.2.21")  # the same bulb at a new address
-        self.run_with(lambda: enroll.add_bulb(good), "Room bulb 2", "192.0.2.22")
+        self.run_with(lambda: enroll.add_bulb(good), "", "", "192.0.2.20")
+        self.run_with(lambda: enroll.add_bulb(good), "", "", "192.0.2.21")  # the same bulb at a new address
+        self.run_with(lambda: enroll.add_bulb(good), "Room bulb 2", "", "192.0.2.22")
         saved = enroll.existing()
         self.assertEqual(saved["home_iot_web_token"], token)
         self.assertEqual([(d["id"], d["driver"]) for d in saved["home_iot_devices"]],
                          [("room-plug", "homekit"), ("room-bulb-1", "esphome"), ("room-bulb-2", "esphome")])
-        self.assertEqual(saved["home_iot_devices"][1]["esphome"], {"ip": "192.0.2.21", "password": "fake-web-pass"})
+        self.assertEqual(saved["home_iot_devices"][1]["esphome"], {"ip": "192.0.2.21", "host": "room-bulb-1", "password": "fake-web-pass"})
         with self.assertRaises(SystemExit):  # two bulbs at one address
-            self.run_with(lambda: enroll.add_bulb(good), "Room bulb 3", "192.0.2.22")
+            self.run_with(lambda: enroll.add_bulb(good), "Room bulb 3", "", "192.0.2.22")
         self.assertNotIn("fake-web-pass", self.shown.getvalue() + self.path.read_text())
 
     def test_nothing_is_saved_when_the_bulb_refuses(self):
         with self.assertRaises(SystemExit) as stop:
-            self.run_with(lambda: enroll.add_bulb(self.secrets_file("wrong")), "", "192.0.2.20")
+            self.run_with(lambda: enroll.add_bulb(self.secrets_file("wrong")), "", "", "192.0.2.20")
         self.assertIn("refused the password", str(stop.exception))
         self.assertFalse(self.path.exists())
 
