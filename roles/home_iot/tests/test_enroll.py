@@ -179,9 +179,9 @@ class OwnBulb(HomekitPlug):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def secrets_file(self, password):
+    def secrets_file(self, value):
         path = Path(self.tmp.name) / "secrets.yaml"
-        path.write_text(f'wifi_password: "home"\nbulb_web_password: "{password}"\n')
+        path.write_text(f'wifi_password: "home"\nbulb_web_password: "{value}"\n')
         return str(path)
 
     def test_a_bulb_is_added_updated_in_place_and_kept(self):
