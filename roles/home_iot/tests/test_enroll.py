@@ -1,5 +1,7 @@
 """scripts/home-iot-devices.py without Tuya, a network or a real vault password."""
+import base64
 import contextlib
+import http.server
 import importlib.util
 import io
 import json
@@ -7,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from pathlib import Path
@@ -145,6 +148,69 @@ class HomekitPlug(unittest.TestCase):
             self.run_with(enroll.add_homekit_plug, "", "192.0.2.9")
         self.assertEqual([c[0][0] for c in self.calls], ["pair", "remove"])
         self.assertEqual(json.loads(self.calls[-1][1])["pairing"], HOMEKIT["pairing"])
+
+
+class OwnBulb(HomekitPlug):
+    """The bulb command against a stand-in for the bulb's web page."""
+
+    test_pairing_is_saved_encrypted_kept_by_the_tuya_run_and_removable = None
+    test_the_plug_is_released_when_the_keys_cannot_be_saved = None
+
+    def setUp(self):
+        super().setUp()
+        want = "Basic " + base64.b64encode(b"manager:fake-web-pass").decode()
+
+        class Bulb(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                ok = self.headers["Authorization"] == want and self.path == "/light/Light"
+                self.send_response(200 if ok else 401)
+                self.end_headers()
+                self.wfile.write(b'{"id":"light-light","state":"ON"}' if ok else b"")
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Bulb)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        real = enroll.light_answers
+        patcher = mock.patch.object(enroll, "light_answers", lambda _ip, pw: real("127.0.0.1", pw, server.server_port))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def secrets_file(self, password):
+        path = Path(self.tmp.name) / "secrets.yaml"
+        path.write_text(f'wifi_password: "home"\nbulb_web_password: "{password}"\n')
+        return str(path)
+
+    def test_a_bulb_is_added_updated_in_place_and_kept(self):
+        good = self.secrets_file("fake-web-pass")
+        self.run_with(enroll.add_homekit_plug, "", "192.0.2.9")
+        token = enroll.existing()["home_iot_web_token"]
+        self.run_with(lambda: enroll.add_bulb(good), "", "192.0.2.20")
+        self.run_with(lambda: enroll.add_bulb(good), "", "192.0.2.21")  # the same bulb at a new address
+        self.run_with(lambda: enroll.add_bulb(good), "Room bulb 2", "192.0.2.22")
+        saved = enroll.existing()
+        self.assertEqual(saved["home_iot_web_token"], token)
+        self.assertEqual([(d["id"], d["driver"]) for d in saved["home_iot_devices"]],
+                         [("room-plug", "homekit"), ("room-bulb-1", "esphome"), ("room-bulb-2", "esphome")])
+        self.assertEqual(saved["home_iot_devices"][1]["esphome"], {"ip": "192.0.2.21", "password": "fake-web-pass"})
+        with self.assertRaises(SystemExit):  # two bulbs at one address
+            self.run_with(lambda: enroll.add_bulb(good), "Room bulb 3", "192.0.2.22")
+        self.assertNotIn("fake-web-pass", self.shown.getvalue() + self.path.read_text())
+
+    def test_nothing_is_saved_when_the_bulb_refuses(self):
+        with self.assertRaises(SystemExit) as stop:
+            self.run_with(lambda: enroll.add_bulb(self.secrets_file("wrong")), "", "192.0.2.20")
+        self.assertIn("refused the password", str(stop.exception))
+        self.assertFalse(self.path.exists())
+
+    def test_password_forms(self):
+        for line in ('bulb_web_password: "a b#c"', "bulb_web_password: 'a b#c'  # note"):
+            self.assertEqual(enroll.web_password(f"x: 1\n{line}\n"), "a b#c")
+        self.assertEqual(enroll.web_password("bulb_web_password: abc # note"), "abc")
+        self.assertIsNone(enroll.web_password('#bulb_web_password: "x"\nbulb_web_password: ""\n'))
 
 
 if __name__ == "__main__":

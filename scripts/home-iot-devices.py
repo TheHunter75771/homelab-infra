@@ -7,6 +7,10 @@ Run on the gaming tower, on the same network as the plug. Needs Node 22 and the 
     python3 scripts/home-iot-devices.py plug          # asks for the plug's address and its HomeKit setup code
     python3 scripts/home-iot-devices.py plug-remove   # the plug forgets the manager again
 
+Add a bulb that runs our own software (Home-AI firmware/feit-bulb), or change its address:
+
+    python3 scripts/home-iot-devices.py bulb path/to/secrets.yaml   # the file the bulb's software was built with
+
 With Tuya's cloud (stock Feit firmware), after pairing the bulbs in Smart Life and linking the Smart Life account to a
 Tuya cloud project (same runbook, "Bulbs and plug"):
 
@@ -18,6 +22,7 @@ network, asks for the plug's address and the TP-Link login, and writes one encry
 inventory/host_vars/ai-box/vault_devices.yml (git-ignored). Keys and passwords are never printed or stored
 unencrypted. Run it again after re-pairing a bulb; it keeps the web sign-in token and a HomeKit plug.
 """
+import base64
 import getpass
 import ipaddress
 import json
@@ -27,6 +32,8 @@ import secrets
 import shutil
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -216,6 +223,58 @@ def remove_homekit_plug():
         print(f"{plug['name']} is free to pair again. Deploy playbooks/home-iot.yml so the manager drops it too.")
 
 
+def web_password(text):
+    """The bulb's web password from ESPHome's secrets.yaml, without needing a YAML library."""
+    hit = re.search(r"""^bulb_web_password:[ \t]*(?:"([^"\\]+)"|'([^']+)'|([^\s"'#]+))[ \t]*(?:#.*)?$""", text, re.M)
+    return next(g for g in hit.groups() if g) if hit else None
+
+
+def light_answers(ip, password, port=80):
+    """None when the bulb accepts the password and shows its light, otherwise what went wrong."""
+    login = base64.b64encode(f"manager:{password}".encode()).decode()
+    ask = urllib.request.Request(f"http://{ip}:{port}/light/Light", headers={"Authorization": f"Basic {login}"})
+    try:
+        # No proxy: the bulb is on this network, and its password must stay here.
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(ask, timeout=5) as res:
+            return None if "state" in json.load(res) else "it answered, but not like our light"
+    except urllib.error.HTTPError as err:
+        return "it refused the password" if err.code == 401 else f"it answered HTTP {err.code}"
+    except (OSError, ValueError) as err:
+        return str(getattr(err, "reason", err))
+
+
+def with_bulb(devices, name, ip, password):
+    """The device list with this bulb added, or updated in place when an ESPHome bulb has the same name."""
+    if any(d["driver"] == "esphome" and d["esphome"]["ip"] == ip and d["name"] != name for d in devices):
+        sys.exit("Another bulb is saved with that address. Check the address.")
+    settings = {"ip": ip, "password": password}
+    for i, d in enumerate(devices):
+        if d["driver"] == "esphome" and d["name"] == name:
+            return [*devices[:i], {**d, "esphome": {**d["esphome"], **settings}}, *devices[i + 1:]]
+    return [*devices, {"id": slug(name, taken_ids(devices)), "name": name, "driver": "esphome", "kind": "bulb",
+                       "room": "room", "esphome": settings}]
+
+
+def add_bulb(secrets_file):
+    check_checkout()
+    path = Path(secrets_file).expanduser()
+    password = web_password(path.read_text(encoding="utf-8")) if path.is_file() else None
+    if not password:
+        sys.exit(f"No bulb_web_password in {path}.")
+    old = existing()
+    own_token = not token_in_main_vault()
+    name = input("  Bulb name (Room bulb 1): ").strip() or "Room bulb 1"
+    ip = ask_ip("  Bulb IP address: ")
+    problem = light_answers(ip, password)
+    if problem:
+        sys.exit(f"The bulb did not answer as expected: {problem}. Nothing was saved.")
+    values = {**old, "home_iot_devices": with_bulb(old.get("home_iot_devices") or [], name, ip, password)}
+    if own_token:
+        values["home_iot_web_token"] = old.get("home_iot_web_token") or secrets.token_urlsafe(24)
+    save(values)
+    print(f"Saved {name}, encrypted, in {VAULT.name}. Deploy playbooks/home-iot.yml to load it.")
+
+
 def main():
     import tinytuya
 
@@ -239,14 +298,15 @@ def main():
 
     print("Looking for them on this network (about 20 seconds)...")
     found = tinytuya.deviceScan(verbose=False, poll=False, byID=True) or {}
-    kept, _ = split_homekit(old)
+    plugs, others = split_homekit(old)
+    kept = [*plugs, *(d for d in others if d["driver"] == "esphome")]
     taken = taken_ids(kept)
     entries = tuya_entries(devices, found, taken)
 
     values = {}
     if own_token:
         values["home_iot_web_token"] = old.get("home_iot_web_token") or secrets.token_urlsafe(24)
-    if not kept and input("Add a Tapo plug with its TP-Link login? [Y/n] ").strip().lower() not in ("n", "no"):
+    if not plugs and input("Add a Tapo plug with its TP-Link login? [Y/n] ").strip().lower() not in ("n", "no"):
         name = input("  Plug name (Room plug): ").strip() or "Room plug"
         ip = ask_ip("  Plug IP address (Tapo app, plug settings, Device Info): ")
         entries.append({"id": slug(name, taken), "name": name, "driver": "tapo", "kind": "plug", "room": "room",
@@ -266,7 +326,9 @@ def main():
 COMMANDS = {(): main, ("plug",): add_homekit_plug, ("plug-remove",): remove_homekit_plug}
 
 if __name__ == "__main__":
-    command = COMMANDS.get(tuple(sys.argv[1:]))
-    if not command:
-        sys.exit(f"usage: home-iot-devices.py [plug | plug-remove]")
-    command()
+    if sys.argv[1:2] == ["bulb"] and len(sys.argv) == 3:
+        add_bulb(sys.argv[2])
+    elif tuple(sys.argv[1:]) in COMMANDS:
+        COMMANDS[tuple(sys.argv[1:])]()
+    else:
+        sys.exit("usage: home-iot-devices.py [plug | plug-remove | bulb SECRETS_FILE]")

@@ -60,7 +60,7 @@ Then from the tower, Home-AI `docs/iot/testing.md` stage 3 (fake node against ai
 ## Plug over HomeKit (no cloud account)
 
 For the Tapo P306, or any Wi-Fi plug with a HomeKit setup code. The manager talks to it directly on the LAN; TP-Link's
-login is not used. Not yet run against the real plug.
+login is not used. In use since 2026-12-27.
 
 1. If the plug is in Apple's Home app, remove it there. Don't factory reset it: that also clears its Wi-Fi.
 2. Unplug it and plug it back in. Pairing closes 10 minutes after power-on.
@@ -75,6 +75,18 @@ login is not used. Not yet run against the real plug.
 
 To undo: `python3 scripts/home-iot-devices.py plug-remove`, then deploy. Do this before deleting the vault file, or only
 a factory reset frees the plug.
+
+## Bulbs with our own software (no cloud account)
+
+For a Feit OM60/RGBW/CA/AG/3 (N) that runs Home-AI `firmware/feit-bulb` (its README covers the conversion). On the
+tower, in this checkout:
+
+```bash
+python3 scripts/home-iot-devices.py bulb path/to/secrets.yaml   # the file the bulb was built with
+```
+
+It asks for the bulb's name and address, checks that the bulb accepts the password, and saves it encrypted beside the
+plug. Then deploy (above). When a bulb gets another address, run it again with the same name.
 
 ## Bulbs and plug (with Tuya's and TP-Link's cloud)
 
