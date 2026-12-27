@@ -11,7 +11,7 @@ ssh_hardening_allow_users:
   - "{{ operator_user }}"
   - "{{ backup_pull_user | default('backuppull') }}"   # §12.28: Open WebUI backup pull, rrsync + from= the gaming PC only
 # §12.2: declared inbound rules. Default deny everything else.
-firewall_allow_rules:
+ai_servers_firewall_base_rules:
   - { port: 22, proto: tcp, iface: tailscale0, comment: "ssh over tailnet" }
   - { port: 22, proto: tcp, iface: "{{ lan_iface }}", from: "{{ gaming_pc_lan_ip }}", comment: "ssh gaming-pc lan" }
   - { port: 22, proto: tcp, iface: "{{ lan_iface }}", from: "{{ mediaserver_lan_ip }}", comment: "ssh mediaserver recovery" }
@@ -23,6 +23,18 @@ firewall_allow_rules:
   - { port: 443, proto: tcp, iface: tailscale0, comment: "ai-control via tailscale serve" }
   # §12.25: forge-api listens on the ai bridge gateway; only open-webui (pinned .4) may connect. No iface: from+to pin it.
   - { port: 879, proto: tcp, from: "{{ ai_stack_webui_ip }}", to: 172.20.0.1, comment: "forge-api from open-webui" }
+# §20 room speakers (role room_audio): each receiver in room_audio_receivers (host_vars) may reach Snapserver's audio port
+# 1704, and the gaming PC its control page 1780. Nothing else on the LAN. Empty list (the default): no rules at all.
+room_audio_firewall_rules: >-
+  {%- set rules = [] -%}
+  {%- for ip in room_audio_receivers | default([]) -%}
+  {%- set _ = rules.append({'port': 1704, 'proto': 'tcp', 'iface': lan_iface, 'from': ip, 'comment': 'room speaker audio'}) -%}
+  {%- endfor -%}
+  {%- if rules -%}
+  {%- set _ = rules.append({'port': 1780, 'proto': 'tcp', 'iface': lan_iface, 'from': gaming_pc_lan_ip, 'comment': 'room speaker control from gaming-pc'}) -%}
+  {%- endif -%}
+  {{ rules }}
+firewall_allow_rules: "{{ ai_servers_firewall_base_rules + room_audio_firewall_rules }}"
 # §12.8: install Docker from Docker's apt repo (pinned in versions.yml -> apt_packages, held).
 docker_install: true
 operator_key_from: ["{{ gaming_pc_tailnet_ip }}", "{{ gaming_pc_lan_ip }}"]

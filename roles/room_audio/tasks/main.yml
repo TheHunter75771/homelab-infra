@@ -1,0 +1,17 @@
+---
+# Role room_audio (docs/CONTRACTS.md §20). Hosts: ai_servers. The config and the drop-in are written before the package
+# is installed: the package starts the service itself, and its own config listens on every address.
+- name: Preflight checks
+  ansible.builtin.import_tasks: preflight.yml
+
+- name: Control page
+  ansible.builtin.import_tasks: web.yml
+
+- name: Config, package and service
+  ansible.builtin.import_tasks: service.yml
+
+- name: Read-only checks
+  ansible.builtin.include_tasks: verify.yml
+  when:
+    - room_audio_verify | bool
+    - not ansible_check_mode

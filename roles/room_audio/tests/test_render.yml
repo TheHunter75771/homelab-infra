@@ -1,0 +1,62 @@
+---
+# Offline test for role room_audio and its firewall rules (no root, nothing applied, documentation-range addresses).
+#   ansible-playbook -i localhost, -c local roles/room_audio/tests/test_render.yml </dev/null 2>&1 | cat
+- name: Render room_audio
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - ../defaults/main.yml
+    - ../vars/main.yml
+    - ../../../inventory/group_vars/all/versions.yml
+    - ../../../inventory/group_vars/ai_servers/main.yml
+  vars:
+    tpl_dir: "{{ playbook_dir | dirname }}/templates"
+    lan_iface: lan0
+    lan_ip: 192.0.2.10
+    gaming_pc_lan_ip: 192.0.2.20
+    mediaserver_lan_ip: 192.0.2.40
+    gaming_pc_tailnet_ip: 100.64.0.20
+    mediaserver_tailnet_ip: 100.64.0.40
+    conf: "{{ lookup('ansible.builtin.template', tpl_dir ~ '/snapserver.conf.j2') }}"
+    unit: "{{ lookup('ansible.builtin.template', tpl_dir ~ '/homelab.conf.j2') }}"
+  tasks:
+    - name: No receivers means no speaker rules
+      ansible.builtin.assert:
+        that:
+          - room_audio_firewall_rules == []
+          - firewall_allow_rules == ai_servers_firewall_base_rules
+
+    - name: Two receivers
+      ansible.builtin.set_fact:
+        room_audio_receivers: [192.0.2.31, 192.0.2.32]
+
+    - name: Only the receivers reach the audio port, and only the PC reaches the control page
+      ansible.builtin.assert:
+        that:
+          - firewall_allow_rules | length == ai_servers_firewall_base_rules | length + 3
+          - room_audio_firewall_rules | map(attribute='iface') | unique == ['lan0']
+          - audio | map(attribute='from') | list == ['192.0.2.31', '192.0.2.32']
+          - control | map(attribute='from') | list == ['192.0.2.20']
+      vars:
+        audio: "{{ firewall_allow_rules | selectattr('port', 'equalto', room_audio_stream_port) | list }}"
+        control: "{{ firewall_allow_rules | selectattr('port', 'equalto', room_audio_control_port) | list }}"
+
+    - name: Snapserver listens only where declared, with no TCP control port and no mDNS
+      ansible.builtin.assert:
+        that:
+          - conf | regex_findall('(?m)^bind_to_address = (.*)$') == ['127.0.0.1', '192.0.2.10', '192.0.2.10']
+          - conf is search('(?m)^\[tcp-control\]\nenabled = false$')
+          - conf is search('(?m)^mdns_enabled = false$')
+          - conf is search('(?m)^source = tcp://192\.0\.2\.20:4711\?name=PC&mode=client$')
+          - conf is search('(?m)^buffer = 500$')
+          - conf is search('(?m)^doc_root = /opt/homelab-snapweb/v[0-9.]+$')
+
+    - name: The unit may talk only to loopback, the PC and the receivers, and waits for its address
+      ansible.builtin.assert:
+        that:
+          - "'IPAddressDeny=any' in unit"
+          - >-
+            unit | regex_findall('(?m)^IPAddressAllow=(.*)$')
+            == ['localhost', '192.0.2.20', '192.0.2.31', '192.0.2.32']
+          - unit is search('(?m)^ExecStartPre=.* 192\.0\.2\.10/')
+          - unit is search('(?m)^SystemCallFilter=capset$')

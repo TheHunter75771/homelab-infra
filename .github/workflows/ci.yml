@@ -194,6 +194,8 @@ jobs:
         run: python3 -m unittest discover -s roles/movie_request/tests -v
       - name: movie_request role offline (preflight, install/prune, config validate, check mode)
         run: ANSIBLE_VAULT_PASSWORD_FILE=/tmp/vault-pass ansible-playbook -i localhost, -c local roles/movie_request/tests/test_offline.yml
+      - name: room_audio (render, firewall rules)
+        run: ANSIBLE_VAULT_PASSWORD_FILE=/tmp/vault-pass ansible-playbook -i localhost, -c local roles/room_audio/tests/test_render.yml
       - name: base sysctl filter
         run: python3 -m unittest discover -s roles/base/tests -v
       - name: base sysctl files

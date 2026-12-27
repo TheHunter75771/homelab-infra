@@ -1,0 +1,41 @@
+# Managed by Ansible: role room_audio (docs/CONTRACTS.md §20). Added to the package's snapserver.service.
+[Service]
+# Snapserver keeps running without listening when its address isn't up yet, so wait for the address first.
+ExecStartPre=/bin/sh -c 'n=0; until ip -4 -o addr show | grep -qF " {{ lan_ip }}/"; do n=$((n+1)); [ $n -lt {{ room_audio_address_wait_seconds }} ] || exit 1; sleep 1; done'
+Restart=always
+RestartSec=10
+
+# The control API has no login and can add a stream from any file or address the service can reach (§20.3). Keep that small.
+IPAddressDeny=any
+IPAddressAllow=localhost
+IPAddressAllow={{ room_audio_source_host }}
+{% for ip in room_audio_receivers %}
+IPAddressAllow={{ ip }}
+{% endfor %}
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ReadWritePaths=/var/lib/snapserver
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ProtectProc=invisible
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+# `ip` in ExecStartPre drops its capabilities with capset (part of @privileged) and is killed without it.
+SystemCallFilter=capset
+UMask=0077

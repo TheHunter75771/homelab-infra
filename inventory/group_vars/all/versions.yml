@@ -56,3 +56,8 @@ ollama_release:
   assets:
     ollama-linux-amd64.tar.zst: "7bedab90dd122661be78798e9f0edf37fccf0cccf2699d2c58ea1a3afdc04b6d"
     ollama-linux-amd64-rocm.tar.zst: "0e45493c905b781108cdce1986dfcdb629b29c829f326ded12fc4abde1299d8e"
+# §20 Snapweb, Snapserver's control page (role room_audio). The project publishes no checksum file: this sha256 was
+# computed from the release's snapweb.zip on 2026-12-27.
+snapweb_release:
+  version: "v0.9.3"
+  sha256: "cc258df98b8c474ea19048bc84c0c2e2c5fbc3b0856aef03a838f3a4489fa4c7"

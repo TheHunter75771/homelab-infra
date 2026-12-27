@@ -1,0 +1,46 @@
+---
+- name: Service | config
+  ansible.builtin.template:
+    src: snapserver.conf.j2
+    dest: /etc/snapserver.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart snapserver
+
+- name: Service | drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/snapserver.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Service | hardening drop-in
+  ansible.builtin.template:
+    src: homelab.conf.j2
+    dest: /etc/systemd/system/snapserver.service.d/homelab.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart snapserver
+
+# Ansible's apt default (force-confdef, force-confold) keeps the config written above.
+- name: Service | package
+  ansible.builtin.apt:
+    name: snapserver
+    state: present
+    install_recommends: false
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Service | pending restart now, so the checks see the new config
+  ansible.builtin.meta: flush_handlers
+
+- name: Service | enabled and running
+  ansible.builtin.systemd_service:
+    name: snapserver.service
+    enabled: true
+    state: started
+  # A first --check run has not installed the package, so systemd cannot find the unit.
+  ignore_errors: "{{ ansible_check_mode }}"

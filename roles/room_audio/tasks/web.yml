@@ -1,0 +1,50 @@
+---
+# Ubuntu's snapserver package ships only a placeholder page. Snapweb is the project's own control page: static files,
+# pinned in versions.yml, served by snapserver. Each version has its own directory.
+- name: Web | unzip
+  ansible.builtin.apt:
+    name: unzip
+    state: present
+    install_recommends: false
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Web | directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ room_audio_web_root }}"
+    - "{{ room_audio_web_dir }}"
+
+- name: Web | is this version unpacked
+  ansible.builtin.stat:
+    path: "{{ room_audio_web_dir }}/index.html"
+  register: room_audio_web_index
+
+# A first --check run has no directory to download into.
+- name: Web | download and unpack
+  when:
+    - not room_audio_web_index.stat.exists
+    - not ansible_check_mode
+  block:
+    - name: Web | download the pinned release
+      ansible.builtin.get_url:
+        url: "https://github.com/badaix/snapweb/releases/download/{{ snapweb_release.version }}/snapweb.zip"
+        dest: "{{ room_audio_web_root }}/snapweb-{{ snapweb_release.version }}.zip"
+        checksum: "sha256:{{ snapweb_release.sha256 }}"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Web | unpack
+      ansible.builtin.unarchive:
+        src: "{{ room_audio_web_root }}/snapweb-{{ snapweb_release.version }}.zip"
+        dest: "{{ room_audio_web_dir }}"
+        remote_src: true
+        owner: root
+        group: root
+        mode: "u=rwX,go=rX"
