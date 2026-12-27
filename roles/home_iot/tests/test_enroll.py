@@ -200,6 +200,24 @@ class OwnBulb(HomekitPlug):
             self.run_with(lambda: enroll.add_bulb(good), "Room bulb 3", "", "192.0.2.22")
         self.assertNotIn("fake-web-pass", self.shown.getvalue() + self.path.read_text())
 
+    def test_rename_keeps_the_rest_and_a_later_bulb_run_finds_the_same_entry(self):
+        good = self.secrets_file("fake-web-pass")
+        self.run_with(enroll.add_homekit_plug, "", "192.0.2.9")
+        self.run_with(lambda: enroll.add_bulb(good), "", "", "192.0.2.20")
+        before = enroll.existing()
+        self.run_with(lambda: enroll.rename("Room bulb 1", "Central Light 1"))
+        after = enroll.existing()
+        self.assertEqual(after["home_iot_devices"][1].pop("name"), "Central Light 1")
+        self.assertEqual(before["home_iot_devices"][1].pop("name"), "Room bulb 1")
+        self.assertEqual(after, before)
+        for old, new in (("Room bulb 1", "X"), ("Central Light 1", "night light"), ("Outlet 1", "X"), ("Central Light 1", " ")):
+            with self.assertRaises(SystemExit):  # gone, in use, two of that name, empty
+                self.run_with(lambda: enroll.rename(old, new))
+        self.run_with(lambda: enroll.add_bulb(good), "Central Light 1", "room-bulb-1", "192.0.2.21")
+        saved = [d for d in enroll.existing()["home_iot_devices"] if d["driver"] == "esphome"]
+        self.assertEqual([(d["id"], d["name"], d["esphome"]["ip"]) for d in saved],
+                         [("room-bulb-1", "Central Light 1", "192.0.2.21")])
+
     def test_nothing_is_saved_when_the_bulb_refuses(self):
         with self.assertRaises(SystemExit) as stop:
             self.run_with(lambda: enroll.add_bulb(self.secrets_file("wrong")), "", "", "192.0.2.20")

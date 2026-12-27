@@ -89,6 +89,9 @@ It asks for the bulb's name, the ESPHome name it was built with and its address,
 password, and saves it encrypted beside the plug. Then deploy (above). When the bulb gets another address, the manager
 finds it by its ESPHome name.
 
+Another name for the page and for voice: `python3 scripts/home-iot-devices.py rename "Room bulb 1" "Desk lamp"`, then
+deploy. The id and the ESPHome name stay as they were.
+
 ## Bulbs and plug (with Tuya's and TP-Link's cloud)
 
 On hold since 2026-12-27: Noah wants no cloud provider involved. Kept for reference.

@@ -11,6 +11,10 @@ Add a bulb that runs our own software (Home-AI firmware/feit-bulb), or change it
 
     python3 scripts/home-iot-devices.py bulb path/to/secrets.yaml   # the file the bulb's software was built with
 
+Give any saved device another name on the Devices page and for voice. Its id stays:
+
+    python3 scripts/home-iot-devices.py rename "Room bulb 1" "Central Light 1"
+
 With Tuya's cloud (stock Feit firmware), after pairing the bulbs in Smart Life and linking the Smart Life account to a
 Tuya cloud project (same runbook, "Bulbs and plug"):
 
@@ -244,13 +248,14 @@ def light_answers(ip, password, port=80):
 
 
 def with_bulb(devices, name, host, ip, password):
-    """The device list with this bulb added, or updated in place when an ESPHome bulb has the same name."""
-    if any(d["driver"] == "esphome" and d["esphome"]["ip"] == ip and d["name"] != name for d in devices):
+    """The device list with this bulb added, or updated in place when a saved bulb has the same name or ESPHome name."""
+    if any(d["driver"] == "esphome" and d["esphome"]["ip"] == ip and d["name"] != name
+           and d["esphome"].get("host") != host for d in devices):
         sys.exit("Another bulb is saved with that address. Check the address.")
     settings = {"ip": ip, "host": host, "password": password}
     for i, d in enumerate(devices):
-        if d["driver"] == "esphome" and d["name"] == name:
-            return [*devices[:i], {**d, "esphome": {**d["esphome"], **settings}}, *devices[i + 1:]]
+        if d["driver"] == "esphome" and (d["name"] == name or d["esphome"].get("host") == host):
+            return [*devices[:i], {**d, "name": name, "esphome": {**d["esphome"], **settings}}, *devices[i + 1:]]
     return [*devices, {"id": slug(name, taken_ids(devices)), "name": name, "driver": "esphome", "kind": "bulb",
                        "room": "room", "esphome": settings}]
 
@@ -276,6 +281,25 @@ def add_bulb(secrets_file):
         values["home_iot_web_token"] = old.get("home_iot_web_token") or secrets.token_urlsafe(24)
     save(values)
     print(f"Saved {name}, encrypted, in {VAULT.name}. Deploy playbooks/home-iot.yml to load it.")
+
+
+def renamed(devices, old, new):
+    """The device list with one name changed. A HomeKit plug's parts have names of their own."""
+    named = [*devices, *(p for d in devices for p in d.get("homekit", {}).get("parts", []))]
+    hits = [d for d in named if d["name"] == old]
+    if len(hits) != 1:
+        sys.exit(f'{len(hits)} devices are named "{old}"; it must be exactly one. Nothing was changed.')
+    if not new.strip() or any(d["name"].lower() == new.lower() for d in named if d is not hits[0]):
+        sys.exit(f'"{new}" is empty or already in use. Nothing was changed.')
+    hits[0]["name"] = new
+    return devices
+
+
+def rename(old, new):
+    check_checkout()
+    values = existing()
+    save({**values, "home_iot_devices": renamed(values.get("home_iot_devices") or [], old, new)})
+    print(f"{old} is now {new}. Deploy playbooks/home-iot.yml to show it.")
 
 
 def main():
@@ -331,7 +355,9 @@ COMMANDS = {(): main, ("plug",): add_homekit_plug, ("plug-remove",): remove_home
 if __name__ == "__main__":
     if sys.argv[1:2] == ["bulb"] and len(sys.argv) == 3:
         add_bulb(sys.argv[2])
+    elif sys.argv[1:2] == ["rename"] and len(sys.argv) == 4:
+        rename(sys.argv[2], sys.argv[3])
     elif tuple(sys.argv[1:]) in COMMANDS:
         COMMANDS[tuple(sys.argv[1:])]()
     else:
-        sys.exit("usage: home-iot-devices.py [plug | plug-remove | bulb SECRETS_FILE]")
+        sys.exit("usage: home-iot-devices.py [plug | plug-remove | bulb SECRETS_FILE | rename OLD NEW]")
