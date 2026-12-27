@@ -57,7 +57,28 @@ ansible-playbook playbooks/home-iot.yml </dev/null 2>&1 | cat                  #
 
 Then from the tower, Home-AI `docs/iot/testing.md` stage 3 (fake node against ai-box, then the smoke test).
 
-## Bulbs and plug
+## Plug over HomeKit (no cloud account)
+
+For the Tapo P306, or any Wi-Fi plug with a HomeKit setup code. The manager talks to it directly on the LAN; TP-Link's
+login is not used. Not yet run against the real plug.
+
+1. If the plug is in Apple's Home app, remove it there. Don't factory reset it: that also clears its Wi-Fi.
+2. Unplug it and plug it back in. Pairing closes 10 minutes after power-on.
+3. On the tower, in this checkout, with Home-AI beside it (or `HOME_AI_DIR` set) and Node 22.18+:
+   ```bash
+   python3 scripts/home-iot-devices.py plug
+   ```
+   It asks for the plug's address and the setup code (hidden), and writes the keys to the encrypted
+   `inventory/host_vars/ai-box/vault_devices.yml`.
+4. Give the plug a fixed address in the router and deploy (above). Then block its internet access at the router and
+   check that it still works, also after pulling its power.
+
+To undo: `python3 scripts/home-iot-devices.py plug-remove`, then deploy. Do this before deleting the vault file, or only
+a factory reset frees the plug.
+
+## Bulbs and plug (with Tuya's and TP-Link's cloud)
+
+On hold since 2026-12-27: Noah wants no cloud provider involved. Kept for reference.
 
 1. Tapo app: Me, Third-Party Services, turn on Third-Party Compatibility. Note the plug's address. Don't update its firmware.
 2. Pair each Feit bulb in Smart Life. At iot.tuya.com, make a Smart Home cloud project and link the Smart Life account

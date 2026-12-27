@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
-"""Put the Feit bulbs and the Tapo plug into the ai-box vault for role home_iot.
+"""Put the room's bulbs and plug into the ai-box vault for role home_iot.
 
-Run on the gaming tower, on the same network as the devices, after pairing the bulbs in Smart Life and linking
-the Smart Life account to a Tuya cloud project (docs/runbooks/home-iot.md, "Bulbs and plug"):
+No cloud (docs/runbooks/home-iot.md, "Plug over HomeKit"): pair a HomeKit plug such as the Tapo P306 with the manager.
+Run on the gaming tower, on the same network as the plug. Needs Node 22 and the Home-AI checkout beside this one:
+
+    python3 scripts/home-iot-devices.py plug          # asks for the plug's address and its HomeKit setup code
+    python3 scripts/home-iot-devices.py plug-remove   # the plug forgets the manager again
+
+With Tuya's cloud (stock Feit firmware), after pairing the bulbs in Smart Life and linking the Smart Life account to a
+Tuya cloud project (same runbook, "Bulbs and plug"):
 
     python3 -m venv ~/.cache/tinytuya && ~/.cache/tinytuya/bin/pip install tinytuya==1.22.0
     ~/.cache/tinytuya/bin/python scripts/home-iot-devices.py
 
-It asks for the Tuya project's ID and secret, reads each bulb's local key from Tuya's cloud, finds the bulbs on the
+That asks for the Tuya project's ID and secret, reads each bulb's local key from Tuya's cloud, finds the bulbs on the
 network, asks for the plug's address and the TP-Link login, and writes one encrypted file:
 inventory/host_vars/ai-box/vault_devices.yml (git-ignored). Keys and passwords are never printed or stored
-unencrypted. Run it again after re-pairing a bulb; it keeps the web sign-in token.
+unencrypted. Run it again after re-pairing a bulb; it keeps the web sign-in token and a HomeKit plug.
 """
 import getpass
 import ipaddress
@@ -25,6 +31,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 VAULT = REPO / "inventory/host_vars/ai-box/vault_devices.yml"
+HOME_AI = Path(os.environ.get("HOME_AI_DIR") or REPO.parent / "Home-AI")
 VERSIONS = ("3.1", "3.2", "3.3", "3.4", "3.5")
 
 
@@ -116,13 +123,103 @@ def save(values):
     os.replace(tmp, VAULT)
 
 
-def main():
-    import tinytuya
-
+def check_checkout():
     if not VAULT.parent.is_dir():
         sys.exit(f"{VAULT.parent} does not exist. Run this from the checkout that deploys ai-box.")
     if not vault_command():
         sys.exit("ansible-vault was not found. Activate the environment that has Ansible, then run this again.")
+
+
+def pair_tool(args, text):
+    """Home-AI's tools/homekit-pair.ts. Its messages go to the screen; its output holds keys and stays in memory."""
+    done = subprocess.run(["node", "tools/homekit-pair.ts", *args], input=text, text=True, stdout=subprocess.PIPE,
+                          cwd=HOME_AI / "iot-manager", check=False)
+    if done.returncode != 0:
+        sys.exit("Nothing was saved.")
+    return done.stdout
+
+
+def prepare_pair_tool():
+    manager = HOME_AI / "iot-manager"
+    if not (manager / "tools/homekit-pair.ts").exists():
+        sys.exit(f"{manager} has no tools/homekit-pair.ts. Update the Home-AI checkout, or set HOME_AI_DIR.")
+    if not shutil.which("node"):
+        sys.exit("node was not found. Install Node 22.18 or newer, then run this again.")
+    if not (manager / "node_modules/hap-controller").is_dir():
+        print("Installing the manager's libraries (once)...")
+        if subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=manager, check=False,
+                          stdout=subprocess.DEVNULL).returncode != 0:
+            sys.exit("npm ci failed; nothing was changed.")
+
+
+def split_homekit(values):
+    """The saved devices as (HomeKit ones, all others)."""
+    devices = values.get("home_iot_devices") or []
+    return [d for d in devices if d["driver"] == "homekit"], [d for d in devices if d["driver"] != "homekit"]
+
+
+def taken_ids(devices):
+    return {d["id"] for d in devices} | {p["id"] for d in devices for p in d.get("homekit", {}).get("parts", [])}
+
+
+def add_homekit_plug():
+    check_checkout()
+    prepare_pair_tool()
+    old = existing()
+    plugs, _ = split_homekit(old)
+    own_token = not token_in_main_vault()
+    vault(["encrypt", "--output", "-"], "check\n")  # a vault problem must show up before the plug is paired, not after
+
+    print("Unplug the plug and plug it back in first: pairing closes 10 minutes after power-on.")
+    name = input("  Plug name (Room plug): ").strip() or "Room plug"
+    ip = ask_ip("  Plug IP address (Tapo app, plug settings, Device Info): ")
+    if any(d["homekit"]["ip"] == ip for d in plugs):
+        sys.exit("A plug at that address is already saved. Run this with plug-remove first to pair it again.")
+    code = getpass.getpass("  HomeKit setup code (hidden, 8 digits): ")
+    print("Pairing (up to a minute)...")
+    homekit = json.loads(pair_tool(["pair", ip], code))
+
+    try:
+        taken = taken_ids(old.get("home_iot_devices") or [])
+        entry = {"id": slug(name, taken), "name": name, "driver": "homekit", "room": "room", "homekit": homekit}
+        for part in homekit["parts"]:
+            part["id"] = slug(part["name"], taken)
+        values = dict(old)
+        values["home_iot_devices"] = [*(old.get("home_iot_devices") or []), entry]
+        if own_token:
+            values["home_iot_web_token"] = old.get("home_iot_web_token") or secrets.token_urlsafe(24)
+        save(values)
+    except BaseException:
+        # Keys that were not saved would lock the plug to nobody.
+        print("Could not save the pairing, so the plug is being released again.")
+        pair_tool(["remove"], json.dumps(homekit))
+        raise
+    print(f"\nSaved {name}, encrypted, in {VAULT.name}. It has {len(homekit['parts'])} parts:")
+    for part in homekit["parts"]:
+        print(f"  {part['id']}: {part['name']} ({part['kind']}{', dimmable' if part.get('brightness') else ''})")
+    print("Give it a fixed address in the router, then deploy playbooks/home-iot.yml.")
+
+
+def remove_homekit_plug():
+    check_checkout()
+    prepare_pair_tool()
+    old = existing()
+    plugs, others = split_homekit(old)
+    if not plugs:
+        sys.exit("No HomeKit plug is saved.")
+    for plug in list(plugs):
+        if input(f"Release {plug['name']} from the manager? [y/N] ").strip().lower() not in ("y", "yes"):
+            continue
+        pair_tool(["remove"], json.dumps(plug["homekit"]))
+        plugs.remove(plug)
+        save({**old, "home_iot_devices": [*others, *plugs]})
+        print(f"{plug['name']} is free to pair again. Deploy playbooks/home-iot.yml so the manager drops it too.")
+
+
+def main():
+    import tinytuya
+
+    check_checkout()
     old = existing()
     own_token = not token_in_main_vault()
 
@@ -142,20 +239,21 @@ def main():
 
     print("Looking for them on this network (about 20 seconds)...")
     found = tinytuya.deviceScan(verbose=False, poll=False, byID=True) or {}
-    taken = set()
+    kept, _ = split_homekit(old)
+    taken = taken_ids(kept)
     entries = tuya_entries(devices, found, taken)
 
     values = {}
     if own_token:
         values["home_iot_web_token"] = old.get("home_iot_web_token") or secrets.token_urlsafe(24)
-    if input("Add the Tapo plug too? [Y/n] ").strip().lower() not in ("n", "no"):
+    if not kept and input("Add a Tapo plug with its TP-Link login? [Y/n] ").strip().lower() not in ("n", "no"):
         name = input("  Plug name (Room plug): ").strip() or "Room plug"
         ip = ask_ip("  Plug IP address (Tapo app, plug settings, Device Info): ")
         entries.append({"id": slug(name, taken), "name": name, "driver": "tapo", "kind": "plug", "room": "room",
                         "tapo": {"ip": ip}})
         values["home_iot_tapo_email"] = input("  TP-Link account email: ").strip()
         values["home_iot_tapo_password"] = getpass.getpass("  TP-Link password (hidden): ")
-    values["home_iot_devices"] = entries
+    values["home_iot_devices"] = [*entries, *kept]
 
     save(values)
     print(f"\nSaved {len(entries)} devices, encrypted, in {VAULT.relative_to(REPO)}:")
@@ -165,5 +263,10 @@ def main():
     print(f"  ansible-vault view {(VAULT if own_token else VAULT.with_name('vault.yml')).relative_to(REPO)} | grep web_token")
 
 
+COMMANDS = {(): main, ("plug",): add_homekit_plug, ("plug-remove",): remove_homekit_plug}
+
 if __name__ == "__main__":
-    main()
+    command = COMMANDS.get(tuple(sys.argv[1:]))
+    if not command:
+        sys.exit(f"usage: home-iot-devices.py [plug | plug-remove]")
+    command()

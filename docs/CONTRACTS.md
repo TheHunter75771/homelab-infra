@@ -3324,7 +3324,7 @@ Retiring HA is a later, separate change after a side-by-side week. §15 and §16
   (trust on first use: the cloud build could not reach Hugging Face). The role refuses a file without a recorded hash or
   with a different one, then copies the files. `HF_HUB_OFFLINE=1` in the unit: the service never downloads.
 - Secrets: vault `home_iot_api_token`, `home_iot_mqtt_password`, `home_iot_device_tokens`, `home_iot_devices` (Tuya local
-  keys), optional `home_iot_tapo_email`/`_password` and `home_iot_navidrome_password`. Each is a 0600 root file under
+  keys, HomeKit pairing keys), optional `home_iot_tapo_email`/`_password` and `home_iot_navidrome_password`. Each is a 0600 root file under
   `/etc/iot-manager/` or `/etc/jarvis-voice/`, read through `LoadCredential`; units list only the files that exist.
 - Units are hardened like the Home-AI originals (ProtectSystem=strict, no capabilities, AF_INET/INET6/UNIX only).
   Fixed from the original voice unit: `python -I` ignores PYTHONPATH, so the module was never found; the role uses

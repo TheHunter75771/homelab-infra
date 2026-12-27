@@ -16,7 +16,7 @@ home_iot_lan_clients: []
 # home_iot_api_token        the manager's bearer token, 24+ chars (openssl rand -hex 24)
 # home_iot_mqtt_password    Mosquitto password of user home_iot_mqtt_username (Noah creates it, docs/runbooks/home-iot.md)
 # home_iot_device_tokens    {"room-audio-1": "<openssl rand -hex 24>"}: one token per node, the same one goes on the node
-# home_iot_devices          the devices.json "devices" list (Feit bulbs with Tuya local keys, the Tapo plug); [] = MQTT only
+# home_iot_devices          the devices.json "devices" list (bulbs, plug, with their keys); [] = MQTT only
 # home_iot_tapo_email / home_iot_tapo_password   TP-Link account, only when a Tapo device is listed
 
 # --- Source (the controller's checkout of the Home-AI repo; nothing is fetched from GitHub on ai-box) ---
