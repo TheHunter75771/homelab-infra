@@ -5,13 +5,18 @@ ExecStartPre=/bin/sh -c 'n=0; until ip -4 -o addr show | grep -qF " {{ lan_ip }}
 Restart=always
 RestartSec=10
 
-# The control API has no login and can add a stream from any file or address the service can reach (§20.3). Keep that small.
+# The control API has no login and can read any file or address the service can reach (§20.3). Keep that small.
 IPAddressDeny=any
 IPAddressAllow=localhost
 IPAddressAllow={{ room_audio_source_host }}
 {% for ip in room_audio_receivers %}
 IPAddressAllow={{ ip }}
 {% endfor %}
+SocketBindDeny=any
+SocketBindAllow=tcp:{{ room_audio_stream_port }}
+SocketBindAllow=tcp:{{ room_audio_control_port }}
+# tailscaled's socket would get around the address filter (§12.30).
+InaccessiblePaths=-/run/tailscale -/run/dbus -/srv -/mnt -/media
 RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
 NoNewPrivileges=true
 CapabilityBoundingSet=

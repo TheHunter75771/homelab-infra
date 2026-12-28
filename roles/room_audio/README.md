@@ -8,6 +8,7 @@ speaker receivers. Playbook: `playbooks/room-audio.yml`. Steps for the owner: `d
   sha256 in `versions.yml`. Ubuntu's package has only a placeholder page.
 - **Order matters:** the config is written before the package, because the package starts the service itself and its own
   config listens on every address.
+- **Control API (1780):** loopback only unless `room_audio_lan_control` is true. It has no login; read §20.3 first.
 - **Boot:** Snapserver logs an error and keeps running when it can't bind, so systemd would call it healthy while
   nothing listens. The drop-in waits for `lan_ip` first.
 - **Firewall:** the rules are in `group_vars/ai_servers` (`room_audio_firewall_rules`), not in this role.

@@ -7,6 +7,12 @@
 - name: Room speakers on the AI host
   hosts: ai_servers
   become: true
+  pre_tasks:
+    # Before the firewall role: a bad receiver list must stop the play while nothing has changed.
+    - name: Check the room_audio settings
+      ansible.builtin.include_role:
+        name: room_audio
+        tasks_from: preflight
   roles:
     - role: firewall
     - role: room_audio

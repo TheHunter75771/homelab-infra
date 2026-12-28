@@ -16,6 +16,10 @@ room_audio_buffer_ms: 500
 # Volume (percent) of a receiver the server has never seen, so a new pair doesn't start at full volume.
 room_audio_initial_volume: 40
 
+# Snapserver's control API and page (port 1780) have no login. false: loopback only. true: also on lan_ip, for the PC.
+# Set it in group_vars/ai_servers, which the firewall rule reads too (docs/CONTRACTS.md §20.3).
+room_audio_lan_control: false
+
 # Seconds to wait at boot for lan_ip. Snapserver doesn't exit when it can't bind; it would run without listening.
 room_audio_address_wait_seconds: 60
 

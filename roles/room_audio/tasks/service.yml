@@ -1,4 +1,9 @@
 ---
+- name: Service | is the package installed already
+  ansible.builtin.stat:
+    path: /usr/lib/systemd/system/snapserver.service
+  register: room_audio_unit
+
 - name: Service | config
   ansible.builtin.template:
     src: snapserver.conf.j2
@@ -25,6 +30,12 @@
     mode: "0644"
   notify: Restart snapserver
 
+# Before anything else can fail: a run that stops after this must not leave the old settings running, because the next run
+# would find both files unchanged and never restart.
+- name: Service | restart now if a file changed
+  ansible.builtin.meta: flush_handlers
+
+# On a first run the package starts the service itself, with the files above in place.
 # Ansible's apt default (force-confdef, force-confold) keeps the config written above.
 - name: Service | package
   ansible.builtin.apt:
@@ -33,9 +44,6 @@
     install_recommends: false
     update_cache: true
     cache_valid_time: 3600
-
-- name: Service | pending restart now, so the checks see the new config
-  ansible.builtin.meta: flush_handlers
 
 - name: Service | enabled and running
   ansible.builtin.systemd_service:

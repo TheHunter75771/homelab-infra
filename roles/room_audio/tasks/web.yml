@@ -22,7 +22,7 @@
 
 - name: Web | is this version unpacked
   ansible.builtin.stat:
-    path: "{{ room_audio_web_dir }}/index.html"
+    path: "{{ room_audio_web_dir }}/.unpacked-{{ snapweb_release.sha256 }}"
   register: room_audio_web_index
 
 # A first --check run has no directory to download into.
@@ -48,3 +48,12 @@
         owner: root
         group: root
         mode: "u=rwX,go=rX"
+
+    # Written last, so an interrupted unpack is done again.
+    - name: Web | mark this release as complete
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ room_audio_web_dir }}/.unpacked-{{ snapweb_release.sha256 }}"
+        owner: root
+        group: root
+        mode: "0644"

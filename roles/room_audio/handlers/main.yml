@@ -4,4 +4,6 @@
     name: snapserver.service
     state: restarted
     daemon_reload: true
+  # Not on a first run: the package isn't installed yet.
+  when: room_audio_unit.stat.exists
   ignore_errors: "{{ ansible_check_mode }}"

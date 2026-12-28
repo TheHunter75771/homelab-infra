@@ -7,8 +7,9 @@
       - room_audio_receivers is sequence
       - room_audio_receivers is not string
       - room_audio_receivers | length > 0
+      - room_audio_receivers | unique | length == room_audio_receivers | length
     fail_msg: >-
-      Set lan_ip, gaming_pc_lan_ip and room_audio_receivers (a list with each speaker receiver's fixed LAN address) in
+      Set lan_ip, gaming_pc_lan_ip and room_audio_receivers (a list with each speaker receiver's fixed LAN address, once) in
       the AI host's host_vars. See docs/runbooks/room-audio.md.
     quiet: true
 

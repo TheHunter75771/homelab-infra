@@ -18,20 +18,26 @@
   register: room_audio_ss
   changed_when: false
 
-- name: Verify | the PC stream exists and only the declared addresses listen
+- name: Verify | the PC is the only sound source
+  ansible.builtin.assert:
+    that: room_audio_status.json.result.server.streams | map(attribute='id') | list == ['PC']
+    fail_msg: >-
+      Snapserver's sources are {{ room_audio_status.json.result.server.streams | map(attribute='id') | list }}, not just PC.
+      A control command changed them. `sudo systemctl restart snapserver` puts the config's source back.
+    quiet: true
+
+- name: Verify | only the declared addresses listen
   ansible.builtin.assert:
     that:
-      - room_audio_status.json.result.server.streams | map(attribute='id') | list == ['PC']
       - room_audio_listeners | sort == room_audio_expected | sort
     fail_msg: "Expected snapserver on {{ room_audio_expected | sort }}, found {{ room_audio_listeners | sort }}."
     quiet: true
   vars:
     room_audio_listeners: >-
       {{ room_audio_ss.stdout_lines | select('search', '"snapserver"') | map('split') | map(attribute=3) | list }}
-    room_audio_expected:
-      - "{{ lan_ip }}:{{ room_audio_stream_port }}"
-      - "{{ lan_ip }}:{{ room_audio_control_port }}"
-      - "127.0.0.1:{{ room_audio_control_port }}"
+    room_audio_expected: >-
+      {{ [lan_ip ~ ':' ~ room_audio_stream_port, '127.0.0.1:' ~ room_audio_control_port]
+      + ([lan_ip ~ ':' ~ room_audio_control_port] if room_audio_lan_control | bool else []) }}
 
 - name: Verify | what is connected now (information, not a failure)
   ansible.builtin.debug:

@@ -17,9 +17,9 @@ Addresses below are placeholders. Real ones go in host_vars only, never in a com
    ```bash
    .venv/bin/ansible-playbook playbooks/room-audio.yml --check --diff </dev/null 2>&1 | cat
    ```
-   **Stop if the firewall part wants to delete rules.** The firewall role removes every rule the checkout doesn't declare,
-   so a branch without another feature's rules would close that feature's ports.
-   On a first check, two "Could not find the requested service snapserver" errors are expected and ignored.
+   **Stop unless `would_delete` is empty.** The firewall role removes every rule the checkout doesn't declare, so a branch
+   without another feature's rules would close that feature's ports. `would_add` should list only port 1704, once per
+   receiver. On a first check, one "Could not find the requested service snapserver" error is expected and ignored.
 4. Run it without `--check --diff`, then once more. The second run must say `changed=0`.
 5. On the PC, make a "Room speakers" output. Create `~/.config/pipewire/pipewire.conf.d/room-speakers.conf`:
    ```
@@ -31,7 +31,7 @@ Addresses below are placeholders. Real ones go in host_vars only, never in a com
          audio.format = S16
          audio.channels = 2
          audio.position = [ FL FR ]
-         server.address = [ "tcp:4711" ]
+         server.address = [ "tcp:<pc-lan-ip>:4711" ]
          capture.props = {
            node.name = "room_speakers"
            node.description = "Room speakers"
@@ -41,20 +41,49 @@ Addresses below are placeholders. Real ones go in host_vars only, never in a com
      }
    ]
    ```
-   Run `systemctl --user restart pipewire` and pick **Room speakers** as the output. Port 4711 has no password: whoever
-   reaches it hears the PC. Allow it from the AI host only in the PC's firewall. This repo doesn't manage that rule.
+   Run `systemctl --user restart pipewire`. **Room speakers** appears as an output only while the AI host is connected, a few
+   seconds later. Pick it.
+6. Close port 4711 on the PC to everything but the AI host. It has no password: whoever reaches it hears the PC, and
+   Fedora Workstation's default zone usually leaves ports above 1024 open.
+   ```bash
+   ZONE=$(firewall-cmd --get-zone-of-interface=<pc-lan-interface>)
+   sudo firewall-cmd --permanent --zone=$ZONE --add-rich-rule='rule family="ipv4" source address="<ai-host-lan-ip>" port port="4711" protocol="tcp" accept'
+   sudo firewall-cmd --permanent --zone=$ZONE --add-rich-rule='rule family="ipv4" source NOT address="<ai-host-lan-ip>" port port="4711" protocol="tcp" reject'
+   sudo firewall-cmd --reload
+   ```
+   If the AI host's address ever changes, remove both old rules (`--remove-rich-rule`) before adding new ones: the old
+   reject rule would block the new address. Check from another device that `nc -vz <pc-lan-ip> 4711` is refused.
 
 ## Use
-Open `http://<ai-host-lan-ip>:1780` on the PC for volume and mute. A new receiver starts at 40%.
+A new receiver starts at 40%. The PC's own volume control should change all of them together (not tested yet).
+
+One pair at a time, on the AI host. The first command lists each receiver's `id`:
+```bash
+curl -s http://127.0.0.1:1780/jsonrpc -d '{"id":1,"jsonrpc":"2.0","method":"Server.GetStatus"}' | python3 -m json.tool
+curl -s http://127.0.0.1:1780/jsonrpc -d '{"id":1,"jsonrpc":"2.0","method":"Client.SetVolume","params":{"id":"<id>","volume":{"muted":false,"percent":60}}}'
+```
+
+There is a control page at `http://<ai-host-lan-ip>:1780`, off by default because it has no login (CONTRACTS §20.3). To
+allow it from the PC, set `room_audio_lan_control: true` in `inventory/group_vars/ai_servers/main.yml` and run the
+playbook. The AI host itself can't open that address; use `127.0.0.1` there.
+
+**After adding, removing or changing a receiver, always run `playbooks/room-audio.yml`.** `ai-server.yml` alone changes only
+the firewall.
+
+**Updates:** the host's automatic updates may never bring Snapserver a fix. Now and then:
+`sudo apt update && sudo apt install --only-upgrade snapserver`.
 
 ## When there is no sound
 Stop at the first check that fails.
 1. On the AI host, `systemctl status snapserver`. Stuck in `start-pre`: the host doesn't have its LAN address.
-2. Open the control page. It doesn't open: check the 1780 rule in `sudo ufw status` and that you're on the PC.
-3. A receiver is missing from the page: its address isn't in `room_audio_receivers`, or it changed in the router.
-4. `PC sound is idle` in the playbook's last line while music plays: the PC isn't using the Room speakers output, or
-   its firewall blocks 4711 from the AI host.
-5. Everything is connected but silent: check mute on the page, then the receiver's wiring.
+2. The playbook says Snapserver's sources are "not just PC", or `systemctl status` shows it crashing:
+   `sudo systemctl restart snapserver` loads the source from the config again.
+3. A receiver isn't in the list from the first command under "Use": its address isn't in `room_audio_receivers`, it
+   changed in the router, or only `ai-server.yml` was run.
+4. `PC sound is idle` in the playbook's last line while music plays: the PC isn't using the Room speakers output, or its
+   firewall blocks 4711 from the AI host. After server restarts the PC can show leftover "Room speakers" outputs. Run
+   `systemctl --user restart pipewire` to clear them.
+5. Everything is connected but silent: check `muted` in the list, then the receiver's wiring.
 
 Skipping: raise `room_audio_buffer_ms` by 100, up to 700. Late video: lower it by 100 at a time.
 
@@ -62,5 +91,5 @@ Skipping: raise `room_audio_buffer_ms` by 100, up to 700. Late video: lower it b
 ```bash
 sudo systemctl disable --now snapserver
 ```
-Then empty `room_audio_receivers` and run `playbooks/ai-server.yml`, which closes both ports. The room-audio playbook
-refuses an empty list.
+Then empty `room_audio_receivers` and run `playbooks/ai-server.yml`, which closes the ports. Do both: with an empty list,
+the room-audio playbook stops at its first check and changes nothing.
