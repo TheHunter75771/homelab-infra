@@ -41,6 +41,15 @@
         audio: "{{ firewall_allow_rules | selectattr('port', 'equalto', room_audio_stream_port) | list }}"
         control: "{{ firewall_allow_rules | selectattr('port', 'equalto', room_audio_control_port) | list }}"
 
+    - name: The room stack's own rules (§17) are still in the list
+      ansible.builtin.assert:
+        that:
+          - home_iot_firewall_rules | length == 2
+          - home_iot_firewall_rules | difference(firewall_allow_rules) == []
+          - room_audio_firewall_rules | difference(firewall_allow_rules) == []
+      vars:
+        home_iot_lan_clients: [192.0.2.50]
+
     - name: Snapserver listens only where declared, with no TCP control port and no mDNS
       ansible.builtin.assert:
         that:

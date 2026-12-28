@@ -43,7 +43,7 @@ Every module is built to a written contract, reviewed adversarially, and tested 
 | Path | What |
 |---|---|
 | `playbooks/` | One playbook per host or item (table below) |
-| `roles/` | 40 roles; each has a README and, where it has logic, offline tests under `tests/` |
+| `roles/` | 41 roles; each has a README and, where it has logic, offline tests under `tests/` |
 | `apps/` | The services the roles deploy: dashboards, PWAs, helpers and tools, each with its own tests |
 | `inventory/group_vars/` | Public defaults, the encrypted vault, and `all/versions.yml` (every pinned version) |
 | `terraform/cloudflare/` | DNS, tunnel and Pages as code (OpenTofu, encrypted local state, plan guard) |

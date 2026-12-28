@@ -1,0 +1,50 @@
+---
+# Read-only. The voice service loads Whisper and Piper before it listens, so its health check waits longer.
+- name: Verify | iot-manager answers /healthz
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ home_iot_manager_port }}/healthz"
+    return_content: true
+  register: home_iot_mgr_health
+  until: home_iot_mgr_health.status == 200
+  retries: 20
+  delay: 3
+
+- name: Verify | jarvis-voice answers /healthz on the LAN address
+  ansible.builtin.uri:
+    url: "http://{{ lan_ip }}:{{ home_iot_voice_port }}/healthz"
+  register: home_iot_voice_health
+  until: home_iot_voice_health.status == 200
+  retries: 40
+  delay: 3
+
+- name: Verify | the manager's current run
+  ansible.builtin.command:
+    argv: [systemctl, show, -p, InvocationID, --value, iot-manager.service]
+  register: home_iot_mgr_inv
+  changed_when: false
+
+- name: Verify | the manager logged in to Mosquitto (user {{ home_iot_mqtt_username }})
+  ansible.builtin.command:
+    argv: [journalctl, -o, cat, --no-pager, "_SYSTEMD_INVOCATION_ID={{ home_iot_mgr_inv.stdout }}"]
+  register: home_iot_mgr_journal
+  changed_when: false
+  until: "'[mqtt] connected to the broker' in home_iot_mgr_journal.stdout"
+  retries: 10
+  delay: 3
+  failed_when: >-
+    home_iot_mgr_journal.rc != 0 or '[mqtt] connected to the broker' not in home_iot_mgr_journal.stdout
+
+- name: Verify | devices as the manager sees them
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ home_iot_manager_port }}/api/devices"
+    headers:
+      Authorization: "Bearer {{ home_iot_api_token }}"
+    return_content: true
+  register: home_iot_devices_now
+  no_log: true
+
+- name: Verify | report
+  ansible.builtin.debug:
+    msg: >-
+      {{ home_iot_devices_now.json.devices | map(attribute='id') | zip(home_iot_devices_now.json.devices | map(attribute='online'))
+         | map('join', ' online=') | list }}
