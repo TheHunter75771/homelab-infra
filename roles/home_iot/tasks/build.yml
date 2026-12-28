@@ -1,0 +1,108 @@
+---
+# On the controller (the tower): the manager's production dependencies (no npm on ai-box, as role dashboard), and
+# the speech models that Home-AI's scripts/fetch-models.sh downloaded and checksummed.
+- name: Build | build directory
+  ansible.builtin.file:
+    path: "{{ home_iot_build_dir }}/iot-manager"
+    state: directory
+    mode: "0755"
+  delegate_to: localhost
+  become: false
+  check_mode: false
+
+- name: Build | the manager's package files
+  ansible.builtin.copy:
+    src: "{{ home_iot_src }}/iot-manager/{{ item }}"
+    dest: "{{ home_iot_build_dir }}/iot-manager/{{ item }}"
+    mode: "0644"
+  loop: [package.json, package-lock.json]
+  register: home_iot_pkg_files
+  delegate_to: localhost
+  become: false
+  check_mode: false
+
+- name: Build | the lock node_modules was last built from
+  ansible.builtin.slurp:
+    src: "{{ home_iot_build_dir }}/iot-manager/node_modules/.lock-stamp"
+  register: home_iot_nm_stamp
+  failed_when: false
+  delegate_to: localhost
+  become: false
+  check_mode: false
+
+- name: Build | npm ci --omit=dev on the controller
+  ansible.builtin.command:
+    argv: [npm, ci, --omit=dev, --ignore-scripts, --no-audit, --no-fund]
+    chdir: "{{ home_iot_build_dir }}/iot-manager"
+  environment:
+    npm_config_update_notifier: "false"
+  when: home_iot_nm_stamp.content | default('') | b64decode | trim != home_iot_pkg_files.results[1].checksum
+  changed_when: true
+  delegate_to: localhost
+  become: false
+  check_mode: false
+
+# Written only after npm ci succeeded (a half-finished install is redone next run). rsync syncs it too; harmless.
+- name: Build | node_modules stamp
+  ansible.builtin.copy:
+    content: "{{ home_iot_pkg_files.results[1].checksum }}\n"
+    dest: "{{ home_iot_build_dir }}/iot-manager/node_modules/.lock-stamp"
+    mode: "0644"
+  delegate_to: localhost
+  become: false
+  check_mode: false
+
+# Models: every pinned file must exist on the controller and match the sha256 recorded in Home-AI's
+# scripts/models.sha256 (recorded on the first download, committed with Home-AI).
+- name: Build | model files to ship
+  ansible.builtin.set_fact:
+    home_iot_model_files: >-
+      {{ speech_models.whisper.files
+         | map('regex_replace', '^(.*)$', speech_models.whisper.repo ~ '@' ~ speech_models.whisper.revision ~ '/\1|faster-whisper-base.en/\1')
+         | list
+         + speech_models.piper.files
+         | map('regex_replace', '^(.*)$', speech_models.piper.repo ~ '@' ~ speech_models.piper.revision ~ '/' ~ speech_models.piper.path ~ '/\1|\1')
+         | list }}
+
+- name: Build | recorded model checksums
+  ansible.builtin.set_fact:
+    home_iot_model_sums: >-
+      {%- set sums = {} -%}
+      {%- for line in (lookup('ansible.builtin.file', home_iot_src ~ '/scripts/models.sha256', errors='ignore')
+                       | default('', true)).splitlines() -%}
+      {%- set f = line.split() -%}
+      {%- if f | length == 2 -%}{%- set _ = sums.update({f[1]: f[0]}) -%}{%- endif -%}
+      {%- endfor -%}
+      {{ sums }}
+
+- name: Build | every model file has a recorded checksum
+  ansible.builtin.assert:
+    that: (item.split('|')[0]) in home_iot_model_sums
+    fail_msg: >-
+      No checksum for {{ item.split('|')[0] }} in Home-AI scripts/models.sha256. Run scripts/fetch-models.sh (or
+      scripts/dev-up.sh) in the Home-AI checkout first; it downloads the models and records their checksums.
+    quiet: true
+  loop: "{{ home_iot_model_files }}"
+
+- name: Build | model files on the controller
+  ansible.builtin.stat:
+    path: "{{ home_iot_models_src }}/{{ item.split('|')[1] }}"
+    checksum_algorithm: sha256
+  loop: "{{ home_iot_model_files }}"
+  register: home_iot_model_stat
+  delegate_to: localhost
+  become: false
+  check_mode: false
+
+- name: Build | model files match their checksums
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists
+      - item.stat.checksum == home_iot_model_sums[item.item.split('|')[0]]
+    fail_msg: >-
+      {{ home_iot_models_src }}/{{ item.item.split('|')[1] }} is missing or does not match its recorded sha256.
+      Run scripts/fetch-models.sh in the Home-AI checkout.
+    quiet: true
+  loop: "{{ home_iot_model_stat.results }}"
+  loop_control:
+    label: "{{ item.item.split('|')[1] }}"

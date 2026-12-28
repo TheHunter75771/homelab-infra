@@ -1,0 +1,51 @@
+# {{ ansible_managed }} (role home_iot, docs/CONTRACTS.md §17). Source: Home-AI voice-service/deploy/jarvis-voice.service.
+[Unit]
+Description=Jarvis voice service (speech to text, Jarvis, text to speech for room nodes)
+After=network-online.target iot-manager.service
+Wants=network-online.target
+
+[Service]
+User={{ home_iot_voice_user }}
+Group={{ home_iot_voice_user }}
+WorkingDirectory={{ home_iot_app_dir }}/voice-service
+# -s -P: no user site-packages and no script/cwd dir on sys.path, while PYTHONPATH still finds the package
+# (-I would ignore PYTHONPATH and the module would not be found).
+ExecStart={{ home_iot_venv }}/bin/python -s -P -B -m jarvis_voice --config {{ home_iot_voice_conf_dir }}/config.json
+Environment=PYTHONPATH={{ home_iot_app_dir }}/voice-service
+# Hugging Face libraries must never reach out: the models are local paths.
+Environment=HF_HUB_OFFLINE=1
+Restart=on-failure
+RestartSec=5
+StateDirectory=jarvis-voice
+StateDirectoryMode=0750
+{% for s in home_iot_voice_secrets %}
+LoadCredential={{ s.name | regex_replace('[.]json$', '') | replace('-', '_') }}:{{ home_iot_voice_conf_dir }}/{{ s.name }}
+{% endfor %}
+
+# Leave the CPU model (Ollama, capped at 3 cores) and the manager room to breathe.
+CPUWeight=80
+MemoryMax={{ home_iot_voice_memory_max }}
+TasksMax=128
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+ReadOnlyPaths={{ home_iot_voice_conf_dir }} {{ home_iot_app_dir }} {{ home_iot_models_dir }} {{ home_iot_venv }}
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

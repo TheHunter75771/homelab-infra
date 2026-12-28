@@ -1,8 +1,17 @@
 ---
+# From each collection's official GitHub repository, at its release tag: galaxy.ansible.com answered 503 for hours on
+# 2026-12-27 and blocked CI. A dependency that isn't listed here is still looked up on Galaxy, so list every one.
 collections:
-  - name: community.general
+  - name: https://github.com/ansible-collections/community.general.git
+    type: git
     version: "13.5.0"
-  - name: community.docker
+  - name: https://github.com/ansible-collections/community.docker.git
+    type: git
     version: "5.4.0"
-  - name: ansible.posix
+  - name: https://github.com/ansible-collections/ansible.posix.git
+    type: git
     version: "2.2.2"
+  # Needed by community.general and community.docker (>=1.0.0).
+  - name: https://github.com/ansible-collections/community.library_inventory_filtering.git
+    type: git
+    version: "1.1.5"
