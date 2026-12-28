@@ -6,10 +6,13 @@ import importlib.util
 import io
 import json
 import os
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 from pathlib import Path
@@ -73,7 +76,7 @@ class WholeRun(unittest.TestCase):
             self.assertTrue(raw.startswith("$ANSIBLE_VAULT;"))
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["pw", "vault_devices.yml"])
-            self.assertEqual(len(first["home_iot_devices"]), 3)
+            self.assertEqual(sorted(d["driver"] for d in first["home_iot_devices"]), ["tapo", "tuya", "tuya"])
             self.assertGreaterEqual(len(first["home_iot_web_token"]), 24)
             self.assertEqual(run()["home_iot_web_token"], first["home_iot_web_token"])
             subprocess.run(["ansible-vault", "encrypt", "--output", str(Path(tmp) / "vault.yml"), "-"], check=True, env=env,
@@ -98,7 +101,7 @@ class HomekitPlug(unittest.TestCase):
         self.path = Path(self.tmp.name) / "vault_devices.yml"
         pw = Path(self.tmp.name) / "pw"
         pw.write_text("dummy\n")
-        self.calls, self.shown = [], io.StringIO()
+        self.calls, self.shown, self.release_works = [], io.StringIO(), True
         for patcher in (mock.patch.dict(os.environ, ANSIBLE_VAULT_PASSWORD_FILE=str(pw)),
                         mock.patch.object(enroll, "VAULT", self.path), mock.patch.object(enroll, "REPO", Path(self.tmp.name)),
                         mock.patch.object(enroll, "prepare_pair_tool", lambda: None),
@@ -109,7 +112,7 @@ class HomekitPlug(unittest.TestCase):
 
     def tool(self, args, text):
         self.calls.append((args, text))
-        return json.dumps(HOMEKIT) if args[0] == "pair" else ""
+        return json.dumps(HOMEKIT) if args[0] == "pair" else "" if self.release_works else None
 
     def run_with(self, command, *answers):
         replies = iter(answers)
@@ -117,8 +120,11 @@ class HomekitPlug(unittest.TestCase):
             command()
 
     def test_pairing_is_saved_encrypted_kept_by_the_tuya_run_and_removable(self):
+        bulb = {"id": "b", "name": "B", "driver": "esphome", "kind": "bulb", "room": "room", "esphome": {"ip": "192.0.2.40"}}
+        enroll.save({"home_iot_devices": [bulb]})
         self.run_with(enroll.add_homekit_plug, "", "192.0.2.9")
         saved = enroll.existing()
+        self.assertEqual(saved["home_iot_devices"].pop(0), bulb)
         self.assertEqual(self.calls, [(["pair", "192.0.2.9"], "111-22-333")])
         self.assertEqual([p["id"] for p in saved["home_iot_devices"][0]["homekit"]["parts"]],
                          ["outlet-1", "outlet-1-2", "night-light"])
@@ -133,12 +139,12 @@ class HomekitPlug(unittest.TestCase):
             deviceScan=lambda **_: {b["id"]: {"ip": "192.0.2.5", "version": "3.3"} for b in BULBS})
         with mock.patch.dict(sys.modules, tinytuya=fake):
             self.run_with(enroll.main, "", "access-id")
-        self.assertEqual([d["driver"] for d in enroll.existing()["home_iot_devices"]], ["tuya", "tuya", "homekit"])
+        self.assertEqual([d["driver"] for d in enroll.existing()["home_iot_devices"]], ["tuya", "tuya", "homekit", "esphome"])
 
         self.run_with(enroll.remove_homekit_plug, "y")
         self.assertEqual(self.calls[-1][0], ["remove"])
         left = enroll.existing()
-        self.assertEqual([d["driver"] for d in left["home_iot_devices"]], ["tuya", "tuya"])
+        self.assertEqual([d["driver"] for d in left["home_iot_devices"]], ["tuya", "tuya", "esphome"])
         self.assertEqual(left["home_iot_web_token"], saved["home_iot_web_token"])
 
     def test_the_plug_is_released_when_the_keys_cannot_be_saved(self):
@@ -146,26 +152,125 @@ class HomekitPlug(unittest.TestCase):
             raise OSError("disk full")
         with mock.patch.object(enroll, "save", broken), self.assertRaises(OSError):
             self.run_with(enroll.add_homekit_plug, "", "192.0.2.9")
+        self.assertNotIn("Factory reset", self.shown.getvalue())
+        self.release_works = False
+        with mock.patch.object(enroll, "save", broken), self.assertRaises(OSError):
+            self.run_with(enroll.add_homekit_plug, "", "192.0.2.9")
+        self.assertIn("disk full", self.shown.getvalue())
+        self.assertIn("Factory reset", self.shown.getvalue())
+        del self.calls[2:]
         self.assertEqual([c[0][0] for c in self.calls], ["pair", "remove"])
         self.assertEqual(json.loads(self.calls[-1][1])["pairing"], HOMEKIT["pairing"])
+
+
+    def test_a_plug_that_cannot_answer_can_be_taken_off_the_list(self):
+        self.run_with(enroll.add_homekit_plug, "", "192.0.2.9")
+        before = self.path.read_bytes()
+        self.run_with(enroll.remove_homekit_plug, "n")
+        self.assertEqual(len(self.calls), 1)
+        self.release_works = False
+        self.run_with(enroll.remove_homekit_plug, "y", "y")
+        self.assertEqual(self.path.read_bytes(), before)
+        self.run_with(enroll.remove_homekit_plug, "y", "FORGET")
+        self.assertEqual(enroll.existing()["home_iot_devices"], [])
+        self.assertEqual(self.path.with_name(".vault_devices.yml.bak").read_bytes(), before)
+
+    def test_two_plugs_get_names_and_ids_of_their_own_and_one_can_be_removed(self):
+        self.run_with(enroll.add_homekit_plug, "", "192.0.2.9")
+        with self.assertRaises(SystemExit):
+            self.run_with(enroll.add_homekit_plug, " room  PLUG", "192.0.2.10")
+        self.assertEqual(len(self.calls), 1)
+        self.run_with(enroll.add_homekit_plug, "Desk plug", "192.0.2.10")
+        both = enroll.all_named(enroll.existing()["home_iot_devices"])
+        self.assertEqual([d["name"] for d in both[2:]], ["Outlet 1", "Outlet 1 (2)", "Night Light", "Outlet 1 (3)", "Outlet 1 (4)", "Night Light (2)"])
+        self.assertEqual(len({d["id"] for d in both}), 8)
+        self.run_with(enroll.remove_homekit_plug, "n", "y")
+        self.assertEqual([d["name"] for d in enroll.existing()["home_iot_devices"]], ["Room plug"])
+
+    def test_a_vault_problem_shows_before_pairing_and_only_encrypted_text_is_written(self):
+        real = enroll.vault
+
+        def no_encrypt(args, text=None):
+            return sys.exit("no password") if args[0] == "encrypt" else real(args, text)
+        with mock.patch.object(enroll, "vault", no_encrypt), self.assertRaises(SystemExit):
+            self.run_with(enroll.add_homekit_plug, "", "192.0.2.9")
+        self.assertEqual(self.calls, [])
+        with mock.patch.object(enroll, "vault", lambda *_: "plain"), self.assertRaises(SystemExit):
+            enroll.save({"home_iot_devices": []})
+        self.assertFalse(self.path.exists())
+
+    def test_a_leftover_file_does_not_loosen_the_permissions(self):
+        leftover = self.path.with_name(".vault_devices.yml.new")
+        leftover.write_text("old")
+        leftover.chmod(0o666)
+        enroll.save({"home_iot_devices": []})
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        self.assertFalse(leftover.exists())
+
+    def test_a_second_run_is_refused_while_one_is_open(self):
+        def second(_=""):
+            with self.assertRaises(SystemExit) as stop:
+                enroll.rename("a", "b")
+            self.assertIn("another window", str(stop.exception))
+            raise KeyboardInterrupt
+        with mock.patch("builtins.input", second), contextlib.redirect_stdout(self.shown), self.assertRaises(KeyboardInterrupt):
+            enroll.add_homekit_plug()
+        self.run_with(enroll.add_homekit_plug, "", "192.0.2.9")  # the lock is gone again
+
+
+class CtrlC(unittest.TestCase):
+    def test_ctrl_c_while_pairing_still_saves_the_keys(self):
+        """The real script and process group, with a slow stand-in for node that Ctrl-C would stop."""
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp)
+            for folder in ("infra/scripts", "infra/inventory/host_vars/ai-box", "ha/iot-manager/tools",
+                           "ha/iot-manager/node_modules/hap-controller", "bin"):
+                (top / folder).mkdir(parents=True)
+            shutil.copy(SCRIPT, top / "infra/scripts/enroll.py")
+            (top / "ha/iot-manager/tools/homekit-pair.ts").touch()
+            (top / "pw").write_text("dummy\n")
+            (top / "keys").write_text(json.dumps(HOMEKIT))
+            # Like Node, Python can set Ctrl-C back to its default although the parent ignores it.
+            (top / "bin/node").write_text(f"#!{sys.executable}\nimport pathlib, signal, time\nsignal.signal(signal.SIGINT, signal.SIG_DFL)\n"
+                                          f"top = pathlib.Path({tmp!r})\n(top / 'paired').touch()\ntime.sleep(1)\n"
+                                          "print((top / 'keys').read_text())\n")
+            (top / "bin/node").chmod(0o755)
+            env = dict(os.environ, HOME_AI_DIR=str(top / "ha"), ANSIBLE_VAULT_PASSWORD_FILE=str(top / "pw"),
+                       PATH=f"{top / 'bin'}:{os.environ['PATH']}")
+            run = subprocess.Popen([sys.executable, str(top / "infra/scripts/enroll.py"), "plug"], env=env, text=True,
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+            run.stdin.write("\n192.0.2.9\n111-22-333\n")
+            run.stdin.flush()
+            end = time.monotonic() + 30
+            while not (top / "paired").exists() and run.poll() is None and time.monotonic() < end:
+                time.sleep(0.02)
+            os.killpg(run.pid, signal.SIGINT)
+            os.killpg(run.pid, signal.SIGHUP)
+            shown, _ = run.communicate(timeout=30)
+            self.assertEqual(run.returncode, 0, shown)
+            with mock.patch.dict(os.environ, env), mock.patch.object(enroll, "REPO", top), \
+                 mock.patch.object(enroll, "VAULT", top / "infra/inventory/host_vars/ai-box/vault_devices.yml"):
+                self.assertEqual(enroll.existing()["home_iot_devices"][0]["homekit"]["pairing"], HOMEKIT["pairing"])
 
 
 class OwnBulb(HomekitPlug):
     """The bulb command against a stand-in for the bulb's web page."""
 
-    test_pairing_is_saved_encrypted_kept_by_the_tuya_run_and_removable = None
-    test_the_plug_is_released_when_the_keys_cannot_be_saved = None
+    for inherited in [n for n in vars(HomekitPlug) if n.startswith("test_")]:
+        locals()[inherited] = None
 
     def setUp(self):
         super().setUp()
         want = "Basic " + base64.b64encode(b"manager:fake-web-pass").decode()
+
+        self.answer = answer = [b'{"id":"light-light","state":"ON"}']
 
         class Bulb(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 ok = self.headers["Authorization"] == want and self.path == "/light/Light"
                 self.send_response(200 if ok else 401)
                 self.end_headers()
-                self.wfile.write(b'{"id":"light-light","state":"ON"}' if ok else b"")
+                self.wfile.write(answer[0] if ok else b"")
 
             def log_message(self, *_):
                 pass
@@ -210,13 +315,56 @@ class OwnBulb(HomekitPlug):
         self.assertEqual(after["home_iot_devices"][1].pop("name"), "Central Light 1")
         self.assertEqual(before["home_iot_devices"][1].pop("name"), "Room bulb 1")
         self.assertEqual(after, before)
-        for old, new in (("Room bulb 1", "X"), ("Central Light 1", "night light"), ("Outlet 1", "X"), ("Central Light 1", " ")):
-            with self.assertRaises(SystemExit):  # gone, in use, two of that name, empty
+        for old, new in (("Room bulb 1", "X"), ("Central Light 1", "night light"), ("Central Light 1", " Night  Light "), ("Central Light 1", " ")):
+            with self.assertRaises(SystemExit):  # gone, in use, in use, empty
                 self.run_with(lambda: enroll.rename(old, new))
-        self.run_with(lambda: enroll.add_bulb(good), "Central Light 1", "room-bulb-1", "192.0.2.21")
-        saved = [d for d in enroll.existing()["home_iot_devices"] if d["driver"] == "esphome"]
-        self.assertEqual([(d["id"], d["name"], d["esphome"]["ip"]) for d in saved],
-                         [("room-bulb-1", "Central Light 1", "192.0.2.21")])
+        for name, ip in (("Central Light 1", "192.0.2.21"), ("", "192.0.2.22")):  # by its new name, and by the default
+            self.run_with(lambda: enroll.add_bulb(good), name, "", ip)
+            saved = [d for d in enroll.existing()["home_iot_devices"] if d["driver"] == "esphome"]
+            self.assertEqual([(d["id"], d["name"], d["esphome"]["host"], d["esphome"]["ip"]) for d in saved],
+                             [("room-bulb-1", "Central Light 1", "room-bulb-1", ip)])
+        self.run_with(lambda: enroll.rename("outlet-1-2", "Fan"))  # by id
+        self.assertEqual(enroll.existing()["home_iot_devices"][0]["homekit"]["parts"][1]["name"], "Fan")
+
+    def test_an_old_file_with_the_same_name_twice_can_be_repaired_by_id(self):
+        twice = [{"id": "a-1", "name": "Lamp"}, {"id": "a-2", "name": "Lamp"}]
+        with self.assertRaises(SystemExit) as stop:
+            enroll.renamed(twice, "Lamp", "Desk")
+        self.assertIn("a-1, a-2", str(stop.exception))
+        self.assertEqual([d["name"] for d in enroll.renamed(twice, "a-2", "Desk")], ["Lamp", "Desk"])
+
+    def test_a_wrong_answer_never_changes_another_device(self):
+        good = self.secrets_file("fake-web-pass")
+        self.run_with(lambda: enroll.add_bulb(good), "", "", "192.0.2.20")
+        self.run_with(enroll.add_homekit_plug, "", "192.0.2.9")  # keeps the bulb
+        self.run_with(lambda: enroll.add_bulb(good), "Room bulb 2", "", "192.0.2.21")
+        before = self.path.read_bytes()
+        for answers in (("Room bulb 2", "room-bulb-1", "192.0.2.21"),  # one bulb's name, another's ESPHome name
+                        ("Room bulb 2", "desk", "192.0.2.21"),         # a new bulb with a used name
+                        ("Night light", "", "192.0.2.30"),             # a plug part's name
+                        ("Room plug", "", "192.0.2.30"),
+                        ("Desk", "Not_a_host", "192.0.2.30")):
+            with self.assertRaises(SystemExit):
+                self.run_with(lambda: enroll.add_bulb(good), *answers)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.run_with(lambda: enroll.add_bulb(good), "Outlet-1", "", "192.0.2.30")  # another name, but the same id
+        self.assertEqual(enroll.existing()["home_iot_devices"][-1]["id"], "outlet-1-3")
+
+    def test_a_token_set_by_hand_later_is_left_in_charge(self):
+        self.run_with(lambda: enroll.add_bulb(self.secrets_file("fake-web-pass")), "", "", "192.0.2.20")
+        self.assertIn("home_iot_web_token", enroll.existing())
+        with mock.patch.object(enroll, "token_in_main_vault", lambda: True):
+            self.run_with(lambda: enroll.rename("Room bulb 1", "Lamp"))
+        self.assertNotIn("home_iot_web_token", enroll.existing())
+
+    def test_strange_answers_and_a_proxy_setting(self):
+        with mock.patch.dict(os.environ, http_proxy="http://127.0.0.1:9", no_proxy=""):
+            self.assertIsNone(enroll.light_answers("192.0.2.20", "fake-web-pass"))
+        for odd in (b"7", b"[]", b"no"):
+            self.answer[0] = odd
+            self.assertIsInstance(enroll.light_answers("192.0.2.20", "fake-web-pass"), str)
+        with mock.patch.object(enroll.urllib.request.OpenerDirector, "open", side_effect=enroll.http.client.BadStatusLine("x")):
+            self.assertIsInstance(enroll.light_answers("192.0.2.20", "fake-web-pass"), str)
 
     def test_nothing_is_saved_when_the_bulb_refuses(self):
         with self.assertRaises(SystemExit) as stop:
@@ -228,6 +376,7 @@ class OwnBulb(HomekitPlug):
         for line in ('bulb_web_password: "a b#c"', "bulb_web_password: 'a b#c'  # note"):
             self.assertEqual(enroll.web_password(f"x: 1\n{line}\n"), "a b#c")
         self.assertEqual(enroll.web_password("bulb_web_password: abc # note"), "abc")
+        self.assertEqual(enroll.web_password("bulb_web_password: abc#def\r\n"), "abc#def")
         self.assertIsNone(enroll.web_password('#bulb_web_password: "x"\nbulb_web_password: ""\n'))
 
 

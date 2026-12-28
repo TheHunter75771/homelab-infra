@@ -11,9 +11,12 @@ Add a bulb that runs our own software (Home-AI firmware/feit-bulb), or change it
 
     python3 scripts/home-iot-devices.py bulb path/to/secrets.yaml   # the file the bulb's software was built with
 
-Give any saved device another name on the Devices page and for voice. Its id stays:
+Give any saved device another name on the Devices page and for voice. Its id stays, and works as the old name too:
 
     python3 scripts/home-iot-devices.py rename "Room bulb 1" "Central Light 1"
+
+The file holds the only copy of a plug's pairing keys. Every change keeps the version before it, also encrypted, as
+.vault_devices.yml.bak beside it, and only one run at a time can change the file.
 
 With Tuya's cloud (stock Feit firmware), after pairing the bulbs in Smart Life and linking the Smart Life account to a
 Tuya cloud project (same runbook, "Bulbs and plug"):
@@ -27,13 +30,18 @@ inventory/host_vars/ai-box/vault_devices.yml (git-ignored). Keys and passwords a
 unencrypted. Run it again after re-pairing a bulb; it keeps the web sign-in token and a HomeKit plug.
 """
 import base64
+import contextlib
+import fcntl
+import functools
 import getpass
+import http.client
 import ipaddress
 import json
 import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import urllib.error
@@ -123,15 +131,36 @@ def token_in_main_vault():
 
 
 def save(values):
-    """Encrypt from stdin, so the plain text never touches the disk, then swap the file in."""
+    """Encrypt from stdin, so the plain text never touches the disk, then swap the file in and keep the one before."""
     cipher = vault(["encrypt", "--output", "-"], json.dumps(values, indent=2) + "\n")
     if not cipher.startswith("$ANSIBLE_VAULT;"):
         sys.exit("ansible-vault did not return an encrypted file; nothing was written.")
-    tmp = VAULT.with_name(f".{VAULT.name}.new")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+    tmp, before = VAULT.with_name(f".{VAULT.name}.new"), VAULT.with_name(f".{VAULT.name}.bak")
+    tmp.unlink(missing_ok=True)  # left over from a crash, perhaps with other permissions
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as fh:
         fh.write(cipher)
+        fh.flush()
+        os.fsync(fh.fileno())
+    if VAULT.exists():
+        before.unlink(missing_ok=True)
+        os.link(VAULT, before)
     os.replace(tmp, VAULT)
+    # Saved from here on, so nothing below may report a failure.
+    with contextlib.suppress(OSError):
+        folder = os.open(VAULT.parent, os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
+
+
+def save_devices(old, devices, own_token):
+    """The same file with another device list. The web sign-in token is made here, unless vault.yml sets it."""
+    values = {**old, "home_iot_devices": devices}
+    values.pop("home_iot_web_token", None)
+    if own_token:
+        values["home_iot_web_token"] = old.get("home_iot_web_token") or secrets.token_urlsafe(24)
+    save(values)
 
 
 def check_checkout():
@@ -141,13 +170,40 @@ def check_checkout():
         sys.exit("ansible-vault was not found. Activate the environment that has Ansible, then run this again.")
 
 
+def one_at_a_time(command):
+    """Hold a lock from reading the file to writing it, or a second run would write back an old copy."""
+    @functools.wraps(command)
+    def locked(*args):
+        check_checkout()
+        folder = os.open(VAULT.parent, os.O_RDONLY)  # the folder itself, so no lock file is left behind
+        try:
+            fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit("This script is already open in another window. Finish or close that one first. Nothing was changed.")
+        else:
+            return command(*args)
+        finally:
+            os.close(folder)
+    return locked
+
+
+@contextlib.contextmanager
+def uninterrupted():
+    """No Ctrl-C or closed window between pairing and saving: the plug would be locked to keys that nobody has."""
+    before = {s: signal.signal(s, signal.SIG_IGN) for s in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM)}
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+
+
 def pair_tool(args, text):
-    """Home-AI's tools/homekit-pair.ts. Its messages go to the screen; its output holds keys and stays in memory."""
+    """Home-AI's tools/homekit-pair.ts; None when it failed. Its messages go to the screen; its output holds keys and
+    stays in memory. It runs in its own session, because Node does not keep an ignored Ctrl-C ignored."""
     done = subprocess.run(["node", "tools/homekit-pair.ts", *args], input=text, text=True, stdout=subprocess.PIPE,
-                          cwd=HOME_AI / "iot-manager", check=False)
-    if done.returncode != 0:
-        sys.exit("Nothing was saved.")
-    return done.stdout
+                          cwd=HOME_AI / "iot-manager", check=False, start_new_session=True)
+    return done.stdout if done.returncode == 0 else None
 
 
 def prepare_pair_tool():
@@ -173,63 +229,104 @@ def taken_ids(devices):
     return {d["id"] for d in devices} | {p["id"] for d in devices for p in d.get("homekit", {}).get("parts", [])}
 
 
+def all_named(devices):
+    """Everything with a name of its own on the page: the devices, and a HomeKit plug's parts."""
+    return [*devices, *(p for d in devices for p in d.get("homekit", {}).get("parts", []))]
+
+
+def tidy(name):
+    return " ".join(name.split())
+
+
+def check_name(devices, name, itself=None):
+    """Voice, rename and new-bulb.sh find a device by its name, so each name is used once."""
+    if not name or any(d["name"].lower() == name.lower() for d in all_named(devices) if d is not itself):
+        sys.exit(f'"{name}" is empty or already in use. Nothing was changed.')
+
+
+def with_plug(devices, name, homekit):
+    """The device list with this newly paired plug. Its parts get ids and names that nothing else has."""
+    taken = taken_ids(devices)
+    names = {d["name"].lower() for d in all_named(devices)} | {name.lower()}
+    entry = {"id": slug(name, taken), "name": name, "driver": "homekit", "room": "room", "homekit": homekit}
+    for part in homekit["parts"]:
+        part["id"] = slug(part["name"], taken)
+        base, n = part["name"], 2
+        while part["name"].lower() in names:
+            part["name"], n = f"{base} ({n})", n + 1
+        names.add(part["name"].lower())
+    return [*devices, entry]
+
+
+@one_at_a_time
 def add_homekit_plug():
-    check_checkout()
     prepare_pair_tool()
     old = existing()
+    devices = old.get("home_iot_devices") or []
     plugs, _ = split_homekit(old)
     own_token = not token_in_main_vault()
     vault(["encrypt", "--output", "-"], "check\n")  # a vault problem must show up before the plug is paired, not after
 
     print("Unplug the plug and plug it back in first: pairing closes 10 minutes after power-on.")
-    name = input("  Plug name (Room plug): ").strip() or "Room plug"
+    name = tidy(input("  Plug name (Room plug): ")) or "Room plug"
+    check_name(devices, name)
     ip = ask_ip("  Plug IP address (Tapo app, plug settings, Device Info): ")
     if any(d["homekit"]["ip"] == ip for d in plugs):
         sys.exit("A plug at that address is already saved. Run this with plug-remove first to pair it again.")
     code = getpass.getpass("  HomeKit setup code (hidden, 8 digits): ")
-    print("Pairing (up to a minute)...")
-    homekit = json.loads(pair_tool(["pair", ip], code))
-
-    try:
-        taken = taken_ids(old.get("home_iot_devices") or [])
-        entry = {"id": slug(name, taken), "name": name, "driver": "homekit", "room": "room", "homekit": homekit}
-        for part in homekit["parts"]:
-            part["id"] = slug(part["name"], taken)
-        values = dict(old)
-        values["home_iot_devices"] = [*(old.get("home_iot_devices") or []), entry]
-        if own_token:
-            values["home_iot_web_token"] = old.get("home_iot_web_token") or secrets.token_urlsafe(24)
-        save(values)
-    except BaseException:
-        # Keys that were not saved would lock the plug to nobody.
-        print("Could not save the pairing, so the plug is being released again.")
-        pair_tool(["remove"], json.dumps(homekit))
-        raise
+    print("Pairing (up to a minute; Ctrl-C is off until it is done)...", flush=True)
+    with uninterrupted():
+        answer = pair_tool(["pair", ip], code)
+        if answer is None:
+            sys.exit("Nothing was saved.")
+        homekit = json.loads(answer)
+        try:
+            save_devices(old, with_plug(devices, name, homekit), own_token)
+        except BaseException as err:
+            # Keys that were not saved would lock the plug to nobody.
+            print(f"Could not save the pairing ({err}), so the plug is being released again.")
+            if pair_tool(["remove"], json.dumps(homekit)) is None:
+                print("The plug could not be released either. Factory reset it before you pair it again; that also clears "
+                      "its Wi-Fi.")
+            raise
     print(f"\nSaved {name}, encrypted, in {VAULT.name}. It has {len(homekit['parts'])} parts:")
     for part in homekit["parts"]:
         print(f"  {part['id']}: {part['name']} ({part['kind']}{', dimmable' if part.get('brightness') else ''})")
     print("Give it a fixed address in the router, then deploy playbooks/home-iot.yml.")
 
 
+@one_at_a_time
 def remove_homekit_plug():
-    check_checkout()
     prepare_pair_tool()
     old = existing()
-    plugs, others = split_homekit(old)
+    own_token = not token_in_main_vault()
+    plugs, _ = split_homekit(old)
     if not plugs:
         sys.exit("No HomeKit plug is saved.")
-    for plug in list(plugs):
+    devices = old["home_iot_devices"]
+    for plug in plugs:
         if input(f"Release {plug['name']} from the manager? [y/N] ").strip().lower() not in ("y", "yes"):
             continue
-        pair_tool(["remove"], json.dumps(plug["homekit"]))
-        plugs.remove(plug)
-        save({**old, "home_iot_devices": [*others, *plugs]})
-        print(f"{plug['name']} is free to pair again. Deploy playbooks/home-iot.yml so the manager drops it too.")
+        left = [d for d in devices if d is not plug]
+        with uninterrupted():
+            released = pair_tool(["remove"], json.dumps(plug["homekit"])) is not None
+            if released:
+                save_devices(old, left, own_token)
+        if not released:
+            print(f"{plug['name']} did not confirm that. If it was factory reset, was released before or is broken, take it off "
+                  "the list here.\nIf it still works, don't: this deletes the only keys to it, and then only a factory reset "
+                  "frees it.")
+            if input("Type FORGET to take it off the list: ").strip() != "FORGET":
+                print(f"{plug['name']} stays on the list.")
+                continue
+            save_devices(old, left, own_token)
+        devices = left
+        print(f"{plug['name']} is off the list. Deploy playbooks/home-iot.yml so the manager drops it too.")
 
 
 def web_password(text):
     """The bulb's web password from ESPHome's secrets.yaml, without needing a YAML library."""
-    hit = re.search(r"""^bulb_web_password:[ \t]*(?:"([^"\\]+)"|'([^']+)'|([^\s"'#]+))[ \t]*(?:#.*)?$""", text, re.M)
+    hit = re.search(r"""^bulb_web_password:[ \t]*(?:"([^"\\]+)"|'([^']+)'|([^\s"'#]\S*))(?:[ \t]+#.*)?[ \t]*\r?$""", text, re.M)
     return next(g for g in hit.groups() if g) if hit else None
 
 
@@ -240,72 +337,91 @@ def light_answers(ip, password, port=80):
     try:
         # No proxy: the bulb is on this network, and its password must stay here.
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(ask, timeout=5) as res:
-            return None if "state" in json.load(res) else "it answered, but not like our light"
+            answer = json.load(res)
+            return None if isinstance(answer, dict) and "state" in answer else "it answered, but not like our light"
     except urllib.error.HTTPError as err:
         return "it refused the password" if err.code == 401 else f"it answered HTTP {err.code}"
-    except (OSError, ValueError) as err:
-        return str(getattr(err, "reason", err))
+    except (OSError, ValueError, http.client.HTTPException) as err:
+        return str(getattr(err, "reason", err)) or type(err).__name__
+
+
+def saved_bulb(devices, key, value):
+    """The saved bulb with this name or ESPHome name ("host"), else None."""
+    for d in devices:
+        if d["driver"] == "esphome" and (d["name"].lower() if key == "name" else d["esphome"].get("host")) == value:
+            return d
+    return None
 
 
 def with_bulb(devices, name, host, ip, password):
-    """The device list with this bulb added, or updated in place when a saved bulb has the same name or ESPHome name."""
-    if any(d["driver"] == "esphome" and d["esphome"]["ip"] == ip and d["name"] != name
-           and d["esphome"].get("host") != host for d in devices):
+    """(the device list with this bulb added or updated in place, its name). The ESPHome name says which bulb it is, so a
+    renamed bulb keeps its new name."""
+    named, built = saved_bulb(devices, "name", name.lower()), saved_bulb(devices, "host", host)
+    if named and built and named is not built:
+        sys.exit(f"{name} is another bulb: {host} is saved as {built['name']}. Nothing was changed.")
+    if named and not built and named["esphome"].get("host"):
+        sys.exit(f"{name} is saved with the ESPHome name {named['esphome']['host']}, not {host}. Give this bulb another name, "
+                 "or rename the saved one first. Nothing was changed.")
+    bulb = built or named
+    if not bulb:
+        check_name(devices, name)
+    if any(d["driver"] == "esphome" and d["esphome"]["ip"] == ip for d in devices if d is not bulb):
         sys.exit("Another bulb is saved with that address. Check the address.")
     settings = {"ip": ip, "host": host, "password": password}
-    for i, d in enumerate(devices):
-        if d["driver"] == "esphome" and (d["name"] == name or d["esphome"].get("host") == host):
-            return [*devices[:i], {**d, "name": name, "esphome": {**d["esphome"], **settings}}, *devices[i + 1:]]
+    if bulb:
+        new = {**bulb, "esphome": {**bulb["esphome"], **settings}}
+        return [new if d is bulb else d for d in devices], bulb["name"]
     return [*devices, {"id": slug(name, taken_ids(devices)), "name": name, "driver": "esphome", "kind": "bulb",
-                       "room": "room", "esphome": settings}]
+                       "room": "room", "esphome": settings}], name
 
 
+@one_at_a_time
 def add_bulb(secrets_file):
-    check_checkout()
     path = Path(secrets_file).expanduser()
     password = web_password(path.read_text(encoding="utf-8")) if path.is_file() else None
     if not password:
         sys.exit(f"No bulb_web_password in {path}.")
     old = existing()
+    devices = old.get("home_iot_devices") or []
     own_token = not token_in_main_vault()
-    name = input("  Bulb name (Room bulb 1): ").strip() or "Room bulb 1"
-    host = input(f"  Name it was built with ({slug(name, set())}): ").strip() or slug(name, set())
+    name = tidy(input("  Bulb name (Room bulb 1): ")) or "Room bulb 1"
+    known = saved_bulb(devices, "name", name.lower())
+    default = (known or {}).get("esphome", {}).get("host") or slug(name, set())
+    host = input(f"  Name it was built with ({default}): ").strip() or default
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", host):
         sys.exit("That is not an ESPHome name, such as room-bulb-1.")
     ip = ask_ip("  Bulb IP address: ")
     problem = light_answers(ip, password)
     if problem:
         sys.exit(f"The bulb did not answer as expected: {problem}. Nothing was saved.")
-    values = {**old, "home_iot_devices": with_bulb(old.get("home_iot_devices") or [], name, host, ip, password)}
-    if own_token:
-        values["home_iot_web_token"] = old.get("home_iot_web_token") or secrets.token_urlsafe(24)
-    save(values)
+    devices, name = with_bulb(devices, name, host, ip, password)
+    save_devices(old, devices, own_token)
     print(f"Saved {name}, encrypted, in {VAULT.name}. Deploy playbooks/home-iot.yml to load it.")
 
 
 def renamed(devices, old, new):
-    """The device list with one name changed. A HomeKit plug's parts have names of their own."""
-    named = [*devices, *(p for d in devices for p in d.get("homekit", {}).get("parts", []))]
-    hits = [d for d in named if d["name"] == old]
+    """The device list with one name changed. `old` is a name or an id."""
+    hits = [d for d in all_named(devices) if old in (d["name"], d["id"])]
     if len(hits) != 1:
-        sys.exit(f'{len(hits)} devices are named "{old}"; it must be exactly one. Nothing was changed.')
-    if not new.strip() or any(d["name"].lower() == new.lower() for d in named if d is not hits[0]):
-        sys.exit(f'"{new}" is empty or already in use. Nothing was changed.')
+        ids = f" Use one of these ids instead: {', '.join(d['id'] for d in hits)}." if hits else ""
+        sys.exit(f'{len(hits)} devices are named "{old}"; it must be exactly one.{ids} Nothing was changed.')
+    check_name(devices, new, itself=hits[0])
     hits[0]["name"] = new
     return devices
 
 
+@one_at_a_time
 def rename(old, new):
-    check_checkout()
+    new = tidy(new)
     values = existing()
-    save({**values, "home_iot_devices": renamed(values.get("home_iot_devices") or [], old, new)})
+    save_devices(values, renamed(values.get("home_iot_devices") or [], old, new), not token_in_main_vault())
     print(f"{old} is now {new}. Deploy playbooks/home-iot.yml to show it.")
 
 
+@one_at_a_time
 def main():
     import tinytuya
 
-    check_checkout()
     old = existing()
     own_token = not token_in_main_vault()
 

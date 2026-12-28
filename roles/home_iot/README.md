@@ -14,3 +14,4 @@ beside Home Assistant. Contract: `docs/CONTRACTS.md` §17. How to run it: `docs/
 | `tasks/verify.yml` | health, MQTT login, device list (read-only) |
 
 Offline test: `ansible-playbook -i localhost, -c local roles/home_iot/tests/test_render.yml </dev/null 2>&1 | cat`
+Device list script: `python3 -m unittest discover -s roles/home_iot/tests`

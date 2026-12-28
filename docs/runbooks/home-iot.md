@@ -90,7 +90,16 @@ password, and saves it encrypted beside the plug. Then deploy (above). When the 
 finds it by its ESPHome name.
 
 Another name for the page and for voice: `python3 scripts/home-iot-devices.py rename "Room bulb 1" "Desk lamp"`, then
-deploy. The id and the ESPHome name stay as they were.
+deploy. The id and the ESPHome name stay as they were. Each name is used once, a plug's parts included. The id works in
+place of the old name.
+
+## When the plug or the device list is in trouble
+
+- `vault_devices.yml` holds the only copy of the plug's pairing keys. The version before the last change is beside it, also
+  encrypted, as `.vault_devices.yml.bak`. Deploying does not read that one.
+- The plug was factory reset or is broken: run `plug-remove`. It says that the plug did not confirm; type `FORGET` to take it
+  off the list. Don't do that to a plug that still works: only a factory reset frees it then.
+- "Already open in another window": finish or close the other run of the script first.
 
 ## Bulbs and plug (with Tuya's and TP-Link's cloud)
 
