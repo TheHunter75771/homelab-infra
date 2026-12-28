@@ -64,14 +64,14 @@ curl -s http://127.0.0.1:1780/jsonrpc -d '{"id":1,"jsonrpc":"2.0","method":"Clie
 ```
 
 There is a control page at `http://<ai-host-lan-ip>:1780`, off by default because it has no login (CONTRACTS §20.3). To
-allow it from the PC, set `room_audio_lan_control: true` in `inventory/group_vars/ai_servers/main.yml` and run the
-playbook. The AI host itself can't open that address; use `127.0.0.1` there.
+allow it from the PC, set `room_audio_lan_control: true` in the AI host's host_vars and run the playbook. The AI host itself can't open that address; use `127.0.0.1` there.
 
 **After adding, removing or changing a receiver, always run `playbooks/room-audio.yml`.** `ai-server.yml` alone changes only
 the firewall.
 
 **Updates:** the host's automatic updates may never bring Snapserver a fix. Now and then:
-`sudo apt update && sudo apt install --only-upgrade snapserver`.
+`sudo apt update && sudo apt install --only-upgrade snapserver`. If it asks about `/etc/snapserver.conf`, keep the current
+version (N): the package's own config listens on every address.
 
 ## When there is no sound
 Stop at the first check that fails.
