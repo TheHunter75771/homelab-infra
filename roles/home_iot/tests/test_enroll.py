@@ -186,6 +186,9 @@ class HomekitPlug(unittest.TestCase):
         self.assertEqual(len({d["id"] for d in both}), 8)
         self.run_with(enroll.remove_homekit_plug, "n", "y")
         self.assertEqual([d["name"] for d in enroll.existing()["home_iot_devices"]], ["Room plug"])
+        self.run_with(enroll.add_homekit_plug, "Desk plug", "192.0.2.10")
+        self.run_with(enroll.remove_homekit_plug, "y", "y")
+        self.assertEqual(enroll.existing()["home_iot_devices"], [])
 
     def test_a_vault_problem_shows_before_pairing_and_only_encrypted_text_is_written(self):
         real = enroll.vault
@@ -340,7 +343,7 @@ class OwnBulb(HomekitPlug):
         self.run_with(lambda: enroll.add_bulb(good), "Room bulb 2", "", "192.0.2.21")
         before = self.path.read_bytes()
         for answers in (("Room bulb 2", "room-bulb-1", "192.0.2.21"),  # one bulb's name, another's ESPHome name
-                        ("Room bulb 2", "desk", "192.0.2.21"),         # a new bulb with a used name
+                        ("Room bulb 2", "desk", "192.0.2.30"),         # a new bulb with a used name
                         ("Night light", "", "192.0.2.30"),             # a plug part's name
                         ("Room plug", "", "192.0.2.30"),
                         ("Desk", "Not_a_host", "192.0.2.30")):
@@ -349,6 +352,24 @@ class OwnBulb(HomekitPlug):
         self.assertEqual(self.path.read_bytes(), before)
         self.run_with(lambda: enroll.add_bulb(good), "Outlet-1", "", "192.0.2.30")  # another name, but the same id
         self.assertEqual(enroll.existing()["home_iot_devices"][-1]["id"], "outlet-1-3")
+
+    def test_a_wrong_esphome_name_can_be_corrected_at_the_same_address(self):
+        good = self.secrets_file("fake-web-pass")
+        self.run_with(lambda: enroll.add_bulb(good), "Lamp", "", "192.0.2.20")
+        self.run_with(lambda: enroll.add_bulb(good), "Lamp", "room-bulb-1", "192.0.2.20")
+        saved = enroll.existing()["home_iot_devices"]
+        self.assertEqual([(d["id"], d["name"], d["esphome"]["host"]) for d in saved], [("lamp", "Lamp", "room-bulb-1")])
+
+    def test_the_bulb_command_waits_for_no_other_run(self):
+        good = self.secrets_file("fake-web-pass")
+
+        def meanwhile(_=""):
+            with self.assertRaises(SystemExit) as stop:
+                enroll.rename("a", "b")
+            self.assertIn("another window", str(stop.exception))
+            raise KeyboardInterrupt
+        with mock.patch("builtins.input", meanwhile), self.assertRaises(KeyboardInterrupt):
+            enroll.add_bulb(good)
 
     def test_a_token_set_by_hand_later_is_left_in_charge(self):
         self.run_with(lambda: enroll.add_bulb(self.secrets_file("fake-web-pass")), "", "", "192.0.2.20")

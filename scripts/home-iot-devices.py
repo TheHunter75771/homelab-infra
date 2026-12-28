@@ -359,9 +359,10 @@ def with_bulb(devices, name, host, ip, password):
     named, built = saved_bulb(devices, "name", name.lower()), saved_bulb(devices, "host", host)
     if named and built and named is not built:
         sys.exit(f"{name} is another bulb: {host} is saved as {built['name']}. Nothing was changed.")
-    if named and not built and named["esphome"].get("host"):
-        sys.exit(f"{name} is saved with the ESPHome name {named['esphome']['host']}, not {host}. Give this bulb another name, "
-                 "or rename the saved one first. Nothing was changed.")
+    # At the saved address it is that same bulb, saved with a wrong ESPHome name or rebuilt with a new one.
+    if named and not built and named["esphome"].get("host") and named["esphome"]["ip"] != ip:
+        sys.exit(f"{name} is saved with the ESPHome name {named['esphome']['host']}, not {host}, at "
+                 "another address. If this is another bulb, give it another name. Nothing was changed.")
     bulb = built or named
     if not bulb:
         check_name(devices, name)
