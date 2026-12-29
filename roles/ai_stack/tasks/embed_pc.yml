@@ -27,6 +27,25 @@
     - ai_embed_model is defined
     - ai_stack_pc_host | length == 0
 
+- name: Preflight | the coding model has its fallback (ai_cpu_model)
+  ansible.builtin.assert:
+    that:
+      - ai_cpu_model is defined
+    fail_msg: >-
+      ai_coding_model is set but ai_cpu_model isn't, so the {{ ai_stack_coding_alias }} alias would silently be left out.
+      Set both or neither.
+    quiet: true
+  when: ai_coding_model is defined
+
+- name: Preflight | no gaming PC in this inventory, so the coding model can't be checked there
+  ansible.builtin.debug:
+    msg: >-
+      Not checked: no workstations_root host in this inventory, so ai_coding_model {{ ai_coding_model | to_json }}
+      couldn't be compared with the gaming PC's ollama_rocm_extra_models. Make sure the PC pulls it.
+  when:
+    - ai_coding_model is defined
+    - ai_stack_pc_host | length == 0
+
 # The coding alias sends to the gaming PC only what the PC has; its fallback is ai_cpu_model, pulled here anyway.
 - name: Preflight | the coding model is pulled on the gaming PC (ollama_rocm_extra_models)
   ansible.builtin.assert:

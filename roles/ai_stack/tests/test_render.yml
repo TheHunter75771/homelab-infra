@@ -1649,6 +1649,7 @@
           - models[1].when == 'item.rc | default(1) != 0'
           - "'ai_stack_embed_alias != ai_stack_alias_name' in alias_assert"
           - alias_assert | select('search', 'ai_stack_embed_alias is match') | list | length == 1
+          - alias_assert | select('search', 'ai_stack_coding_alias is match') | list | length == 1
           - model_assert | select('search', '^ai_embed_model is undefined or') | list | length == 1
           - model_assert | select('search', '^ai_coding_model is undefined or') | list | length == 1
           - "'ai_stack_coding_alias not in [ai_stack_alias_name, ai_stack_embed_alias]' in alias_assert"
@@ -1670,6 +1671,7 @@
         - {name: coding-listed, embed: "", coding: "gpt-oss:20b", pc: gaming-pc-root, extra: ["gpt-oss:20b"], ok: true}
         - {name: coding-not-listed, embed: "", coding: "gpt-oss:20b", pc: gaming-pc-root, extra: [nomic-embed-text:v1.5], ok: false}
         - {name: coding-no-pc, embed: "", coding: "gpt-oss:20b", pc: "", extra: [], ok: true}
+        - {name: coding-no-cpu, embed: "", coding: "gpt-oss:20b", cpu: "", pc: gaming-pc-root, extra: ["gpt-oss:20b"], ok: false}
       loop_control:
         loop_var: embed_case
         label: "{{ embed_case.name }}"

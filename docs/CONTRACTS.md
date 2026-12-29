@@ -2685,8 +2685,10 @@ In chat, "research the APA 7 citation rules" → the AI calls `propose_research`
     - auto-compact `summary_timeout_s` → 180 (Noah's valve);
     - time one finance-digest and one skill-drafter call.
 - **Noah (2026-12-29): a separate coding model.** Inventory `ai_coding_model: "gpt-oss:20b"`, broker alias `coding` (GPU
-  gpt-oss:20b, CPU `ai_cpu_model`). `assistant` stays qwen3.5:35b. Don't give `coding` file or web tools: in one test round it
-  followed an order planted in a file. Not deployed yet; swap time and memory with 35b loaded are to be measured first.
+  gpt-oss:20b, CPU `ai_cpu_model`). `assistant` stays qwen3.5:35b. Don't give `coding` file or web tools: it followed
+  an order planted in a file in 6 of 6 tries. Open WebUI gives unsaved models its built-in tools, so hide `coding` there right
+  after the deploy. Measured on the PC: only one of the two chat models fits on the card and a swap takes 19-28 s, so the first
+  `assistant` answer after a coding one is slow, and the router's 8 s classifier falls back to its default agent then.
 - **Integrator (2026-10-28): switched to 35b.**
   - `gaming-pc-ai.yml` run 1 changed 2 (KEEP_ALIVE=30m), run 2 **changed 0**.
   - `ai-server.yml` run 1 changed 5, run 2 **changed 0**.
