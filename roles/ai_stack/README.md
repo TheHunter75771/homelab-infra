@@ -353,7 +353,7 @@ the GPU Ollama answers 404, and a 404 doesn't fail over to the CPU.
      `{{MESSAGES:END:2}}` is Open WebUI's own placeholder (the last two messages).
 3. Admin Panel → Settings → **Models**: **hide** both `embed` and `nomic-embed-text:v1.5`. Neither is a chat
    model. The raw name is listed too: the broker's `/api/tags` lists the aliases, then ollama-cpu's own models.
-   With `ai_coding_model` set, hide `coding` too, right after the deploy that adds it: Open WebUI gives any
+   With `ai_coding_model` set, **disable** `coding` (its switch off), right after the deploy that adds it. Hiding isn't enough: Open WebUI gives any
    model without saved settings its built-in tools (Knowledge files, past chats), and that model follows orders
    planted in a file. Coding questions go through the desktop app, which sends no files or tools.
 4. Set `ai_stack_verify_search_settings: true` (inventory) and re-run. The play then checks these from now on.
