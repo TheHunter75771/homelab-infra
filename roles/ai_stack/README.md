@@ -681,6 +681,8 @@ The shared settings keep their `ai_stack_skills_*` names.
 | `ai_webui_enable_signup` | `true` | Open WebUI `ENABLE_SIGNUP` (see First login) |
 | `ai_embed_model` | **unset** | Embedding model (§12.22): pulled into ollama-cpu, broker alias `ai_stack_embed_alias` |
 | `ai_stack_embed_alias` | `embed` | Broker alias for the embedding model (must differ from `ai_stack_alias_name`) |
+| `ai_coding_model` | **unset** | Coding model on the gaming PC, also listed in its `ollama_rocm_extra_models`; the fallback is `ai_cpu_model` |
+| `ai_stack_coding_alias` | `coding` | Broker alias for the coding model (must differ from the other two) |
 | `ai_stack_rag_top_k` / `ai_stack_rag_top_k_reranker` / `ai_stack_rag_hybrid_search` | `8` / `8` / `false` | Retrieval (fresh-database env; top_k is the minimum the search check expects; hybrid stays off, see Search settings) |
 | `ai_stack_rag_embedding_batch_size` | `16` | Embedding batch size (fresh-database env) |
 | `ai_stack_rag_embedding_concurrent_requests` | `2` | Embedding Concurrent Requests (fresh-database env; the admin's click) |

@@ -2684,6 +2684,9 @@ In chat, "research the APA 7 citation rules" → the AI calls `propose_research`
     - the router's 8 s classifier timeout is shorter than the 25 s cold load. Mitigated: inventory `ollama_rocm_keep_alive: 30m`;
     - auto-compact `summary_timeout_s` → 180 (Noah's valve);
     - time one finance-digest and one skill-drafter call.
+- **Noah (2026-12-29): a separate coding model.** Inventory `ai_coding_model: "gpt-oss:20b"`, broker alias `coding` (GPU
+  gpt-oss:20b, CPU `ai_cpu_model`). `assistant` stays qwen3.5:35b. Don't give `coding` file or web tools: in one test round it
+  followed an order planted in a file. Not deployed yet; swap time and memory with 35b loaded are to be measured first.
 - **Integrator (2026-10-28): switched to 35b.**
   - `gaming-pc-ai.yml` run 1 changed 2 (KEEP_ALIVE=30m), run 2 **changed 0**.
   - `ai-server.yml` run 1 changed 5, run 2 **changed 0**.

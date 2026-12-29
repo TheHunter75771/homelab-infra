@@ -12,8 +12,11 @@
 #                 one through role ollama_rocm's extra models). When set, the broker gets a second alias,
 #                 ai_stack_embed_alias -> {gpu: ai_embed_model, cpu: ai_embed_model}: the same model on both
 #                 backends, so the vectors match whichever one answers. Open WebUI embeds through that alias.
+# ai_coding_model the coding model on the gaming PC (also in its ollama_rocm_extra_models). With ai_cpu_model set too, the
+#                 broker gets a third alias, ai_stack_coding_alias -> {gpu: ai_coding_model, cpu: ai_cpu_model}.
 ai_stack_alias_name: assistant
 ai_stack_embed_alias: embed
+ai_stack_coding_alias: coding
 
 # Open WebUI sign-ups. true until the admin has created the first (admin) account in the browser; then set it
 # to false and turn "Enable New Sign Ups" off in Admin Panel > Settings > General (README, "First login").

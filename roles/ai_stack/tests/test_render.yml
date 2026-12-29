@@ -1650,6 +1650,8 @@
           - "'ai_stack_embed_alias != ai_stack_alias_name' in alias_assert"
           - alias_assert | select('search', 'ai_stack_embed_alias is match') | list | length == 1
           - model_assert | select('search', '^ai_embed_model is undefined or') | list | length == 1
+          - model_assert | select('search', '^ai_coding_model is undefined or') | list | length == 1
+          - "'ai_stack_coding_alias not in [ai_stack_alias_name, ai_stack_embed_alias]' in alias_assert"
         quiet: true
 
     # L-5: ai_embed_model must be in the gaming PC's ollama_rocm_extra_models (role ollama_rocm's names).
@@ -1665,6 +1667,9 @@
         - {name: not-listed, embed: nomic-embed-text:v1.5, pc: gaming-pc-root, extra: [], ok: false}
         - {name: no-pc-in-inventory, embed: nomic-embed-text:v1.5, pc: "", extra: [], ok: true}
         - {name: embed-unset, embed: "", pc: gaming-pc-root, extra: [], ok: true}
+        - {name: coding-listed, embed: "", coding: "gpt-oss:20b", pc: gaming-pc-root, extra: ["gpt-oss:20b"], ok: true}
+        - {name: coding-not-listed, embed: "", coding: "gpt-oss:20b", pc: gaming-pc-root, extra: [nomic-embed-text:v1.5], ok: false}
+        - {name: coding-no-pc, embed: "", coding: "gpt-oss:20b", pc: "", extra: [], ok: true}
       loop_control:
         loop_var: embed_case
         label: "{{ embed_case.name }}"
@@ -2547,6 +2552,7 @@
         dest: "{{ ai_stack_test_tmp.path }}/cpu-only.json"
         mode: "0644"
       vars:
+        ai_coding_model: "{{ undef(hint='unset in this case') }}"
         ai_embed_model: "{{ undef(hint='unset in this case') }}"
         ai_cpu_model: qwen3:1.7b
         ai_gpu_model: "{{ undef(hint='unset in this case') }}"
@@ -2567,6 +2573,7 @@
         dest: "{{ ai_stack_test_tmp.path }}/both.json"
         mode: "0644"
       vars:
+        ai_coding_model: "{{ undef(hint='unset in this case') }}"
         ai_embed_model: "{{ undef(hint='unset in this case') }}"
         ai_cpu_model: qwen3:1.7b
         ai_gpu_model: qwen3:8b
@@ -2588,6 +2595,7 @@
         dest: "{{ ai_stack_test_tmp.path }}/all.json"
         mode: "0644"
       vars:
+        ai_coding_model: gpt-oss:20b
         ai_embed_model: nomic-embed-text:v1.5
         ai_cpu_model: qwen3:1.7b
         ai_gpu_model: qwen3:8b
@@ -2600,6 +2608,7 @@
         dest: "{{ ai_stack_test_tmp.path }}/ctx-unset.json"
         mode: "0644"
       vars:
+        ai_coding_model: "{{ undef(hint='unset in this case') }}"
         ai_embed_model: "{{ undef(hint='unset in this case') }}"
         ai_cpu_model: qwen3:1.7b
         ai_gpu_model: qwen3:8b
@@ -2655,8 +2664,9 @@
             embed_only.aliases == {'embed': {'gpu': 'nomic-embed-text:v1.5', 'cpu': 'nomic-embed-text:v1.5'}}
           - >-
             all_set.aliases == {'assistant': {'gpu': 'qwen3:8b', 'cpu': 'qwen3:1.7b'},
-                                'embed': {'gpu': 'nomic-embed-text:v1.5', 'cpu': 'nomic-embed-text:v1.5'}}
-          - ai_stack_test_check.results[5].stdout is search('\(2 aliases\)')
+                                'embed': {'gpu': 'nomic-embed-text:v1.5', 'cpu': 'nomic-embed-text:v1.5'},
+                                'coding': {'gpu': 'gpt-oss:20b', 'cpu': 'qwen3:1.7b'}}
+          - ai_stack_test_check.results[5].stdout is search('\(3 aliases\)')
           - >-
             cfg_none == {'gate_url': 'http://100.64.0.20:11500', 'gpu_url': 'http://100.64.0.20:11434',
                          'cpu_url': 'http://ollama-cpu:11434', 'aliases': {}, 'management_clients': ['172.20.0.4'],

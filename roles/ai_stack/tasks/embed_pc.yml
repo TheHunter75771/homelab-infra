@@ -26,3 +26,17 @@
   when:
     - ai_embed_model is defined
     - ai_stack_pc_host | length == 0
+
+# The coding alias sends to the gaming PC only what the PC has; its fallback is ai_cpu_model, pulled here anyway.
+- name: Preflight | the coding model is pulled on the gaming PC (ollama_rocm_extra_models)
+  ansible.builtin.assert:
+    that:
+      - ai_stack_coding_model_listed in ai_stack_pc_extra_listed
+    fail_msg: >-
+      ai_coding_model {{ ai_coding_model | to_json }} isn't in the gaming PC's ollama_rocm_extra_models
+      ({{ ai_stack_pc_host }}: {{ ai_stack_pc_extra_models | to_json }}). Every {{ ai_stack_coding_alias }} question would
+      fail there. Add it (and run playbooks/gaming-pc-ai.yml).
+    success_msg: "{{ ai_coding_model }} is also in {{ ai_stack_pc_host }}'s ollama_rocm_extra_models."
+  when:
+    - ai_coding_model is defined
+    - ai_stack_pc_host | length > 0

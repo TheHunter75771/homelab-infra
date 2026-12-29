@@ -2,12 +2,15 @@
 # Derived values (not meant to be overridden).
 
 # The broker's alias map: rendered only when both model variables are set (§12.10), else {}.
-# The embed alias (§12.22) is added whenever ai_embed_model is set, independent of the chat models.
+# The embed alias (§12.22) is added whenever ai_embed_model is set, independent of the chat models. The coding
+# alias needs ai_coding_model (gaming PC) and ai_cpu_model (its fallback).
 ai_stack_aliases: >-
   {{ ({ai_stack_alias_name: {'gpu': ai_gpu_model, 'cpu': ai_cpu_model}}
       if (ai_gpu_model is defined and ai_cpu_model is defined) else {})
      | combine({ai_stack_embed_alias: {'gpu': ai_embed_model, 'cpu': ai_embed_model}}
-               if ai_embed_model is defined else {}) }}
+               if ai_embed_model is defined else {})
+     | combine({ai_stack_coding_alias: {'gpu': ai_coding_model, 'cpu': ai_cpu_model}}
+               if (ai_coding_model is defined and ai_cpu_model is defined) else {}) }}
 # Models pulled into ollama-cpu (tasks/models.yml): the CPU chat model and the embedding model, when set.
 ai_stack_cpu_pull_models: >-
   {{ [ai_cpu_model | default(none), ai_embed_model | default(none)] | select | unique | list }}
@@ -174,6 +177,9 @@ ai_stack_pc_extra_listed: >-
      | map('regex_replace', '^library/', '') | map('regex_replace', '^([^:]*)\Z', '\1:latest') | list }}
 ai_stack_embed_model_listed: >-
   {{ [ai_embed_model | default('')] | map('lower') | map('regex_replace', '^registry[.]ollama[.]ai/', '')
+     | map('regex_replace', '^library/', '') | map('regex_replace', '^([^:]*)\Z', '\1:latest') | first }}
+ai_stack_coding_model_listed: >-
+  {{ [ai_coding_model | default('')] | map('lower') | map('regex_replace', '^registry[.]ollama[.]ai/', '')
      | map('regex_replace', '^library/', '') | map('regex_replace', '^([^:]*)\Z', '\1:latest') | first }}
 
 # ---- Pinned addresses on `ai` (§12.23), by container name ----
