@@ -113,6 +113,12 @@ ai_stack_mem_host_reserve_mb: >-
 ai_stack_host_memtotal_mb: "{{ ansible_facts.memtotal_mb }}"
 ai_stack_mem_needed_mb: "{{ ai_stack_mem_containers_mb.values() | sum + ai_stack_mem_host_reserve_mb | int }}"
 
+# ---- CPU caps, checked in tasks/cpu_limits.yml ----
+# The keys ai_stack_cpu_limits may use (this stack's services, by their ai_stack_mem_limits names).
+ai_stack_cpu_limit_services: [ollama_cpu, gpu_broker, open_webui, tika]
+# The host's CPU count from the facts; tasks/cpu_limits.yml gathers them if the play didn't.
+ai_stack_host_cpu_count: "{{ ansible_facts.processor_vcpus }}"
+
 # ---- Skills view (docs/CONTRACTS.md §12.19) ----
 # systemd's unit name for the view's mount point (systemd-escape --path --suffix=mount; tests compare).
 ai_stack_skills_unit_base: >-

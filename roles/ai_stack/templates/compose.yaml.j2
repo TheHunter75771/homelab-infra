@@ -32,6 +32,9 @@ services:
     mem_limit: {{ ai_stack_mem_limits.ollama_cpu }}
     # Same as mem_limit: no swap, so it is OOM-killed instead of thrashing the HDD.
     memswap_limit: {{ ai_stack_mem_limits.ollama_cpu }}
+{% if 'ollama_cpu' in ai_stack_cpu_limits %}
+    cpus: {{ ai_stack_cpu_limits.ollama_cpu | float }}
+{% endif %}
     environment:
 {% for key, value in ai_stack_ollama_env.items() %}
       {{ key }}: {{ value | string | to_json }}
@@ -65,6 +68,9 @@ services:
     mem_limit: {{ ai_stack_mem_limits.gpu_broker }}
     # Same as mem_limit: no swap, so it is OOM-killed instead of thrashing the HDD.
     memswap_limit: {{ ai_stack_mem_limits.gpu_broker }}
+{% if 'gpu_broker' in ai_stack_cpu_limits %}
+    cpus: {{ ai_stack_cpu_limits.gpu_broker | float }}
+{% endif %}
     read_only: true
     cap_drop: [ALL]
     environment:
@@ -96,6 +102,9 @@ services:
     mem_limit: {{ ai_stack_mem_limits.open_webui }}
     # Same as mem_limit: no swap, so it is OOM-killed instead of thrashing the HDD.
     memswap_limit: {{ ai_stack_mem_limits.open_webui }}
+{% if 'open_webui' in ai_stack_cpu_limits %}
+    cpus: {{ ai_stack_cpu_limits.open_webui | float }}
+{% endif %}
     # WEBUI_SECRET_KEY only: generated once on the host, root 0600 (tasks/main.yml).
     env_file:
       - .env
@@ -216,6 +225,9 @@ services:
     mem_limit: {{ ai_stack_mem_limits.tika }}
     # Same as mem_limit: no swap, so it is OOM-killed instead of thrashing the HDD.
     memswap_limit: {{ ai_stack_mem_limits.tika }}
+{% if 'tika' in ai_stack_cpu_limits %}
+    cpus: {{ ai_stack_cpu_limits.tika | float }}
+{% endif %}
     pids_limit: {{ ai_stack_tika_pids_limit }}
     # Appended to the image's entrypoint (TikaServerCli -h 0.0.0.0 ...).
     command: ["-c", "/tika-config.xml"]

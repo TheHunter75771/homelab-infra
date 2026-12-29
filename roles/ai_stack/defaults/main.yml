@@ -57,6 +57,11 @@ ai_stack_mem_limits:
   open_webui: 4g
   tika: 1g
 
+# CPU caps: compose `cpus:` for the named services only; {} renders none. Keys are this stack's services
+# (ollama_cpu, gpu_broker, open_webui, tika); each value a number from 0.01 to the host's CPU count (tasks/cpu_limits.yml).
+# The ai-box inventory sets ollama_cpu, so the CPU model leaves a core for Home Assistant and the host.
+ai_stack_cpu_limits: {}
+
 # Memory budget (tasks/preflight.yml): the sum of every container limit on this host, plus a reserve for
 # the host's own services, must fit in its RAM (ansible_facts.memtotal_mb). Limits are ceilings, not
 # reservations, so a deliberate overcommit is allowed only through ai_stack_mem_overcommit_mb (MiB),

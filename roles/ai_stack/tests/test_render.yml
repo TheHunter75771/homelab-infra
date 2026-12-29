@@ -510,6 +510,79 @@
         budget_overcommit: 0
         budget_expect_ok: true
 
+    # ---- 1c2. CPU caps ------------------------------------------------------------------------------------
+    - name: CPU caps | the default renders no cpus anywhere
+      vars:
+        compose: "{{ ai_stack_test_compose_raw.content | b64decode | from_yaml }}"
+      ansible.builtin.assert:
+        that:
+          - ai_stack_cpu_limits == {}
+          - ai_stack_cpu_limit_services == ['ollama_cpu', 'gpu_broker', 'open_webui', 'tika']
+          - compose.services.values() | selectattr('cpus', 'defined') | list == []
+        quiet: true
+
+    - name: CPU caps | render compose.yaml with caps
+      ansible.builtin.template:
+        src: "{{ ai_stack_test_role }}/templates/compose.yaml.j2"
+        dest: "{{ ai_stack_test_tmp.path }}/compose-cpus-{{ item.name }}.yaml"
+        mode: "0644"
+      vars:
+        ai_stack_cpu_limits: "{{ item.limits }}"
+        ai_stack_tika_config_template: "{{ ai_stack_test_role }}/templates/tika-config.xml.j2"
+      loop:
+        - {name: ai-box, limits: {ollama_cpu: 3.0}}
+        - {name: all, limits: {ollama_cpu: 2, gpu_broker: 0.5, open_webui: 1.5, tika: 1}}
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: CPU caps | cpus only on the named services, as compose numbers
+      vars:
+        one: "{{ lookup('ansible.builtin.file', ai_stack_test_tmp.path ~ '/compose-cpus-ai-box.yaml') | from_yaml }}"
+        all: "{{ lookup('ansible.builtin.file', ai_stack_test_tmp.path ~ '/compose-cpus-all.yaml') | from_yaml }}"
+        raw_one: "{{ lookup('ansible.builtin.file', ai_stack_test_tmp.path ~ '/compose-cpus-ai-box.yaml') }}"
+      ansible.builtin.assert:
+        that:
+          - one.services['ollama-cpu'].cpus == 3.0
+          - one.services['ollama-cpu'].cpus is float
+          - one.services | dict2items | selectattr('value.cpus', 'defined') | map(attribute='key') | list == ['ollama-cpu']
+          - "raw_one is search('(?m)^    cpus: 3\\.0$')"
+          # Nothing else in the service moved: the rest equals the uncapped render.
+          - >-
+            one.services['ollama-cpu'] | dict2items | rejectattr('key', 'equalto', 'cpus') | items2dict
+            == (lookup('ansible.builtin.file', ai_stack_test_tmp.path ~ '/compose.yaml') | from_yaml).services['ollama-cpu']
+          - all.services['ollama-cpu'].cpus == 2.0 and all.services['gpu-broker'].cpus == 0.5
+          - all.services['open-webui'].cpus == 1.5 and all.services['tika'].cpus == 1.0
+        fail_msg: "{{ one.services['ollama-cpu'] | to_json }}"
+        quiet: true
+
+    - name: CPU caps | the preflight accepts and refuses (a 4-CPU host)
+      ansible.builtin.include_tasks: cpu_case.yml
+      loop_control:
+        loop_var: cpu_case
+        label: "{{ cpu_case.name }}"
+      loop:
+        - {name: none, limits: {}, ok: true}
+        - {name: ai-box (ollama_cpu 3.0), limits: {ollama_cpu: 3.0}, ok: true}
+        - {name: every core, limits: {ollama_cpu: 4}, ok: true}
+        - {name: a fraction, limits: {gpu_broker: 0.25}, ok: true}
+        - {name: the smallest (0.01), limits: {gpu_broker: 0.01}, ok: true}
+        - {name: every service, limits: {ollama_cpu: 3, gpu_broker: 1, open_webui: 2, tika: 1}, ok: true}
+        - {name: an unknown key, limits: {searxng: 1.0}, ok: false}
+        - {name: a compose service name instead of the key, limits: {ollama-cpu: 3.0}, ok: false}
+        - {name: zero, limits: {ollama_cpu: 0}, ok: false}
+        - {name: a negative number, limits: {ollama_cpu: -1.5}, ok: false}
+        - {name: above the CPU count, limits: {ollama_cpu: 4.5}, ok: false}
+        - {name: a string, limits: {ollama_cpu: "3.0"}, ok: false}
+        - {name: a boolean, limits: {ollama_cpu: true}, ok: false}
+        - {name: a list instead of a mapping, limits: [3.0], ok: false}
+        # Below 0.01, NaN and infinity.
+        - {name: NaN, limits: {ollama_cpu: .nan}, ok: false}
+        - {name: infinity, limits: {ollama_cpu: .inf}, ok: false}
+        - {name: minus infinity, limits: {tika: -.inf}, ok: false}
+        - {name: 1e-07 (a string in YAML 1.1), limits: {ollama_cpu: 1e-07}, ok: false}
+        - {name: 1.0e-07 (a float), limits: {ollama_cpu: 1.0e-07}, ok: false}
+        - {name: "0.009", limits: {ollama_cpu: 0.009}, ok: false}
+
     # ---- 1d. The task files are wired in (static: a dropped import would otherwise go unnoticed) ---------
     - name: Read the role's task files
       ansible.builtin.set_fact:
@@ -537,6 +610,7 @@
       ansible.builtin.assert:
         that:
           - preflight_imports is contains('memory_budget.yml')
+          - preflight_imports is contains('cpu_limits.yml')
           - preflight_imports is contains('broker_num_ctx_check.yml')
           - main_imports | select | list
             == ['preflight.yml', 'broker_image.yml', 'networks.yml', 'skills.yml', 'hf_models.yml', 'boot_helper.yml',

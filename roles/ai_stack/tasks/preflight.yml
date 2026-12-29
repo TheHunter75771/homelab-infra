@@ -72,6 +72,10 @@
 - name: Preflight | memory budget
   ansible.builtin.import_tasks: memory_budget.yml
 
+# CPU caps (README, "CPU caps"). Its own file so tests/test_render.yml runs the same tasks.
+- name: Preflight | CPU caps
+  ansible.builtin.import_tasks: cpu_limits.yml
+
 # The skills mount (§12.19) needs role ai_library_share's client (credentials, tailnet wait unit). Its own
 # file so tests/test_render.yml runs the same tasks against scratch files.
 - name: Preflight | AI Library client prerequisites for the skills mount
