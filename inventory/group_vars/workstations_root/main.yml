@@ -5,7 +5,8 @@ ollama_rocm_policy_extra_ports: [11510]
 # §12.17: the AI Library's Samba port (privileged, allowlisted in module G) also reaches ai-box only.
 ollama_rocm_policy_privileged_ports: [445]
 # §12.22: the embedding model for document search, also pulled into ai-box's ollama-cpu (ai_embed_model).
-ollama_rocm_extra_models: ["nomic-embed-text:v1.5"]
+# gpt-oss:20b is the coding model (ai_coding_model, the broker's "coding" alias).
+ollama_rocm_extra_models: ["nomic-embed-text:v1.5", "gpt-oss:20b"]
 # §12.22: the chat model and the embedding model stay loaded together (16 GB VRAM), so a reindex or a search
 # doesn't evict the chat model. gpu-gate still unloads everything on a flip.
 ollama_rocm_max_loaded_models: 2

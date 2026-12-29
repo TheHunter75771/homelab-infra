@@ -1,0 +1,26 @@
+---
+# CPU caps (roles/ai_stack/README.md, "CPU caps"): ai_stack_cpu_limits renders compose `cpus:` on the services it names.
+# Each key must be one of this stack's services and each value a number (not a string or a boolean) with
+# 0.01 <= value <= the host's CPU count. NaN and infinity fail a comparison, so they are refused too.
+# ai-server.yml gathers facts; a play that doesn't gets the hardware subset here.
+- name: Preflight | CPU facts
+  ansible.builtin.setup:
+    gather_subset: ['!all', '!min', hardware]
+  when: ansible_facts.processor_vcpus is undefined
+
+- name: Preflight | CPU caps name known services, each a number from 0.01 to the host's CPU count
+  ansible.builtin.assert:
+    that:
+      - ai_stack_cpu_limits is mapping
+      - ai_stack_cpu_limits.keys() | difference(ai_stack_cpu_limit_services) | list == []
+      - ai_stack_cpu_limits.values() | reject('number') | list == []
+      - ai_stack_cpu_limits.values() | select('boolean') | list == []
+      # Counted in, not out: NaN compares false both ways, so it is never counted.
+      - >-
+        ai_stack_cpu_limits.values() | select('ge', 0.01) | select('le', ai_stack_host_cpu_count | int) | list | length
+        == ai_stack_cpu_limits | length
+    fail_msg: >-
+      ai_stack_cpu_limits {{ ai_stack_cpu_limits | to_json }}: each key must be one of
+      {{ ai_stack_cpu_limit_services | join(', ') }}, and each value a number from 0.01 to this host's
+      {{ ai_stack_host_cpu_count }} CPUs (not quoted, not a boolean).
+    quiet: true

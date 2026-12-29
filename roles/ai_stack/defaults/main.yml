@@ -12,8 +12,11 @@
 #                 one through role ollama_rocm's extra models). When set, the broker gets a second alias,
 #                 ai_stack_embed_alias -> {gpu: ai_embed_model, cpu: ai_embed_model}: the same model on both
 #                 backends, so the vectors match whichever one answers. Open WebUI embeds through that alias.
+# ai_coding_model the coding model on the gaming PC (also in its ollama_rocm_extra_models). With ai_cpu_model set too, the
+#                 broker gets a third alias, ai_stack_coding_alias -> {gpu: ai_coding_model, cpu: ai_cpu_model}.
 ai_stack_alias_name: assistant
 ai_stack_embed_alias: embed
+ai_stack_coding_alias: coding
 
 # Open WebUI sign-ups. true until the admin has created the first (admin) account in the browser; then set it
 # to false and turn "Enable New Sign Ups" off in Admin Panel > Settings > General (README, "First login").
@@ -53,6 +56,11 @@ ai_stack_mem_limits:
   # README "Rerankers"). The ai-box inventory sets its own value.
   open_webui: 4g
   tika: 1g
+
+# CPU caps: compose `cpus:` for the named services only; {} renders none. Keys are this stack's services
+# (ollama_cpu, gpu_broker, open_webui, tika); each value a number from 0.01 to the host's CPU count (tasks/cpu_limits.yml).
+# The ai-box inventory sets ollama_cpu, so the CPU model leaves a core for Home Assistant and the host.
+ai_stack_cpu_limits: {}
 
 # Memory budget (tasks/preflight.yml): the sum of every container limit on this host, plus a reserve for
 # the host's own services, must fit in its RAM (ansible_facts.memtotal_mb). Limits are ceilings, not

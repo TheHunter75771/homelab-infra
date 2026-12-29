@@ -7,6 +7,8 @@
       ansible.builtin.include_tasks: "{{ ai_stack_test_role }}/tasks/embed_pc.yml"
       vars:
         ai_embed_model: "{{ embed_case.embed if embed_case.embed else undef(hint='unset') }}"
+        ai_coding_model: "{{ embed_case.coding if embed_case.coding | default('') else undef(hint='unset') }}"
+        ai_cpu_model: "{{ embed_case.cpu | default('qwen3:1.7b') if embed_case.cpu | default('qwen3:1.7b') else undef(hint='unset') }}"
         ai_stack_pc_host: "{{ embed_case.pc }}"
         ai_stack_pc_extra_models: "{{ embed_case.extra }}"
 
