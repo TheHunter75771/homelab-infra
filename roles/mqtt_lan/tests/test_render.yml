@@ -1,0 +1,59 @@
+---
+# Offline test for role mqtt_lan (no root, nothing applied): the firewall rule and the ACL, with documentation-style values.
+#   ansible-playbook -i localhost, -c local roles/mqtt_lan/tests/test_render.yml </dev/null 2>&1 | cat
+- name: Render mqtt_lan
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - ../defaults/main.yml
+    - ../vars/main.yml
+    - ../../../inventory/group_vars/ai_servers/main.yml
+  vars:
+    lan_iface: eth0
+    lan_ip: 192.168.77.10
+    lan_cidr: 192.168.77.0/24
+    mqtt_lan_config_dirs: [/srv/example/config]
+    tpl: "{{ playbook_dir | dirname }}/templates"
+  tasks:
+    - name: Off by default, and then no firewall rule
+      ansible.builtin.assert:
+        that:
+          - not mqtt_lan_enabled
+          - mqtt_lan_firewall_rules == []
+
+    - name: Turned on, one rule from the home network to this address and port only
+      ansible.builtin.assert:
+        that:
+          - mqtt_lan_firewall_rules == want
+      vars:
+        mqtt_lan_enabled: true
+        want:
+          - {port: 1883, proto: tcp, iface: eth0, from: 192.168.77.0/24, to: 192.168.77.10, comment: mqtt from the home network}
+
+    - name: Split the access rules by login
+      ansible.builtin.set_fact:
+        acl: "{{ dict(blocks | map('first') | zip(blocks | map('last'))) }}"
+      vars:
+        text: "{{ lookup('ansible.builtin.template', tpl ~ '/homelab.acl.j2') }}"
+        blocks: "{{ text | regex_findall('(?m)^user (\\S+)\\n((?:topic .*\\n?)+)') }}"
+
+    - name: Each device reaches its own topics and nothing else
+      ansible.builtin.assert:
+        that:
+          - acl.keys() | sort == mqtt_lan_logins | sort
+          - acl[item].splitlines() | sort == want | sort
+        quiet: true
+      loop: "{{ mqtt_lan_nodes }}"
+      vars:
+        writes: "{{ ['availability', 'announce', 'state', 'event', 'ack'] | map('regex_replace', '^', 'topic write home/' ~ item ~ '/') | list }}"
+        want: "{{ writes + ['topic read home/' ~ item ~ '/cmd'] }}"
+
+    - name: The listener is on the home address only, and the proxy won't start without the access rules
+      ansible.builtin.assert:
+        that:
+          - socket | regex_findall('(?m)^ListenStream=(.*)$') == ['192.168.77.10:1883']
+          - "'IPAddressDeny=any' in socket"
+          - "'ExecStartPre=+/usr/bin/grep -qxF \"acl_file /mosquitto/config/homelab.acl\" /srv/example/config/mosquitto.conf' in service"
+      vars:
+        socket: "{{ lookup('ansible.builtin.template', tpl ~ '/homelab-mqtt-lan.socket.j2') }}"
+        service: "{{ lookup('ansible.builtin.template', tpl ~ '/homelab-mqtt-lan.service.j2') }}"

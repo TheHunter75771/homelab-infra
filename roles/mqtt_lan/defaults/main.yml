@@ -1,0 +1,20 @@
+---
+# Role mqtt_lan (docs/CONTRACTS.md §17.7): lets Wi-Fi devices on the home network reach Mosquitto on ai-box.
+# The broker is the Docker container of the local-only Home Assistant role, published on 127.0.0.1:1883. That stays.
+# This role gives the broker an ACL, then opens lan_ip:1883 with a small systemd proxy on the host, so UFW applies.
+#
+# mqtt_lan_enabled lives in group_vars/ai_servers (role firewall reads it too). Turn it on in host_vars.
+# host_vars it needs: lan_ip, lan_cidr (the home network, such as x.y.z.0/24), lan_iface.
+
+mqtt_lan_container: mosquitto
+mqtt_lan_port: 1883
+# Where the container sees its config folder. The host side is read from `docker inspect`.
+mqtt_lan_config_mount: /mosquitto/config
+mqtt_lan_acl_name: homelab.acl
+
+# Who may do what. Every login in the broker's password file must be in one of these, or the role stops: with an ACL,
+# an unlisted login can't read or write anything.
+mqtt_lan_manager: iot-manager                       # reads what the nodes send, writes their commands
+mqtt_lan_nodes: [room-audio-1, room-sensor-1]       # login = device id; each gets only home/<its id>/...
+# Unrestricted, as every login was before the ACL. Take homeassistant out when Home Assistant retires.
+mqtt_lan_full_access: [homeassistant]

@@ -66,6 +66,7 @@ Every module is built to a written contract, reviewed adversarially, and tested 
 | `ai-control.yml`, `mission-control.yml` | AI host | The two control apps |
 | `ai-library.yml`, `skills.yml`, `voice.yml`, `research.yml`, `finance.yml` | AI host | Library share and the tools built on it |
 | `ai-backup.yml` | AI host | Nightly backup |
+| `mqtt-lan.yml` | AI host | Home-network access to the MQTT broker for room devices (CONTRACTS §17.7) |
 | `unit-hardening.yml` | AI host, workstation | Hide the tailscaled local API from sandboxed units |
 
 **Usage**
@@ -94,6 +95,7 @@ installed). Nothing merges without green CI and a human.
 - [Cloudflare route](docs/runbooks/cloudflare.md) · [First-run app setup](docs/runbooks/first-run-apps.md)
 - [Household calendar](docs/runbooks/calendar.md)
 - [Movie requests from a phone, and watching together](docs/runbooks/movie-requests.md)
+- [MQTT for Wi-Fi devices](docs/runbooks/mqtt-lan.md)
 - Dashboard v2: [design brief](docs/design/dashboard-v2-brief.md)
 
 ## License

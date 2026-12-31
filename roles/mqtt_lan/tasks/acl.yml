@@ -1,0 +1,36 @@
+---
+- name: Read the password file's owner and mode
+  ansible.builtin.stat:
+    path: "{{ mqtt_lan_password_path }}"
+  register: mqtt_lan_passwd_stat
+
+- name: The access rules are installed (readable by whoever reads the password file)
+  ansible.builtin.template:
+    src: homelab.acl.j2
+    dest: "{{ mqtt_lan_config_dirs[0] }}/{{ mqtt_lan_acl_name }}"
+    owner: "{{ mqtt_lan_passwd_stat.stat.uid }}"
+    group: "{{ mqtt_lan_passwd_stat.stat.gid }}"
+    mode: "{{ mqtt_lan_passwd_stat.stat.mode }}"
+  register: mqtt_lan_acl_file
+
+- name: The broker's config uses them
+  ansible.builtin.lineinfile:
+    path: "{{ mqtt_lan_config_dirs[0] }}/mosquitto.conf"
+    line: "{{ mqtt_lan_acl_line }}"
+    backup: true
+  register: mqtt_lan_conf_edit
+
+# Never `docker kill -s HUP`: Docker then leaves the container down after the next reboot (docs/runbooks/home-iot.md).
+- name: Restart the broker so the rules are in force
+  ansible.builtin.command:
+    argv: [docker, restart, "{{ mqtt_lan_container }}"]
+  when: mqtt_lan_acl_file is changed or mqtt_lan_conf_edit is changed
+  changed_when: true
+
+- name: The broker answers on loopback
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: "{{ mqtt_lan_port }}"
+    timeout: 30
+    msg: "Mosquitto did not come back. Read `docker logs --tail 30 {{ mqtt_lan_container }}`. Nothing was opened to the home network."
+  when: not ansible_check_mode

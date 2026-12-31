@@ -1,0 +1,49 @@
+# MQTT for Wi-Fi devices (room sensor, room nodes)
+
+Role `mqtt_lan`, contract §17.7. Lets devices on the home network reach the broker on ai-box.
+
+## Before the first run
+
+1. **Merge PR 30 first**, or read `sudo ufw show added` on ai-box against the declared rules by hand. The firewall role
+   deletes every UFW rule that isn't declared here, and only PR 30 makes `--check` name them. A
+   rule added by hand, or from a branch that isn't merged, would go.
+2. **Make a login for each device** (it asks for the password; use the one built into the device):
+   ```bash
+   docker exec -it mosquitto mosquitto_passwd /mosquitto/config/<password file> room-sensor-1
+   ```
+   The file's name is on the `password_file` line of the broker's `mosquitto.conf`. Use a long random password
+   (`openssl rand -hex 24`): MQTT here has no encryption of its own, only the Wi-Fi's.
+3. **host_vars** for ai-box: `mqtt_lan_enabled: true`, and `lan_cidr` (such as `x.y.z.0/24`) if it isn't there yet.
+
+## Run
+
+```bash
+ansible-playbook playbooks/mqtt-lan.yml --check --diff </dev/null 2>&1 | cat   # would_delete must be empty (PR 30)
+ansible-playbook playbooks/mqtt-lan.yml </dev/null 2>&1 | cat
+ansible-playbook playbooks/mqtt-lan.yml </dev/null 2>&1 | cat                  # again: changed=0
+```
+
+The broker restarts once, for a few seconds. The play stops before changing anything when the broker isn't set up the way
+it expects, and says what it found.
+
+## Check
+
+From a computer on the home network, with the sensor's login. Leave `-P` out of your shell history:
+```bash
+mosquitto_pub -h <ai-box LAN address> -u room-sensor-1 -P "$PW" -q 1 -t home/room-sensor-1/event -m '{"type":"test"}'
+```
+A wrong password must be refused. Then switch the device on and look at the Devices page.
+
+## Another device later
+
+Add its id to `mqtt_lan_nodes`, make its login, run the playbook.
+
+## After a Home Assistant deploy
+
+Home Assistant's own role writes `mosquitto.conf`. If it drops the `acl_file` line, the proxy refuses to start again, but
+one that is already running stays up. Run `playbooks/mqtt-lan.yml` after every deploy of that role.
+
+## Turn it off
+
+`mqtt_lan_enabled: false`, then run the playbook. At once, by hand:
+`sudo systemctl disable --now homelab-mqtt-lan.socket homelab-mqtt-lan.service`

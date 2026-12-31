@@ -1,0 +1,105 @@
+---
+# Reads only. playbooks/mqtt-lan.yml runs this before the firewall role, so a problem stops the play while nothing has
+# changed.
+- name: Preflight
+  when: mqtt_lan_enabled | bool
+  block:
+    - name: Preflight | the home network's addresses are set
+      ansible.builtin.assert:
+        that:
+          - lan_iface | default('') | length > 0
+          - lan_ip | default('') is match('^([0-9]{1,3}\.){3}[0-9]{1,3}$')
+          - lan_cidr | default('') is match('^(10|172\.(1[6-9]|2[0-9]|3[01])|192\.168)(\.[0-9]{1,3}){2,3}/(1[6-9]|2[0-9]|30)$')
+        fail_msg: >-
+          Set lan_iface, lan_ip and lan_cidr in host_vars. lan_cidr must be the private home network, /16 or smaller,
+          such as x.y.z.0/24.
+        quiet: true
+
+    - name: Preflight | the login names are plain device ids
+      ansible.builtin.assert:
+        that:
+          - mqtt_lan_nodes | length > 0
+          - mqtt_lan_logins | reject('match', '^[a-z0-9-]{3,32}$') | list | length == 0
+          - mqtt_lan_logins | unique | length == mqtt_lan_logins | length
+        fail_msg: "Each login must be 3 to 32 of a-z, 0-9 and -, and be listed once: {{ mqtt_lan_logins }}"
+        quiet: true
+
+    - name: Preflight | systemd's socket proxy is installed
+      ansible.builtin.stat:
+        path: "{{ mqtt_lan_proxy_bin }}"
+      register: mqtt_lan_proxy_stat
+      failed_when: not mqtt_lan_proxy_stat.stat.exists
+
+    - name: Preflight | look at the broker's container
+      ansible.builtin.command:
+        argv: [docker, container, inspect, "{{ mqtt_lan_container }}"]
+      register: mqtt_lan_inspect_raw
+      changed_when: false
+      check_mode: false
+      no_log: true    # its environment may hold secrets
+
+    - name: Preflight | keep the three facts this role needs
+      ansible.builtin.set_fact:
+        mqtt_lan_running: "{{ mqtt_lan_inspect.State.Running }}"
+        mqtt_lan_published: "{{ mqtt_lan_inspect.HostConfig.PortBindings.values() | select | flatten | map(attribute='HostIp') | unique | list }}"
+        mqtt_lan_network_mode: "{{ mqtt_lan_inspect.HostConfig.NetworkMode }}"
+        mqtt_lan_config_dirs: "{{ mqtt_lan_inspect.Mounts | selectattr('Destination', 'equalto', mqtt_lan_config_mount) | map(attribute='Source') | list }}"
+      vars:
+        mqtt_lan_inspect: "{{ (mqtt_lan_inspect_raw.stdout | from_json)[0] }}"
+
+    # A port published anywhere else is DNAT: it skips UFW and would be open to more than the home network.
+    - name: Preflight | the broker runs and is published on loopback only
+      ansible.builtin.assert:
+        that:
+          - mqtt_lan_running
+          - mqtt_lan_published == ['127.0.0.1']
+          - mqtt_lan_network_mode != 'host'
+          - mqtt_lan_config_dirs | length == 1
+        fail_msg: >-
+          Expected {{ mqtt_lan_container }} running, published on 127.0.0.1 only, with {{ mqtt_lan_config_mount }}
+          mounted. Found: running {{ mqtt_lan_running }}, published on {{ mqtt_lan_published }}, network
+          {{ mqtt_lan_network_mode }}, config folders {{ mqtt_lan_config_dirs }}.
+        quiet: true
+
+    - name: Preflight | read the broker's config
+      ansible.builtin.slurp:
+        src: "{{ mqtt_lan_config_dirs[0] }}/mosquitto.conf"
+      register: mqtt_lan_conf_raw
+
+    # Anything here that this role doesn't understand could switch the ACL off again, so stop instead of guessing.
+    - name: Preflight | the broker asks for a password and has no access rules from someone else
+      ansible.builtin.assert:
+        that:
+          - mqtt_lan_conf | select('match', '^allow_anonymous\s') | map('split') | map('last') | unique | list == ['false']
+          - mqtt_lan_password_files | length == 1
+          - mqtt_lan_password_files[0] is match('^' ~ (mqtt_lan_config_mount | regex_escape) ~ '/[A-Za-z0-9._-]+$')
+          - mqtt_lan_conf | select('match', '^(include_dir|per_listener_settings|plugin|global_plugin|auth_plugin|acl_file)\b')
+            | reject('equalto', mqtt_lan_acl_line) | list | length == 0
+        fail_msg: >-
+          {{ mqtt_lan_config_dirs[0] }}/mosquitto.conf must have `allow_anonymous false`, one `password_file` in
+          {{ mqtt_lan_config_mount }}, and no include_dir, per_listener_settings, plugin or other acl_file.
+        quiet: true
+
+    - name: Preflight | read which logins the broker has
+      ansible.builtin.slurp:
+        src: "{{ mqtt_lan_password_path }}"
+      register: mqtt_lan_passwd_raw
+      no_log: true
+
+    - name: Preflight | keep the login names only
+      ansible.builtin.set_fact:
+        mqtt_lan_present: "{{ (mqtt_lan_passwd_raw.content | b64decode).splitlines() | select('search', ':') | map('regex_replace', ':.*$', '') | list }}"
+      no_log: true
+
+    - name: Preflight | every login has a place in the access rules, and the manager and the nodes have a login
+      ansible.builtin.assert:
+        that:
+          - mqtt_lan_present | difference(mqtt_lan_logins) | length == 0
+          - ([mqtt_lan_manager] + mqtt_lan_nodes) | difference(mqtt_lan_present) | length == 0
+        fail_msg: >-
+          Logins with no access rule: {{ mqtt_lan_present | difference(mqtt_lan_logins) }}. List each under
+          mqtt_lan_nodes or mqtt_lan_full_access, or delete it from the broker. Logins that don't exist yet:
+          {{ ([mqtt_lan_manager] + mqtt_lan_nodes) | difference(mqtt_lan_present) }}. Make each with
+          docker exec -it {{ mqtt_lan_container }} mosquitto_passwd {{ mqtt_lan_password_files[0] }} <login>
+          (docs/runbooks/mqtt-lan.md).
+        quiet: true

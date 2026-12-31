@@ -3360,7 +3360,7 @@ Retiring HA is a later, separate change after a side-by-side week. §15 and §16
 ### 17.4 Module ownership
 | Module | Owns in §17 |
 |---|---|
-| S room stack (new) | `roles/home_iot/`, `playbooks/home-iot.yml`, `docs/runbooks/home-iot.md`, `scripts/home-iot-devices.py` |
+| S room stack (new) | `roles/home_iot/`, `playbooks/home-iot.yml`, `docs/runbooks/home-iot.md`, `scripts/home-iot-devices.py`; 17.7: `roles/mqtt_lan/`, `playbooks/mqtt-lan.yml`, `docs/runbooks/mqtt-lan.md` |
 | Lead | `versions.yml` entries, `group_vars/ai_servers/main.yml` (rule list split and `home_iot_firewall_rules`), this section |
 | Integration | first run `--check --diff`, then deploy, idempotence (second run `changed=0`), the smoke test |
 
@@ -3387,6 +3387,31 @@ Noah's ask: control the lights and plug from his phone with the tower off. The H
 - Ubuntu's nodejs (22.22.1 on 26.04) is compiled without TypeScript support (`ERR_NO_TYPESCRIPT`), so the role installs
   the official Node build pinned in versions.yml (`node_release`, sha256 checked) to `/opt/node-<version>` with
   `/opt/node22` pointing at it. base.yml checks the version and `process.features.typescript` and stops if either is wrong.
+
+### 17.7 Home-network access to Mosquitto (added 2026-12-31, module S)
+ESP32 devices need the broker, which the local Home Assistant role publishes on `127.0.0.1:1883` only. Their addresses may change, so
+a rule per device address (17.2) doesn't fit them. Role `mqtt_lan`, `playbooks/mqtt-lan.yml`, off by default
+(`mqtt_lan_enabled`).
+
+- **Opening:** `homelab-mqtt-lan.socket` listens on `lan_ip:1883` and systemd's own `systemd-socket-proxyd` passes it to
+  loopback. It is a host socket, so UFW decides: one rule, from `lan_cidr` to `lan_ip:1883` on `lan_iface`. The container's
+  publish address and the DOCKER-USER guard don't change. The socket also refuses other addresses itself.
+- **Access rules:** `homelab.acl` in the broker's config folder. A node's login may write only its own `home/<id>/...` topics
+  and read only its own `cmd`. `iot-manager` reads all of them and writes `cmd`. `homeassistant` keeps full access until HA
+  retires. A login without an entry stops the play.
+- **Order:** preflight (reads only), firewall, access rules and a broker restart, then the listener. The proxy won't start
+  when `mosquitto.conf` has lost its `acl_file` line.
+- **Limits:** no TLS, so the Wi-Fi's encryption is what protects a password. Any device on the home network can try to log
+  in. The broker sees every such connection as coming from the host, not from the device's address.
+- **Owned outside this repo:** the container and `mosquitto.conf`. The role adds one line to that file and keeps a backup.
+
+| Check | Who | Pass |
+|---|---|---|
+| `roles/mqtt_lan/tests/test_render.yml` | CI | green |
+| Throwaway Ubuntu 26.04 with systemd, UFW and Mosquitto 2.1.2 in Docker: first run, second run `changed=0`, each login's reach, refused from another network and from a container, reboot, lost `acl_file`, off path | Builder | done 2026-12-31 |
+| Adversarial review of every file | Reviewer | APPROVED |
+| `--check --diff` on the host: nothing outside this section, no UFW rule deleted | Integrator | yes |
+| Deploy, second run `changed=0`, the sensor on the Devices page | Integrator | yes |
 
 ## 19. Movie requests from a phone Shortcut (build started 2026-12-19)
 Asked for by Noah on 2026-12-19:

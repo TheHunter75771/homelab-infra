@@ -1,0 +1,21 @@
+# {{ ansible_managed }}
+# Role mqtt_lan, docs/CONTRACTS.md 17.7. A login that isn't here can't read or write anything.
+{% for login in mqtt_lan_full_access %}
+
+user {{ login }}
+topic readwrite #
+{% endfor %}
+
+user {{ mqtt_lan_manager }}
+{% for name in ['availability', 'announce', 'state', 'event', 'ack'] %}
+topic read home/+/{{ name }}
+{% endfor %}
+topic write home/+/cmd
+{% for node in mqtt_lan_nodes %}
+
+user {{ node }}
+{% for name in ['availability', 'announce', 'state', 'event', 'ack'] %}
+topic write home/{{ node }}/{{ name }}
+{% endfor %}
+topic read home/{{ node }}/cmd
+{% endfor %}
