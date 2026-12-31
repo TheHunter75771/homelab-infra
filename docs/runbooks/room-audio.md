@@ -55,7 +55,10 @@ Addresses below are placeholders. Real ones go in host_vars only, never in a com
    reject rule would block the new address. Check from another device that `nc -vz <pc-lan-ip> 4711` is refused.
 
 ## Use
-A new receiver starts at 40%. The PC's own volume control should change all of them together (not tested yet).
+A new receiver starts at 40%. The PC's own volume and mute change all of them together while **Room speakers** is the
+chosen output. Changes arrive as late as the sound does, about half a second at the default buffer. If the AI host
+disconnects, the PC falls back to another output until it returns. Tested on PipeWire 1.6.2 with a stand-in for the AI
+host, not yet with real receivers.
 
 One pair at a time, on the AI host. The first command lists each receiver's `id`:
 ```bash
