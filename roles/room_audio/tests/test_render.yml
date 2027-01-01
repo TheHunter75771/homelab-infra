@@ -48,6 +48,35 @@
       loop_control:
         loop_var: bad_receivers
 
+    - name: Home-network mode gives one rule for lan_cidr, no control page, and the same limit in the unit
+      ansible.builtin.assert:
+        that:
+          - room_audio_firewall_rules | map(attribute='from') | list == ['192.168.50.0/24']
+          - room_audio_firewall_rules | map(attribute='port') | list == [room_audio_stream_port]
+          - unit | regex_findall('(?m)^IPAddressAllow=(.*)$') == ['localhost', '192.0.2.20', '192.168.50.0/24']
+      vars:
+        room_audio_lan_receivers: true
+        lan_cidr: 192.168.50.0/24
+        room_audio_receivers: [192.0.2.31]
+
+    - name: Home-network mode passes preflight with a private network and no list
+      ansible.builtin.include_tasks: ../tasks/preflight.yml
+      vars:
+        room_audio_lan_receivers: true
+        lan_cidr: 192.168.50.0/24
+        lan_ip: 192.168.50.10
+
+    - name: Home-network mode refuses anything wider or foreign
+      ansible.builtin.include_tasks: preflight_case.yml
+      vars:
+        room_audio_lan_receivers: true
+        lan_ip: 192.168.50.10
+        bad_receivers: []
+        lan_cidr: "{{ bad_cidr }}"
+      loop: [0.0.0.0/0, 192.168.0.0/8, 203.0.113.0/24, 10.0.0.0/16, ""]
+      loop_control:
+        loop_var: bad_cidr
+
     - name: Two receivers
       ansible.builtin.set_fact:
         room_audio_receivers: [192.0.2.31, 192.0.2.32]

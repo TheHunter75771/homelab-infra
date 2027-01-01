@@ -4,6 +4,7 @@ Snapserver on the AI host (docs/CONTRACTS.md §20). It fetches the gaming PC's s
 speaker receivers. Playbook: `playbooks/room-audio.yml`. Steps for the owner: `docs/runbooks/room-audio.md`.
 
 - **Needs** `lan_ip`, `gaming_pc_lan_ip` and `room_audio_receivers` in host_vars. All three are identifiers.
+  `room_audio_lan_receivers: true` with `lan_cidr` replaces the list when the router can't keep addresses fixed.
 - **Installs** Ubuntu's `snapserver`, a config, a systemd drop-in, and Snapweb (the control page) at the version and
   sha256 in `versions.yml`. Ubuntu's package has only a placeholder page.
 - **Order matters:** the config is written before the package, because the package starts the service itself and its own

@@ -44,4 +44,4 @@
     msg: >-
       PC sound is {{ room_audio_status.json.result.server.streams[0].status }}.
       Receivers connected: {{ room_audio_status.json.result.server.groups | map(attribute='clients') | flatten
-      | selectattr('connected') | list | length }} of {{ room_audio_receivers | length }}.
+      | selectattr('connected') | list | length }}{{ '' if room_audio_lan_receivers | bool else ' of ' ~ room_audio_receivers | length }}.

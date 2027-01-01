@@ -6,11 +6,11 @@
       - room_audio_source_host | default('') is match(room_audio_ipv4_re)
       - room_audio_receivers is sequence
       - room_audio_receivers is not string
-      - room_audio_receivers | length > 0
+      - room_audio_receivers | length > 0 or room_audio_lan_receivers | bool
       - room_audio_receivers | unique | length == room_audio_receivers | length
     fail_msg: >-
       Set lan_ip, gaming_pc_lan_ip and room_audio_receivers (a list with each speaker receiver's fixed LAN address, once) in
-      the AI host's host_vars. See docs/runbooks/room-audio.md.
+      the AI host's host_vars, or room_audio_lan_receivers instead of the list. See docs/runbooks/room-audio.md.
     quiet: true
 
 - name: Preflight | each receiver is one IPv4 address
@@ -21,6 +21,16 @@
     fail_msg: "room_audio_receivers: {{ item }} is not one IPv4 address"
     quiet: true
   loop: "{{ room_audio_receivers }}"
+
+# A wide range here would open the port to other networks, so only a private /16 or smaller.
+- name: Preflight | the home network is one private network
+  ansible.builtin.assert:
+    that:
+      - lan_cidr | default('') is match('^(10|172\.(1[6-9]|2[0-9]|3[01])|192\.168)(\.[0-9]{1,3}){2,3}/(1[6-9]|2[0-9]|30)$')
+      - lan_ip.split('.')[:2] == lan_cidr.split('.')[:2]
+    fail_msg: "room_audio_lan_receivers needs lan_cidr in host_vars: the home network, such as x.y.z.0/24, with lan_ip in it."
+    quiet: true
+  when: room_audio_lan_receivers | bool
 
 - name: Preflight | settings are in range
   ansible.builtin.assert:

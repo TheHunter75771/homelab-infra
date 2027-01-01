@@ -13,6 +13,9 @@ Addresses below are placeholders. Real ones go in host_vars only, never in a com
    room_audio_receivers:
      - <receiver-1-lan-ip>
    ```
+   Router can't reserve addresses? Leave the list out and set `room_audio_lan_receivers: true` and `lan_cidr: <x.y.z.0/24>`
+   instead. Every device on the home network can then connect and hear the PC's sound, so use it only on a network you trust. The
+   AI host and the PC still need addresses that don't change: set them on the machines themselves.
 3. Look at what would change:
    ```bash
    .venv/bin/ansible-playbook playbooks/room-audio.yml --check --diff </dev/null 2>&1 | cat
@@ -94,5 +97,5 @@ Skipping: raise `room_audio_buffer_ms` by 100, up to 700. Late video: lower it b
 ```bash
 sudo systemctl disable --now snapserver
 ```
-Then empty `room_audio_receivers` and run `playbooks/ai-server.yml`, which closes the ports. Do both: with an empty list,
+Then empty `room_audio_receivers` (and set `room_audio_lan_receivers: false`) and run `playbooks/ai-server.yml`, which closes the ports. Do both: with an empty list,
 the room-audio playbook stops at its first check and changes nothing.

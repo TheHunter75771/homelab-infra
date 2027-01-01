@@ -3555,7 +3555,7 @@ host. Two powered speaker pairs, each with an ESP32 receiver.
 
 - Snapserver connects **out** to the PC. The PC opens no connection to the audio side, and the server waits and
   reconnects by itself when the PC is off.
-- The TCP control port 1705 and mDNS are off. Receivers get the server's address when their software is built.
+- The TCP control port 1705 and mDNS are off. Receivers get the server's address on their own settings page.
 - Sound is 48000:16:2 on both sides, FLAC to the receivers, 500 ms buffer. Preflight allows 100-700 ms: ESP32 boards
   without PSRAM can't hold more.
 - Snapserver doesn't exit when it can't bind an address. The drop-in's `ExecStartPre` waits for `lan_ip`, and
@@ -3567,6 +3567,10 @@ host. Two powered speaker pairs, each with an ESP32 receiver.
 ### 20.2 Network (Lead: `group_vars/ai_servers/main.yml`; module A rules unchanged)
 - `firewall_allow_rules` adds `room_audio_firewall_rules` to the base and §17 lists: 1704/tcp from each address in host_vars
   `room_audio_receivers`, on `lan_iface`. An empty list, the default, adds no rules.
+- `room_audio_lan_receivers: true` (default false, added 2026-12-31) replaces that list with one rule from `lan_cidr`. The home
+  router can't reserve addresses, so a receiver's address may change, and the host can be set up before the receivers exist.
+  The cost: any device on the home network can connect to 1704 and hear the PC. The control page stays on loopback.
+  Preflight takes only a private network of /16 or smaller that holds `lan_ip`. Owner's choice.
 - `room_audio_lan_control` (default false) also adds 1780/tcp from `gaming_pc_lan_ip`. Read 20.3 first.
 - An entry that isn't one address, such as a range, stops the firewall role before it changes anything, in every playbook.
   `playbooks/room-audio.yml` also checks the settings before the firewall role runs.
@@ -3615,4 +3619,5 @@ Reviewed and tested on 0.34.0, 2026-12-28. Snapserver 0.34.0 has no working logi
 
 ### 20.6 Open points
 - Alarms that play with the PC off, and volume on the Devices page: separate work.
-- The receiver software was not built or run against this server yet; a desktop Snapcast client stood in.
+- The receiver software is built (snapclient commit 166f8516, ESP-IDF 5.5.1) and starts in an emulator up to the Wi-Fi radio. It has
+  not run on a real board or against this server; a desktop Snapcast client stood in.

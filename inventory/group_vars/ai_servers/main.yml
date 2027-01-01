@@ -36,11 +36,17 @@ home_iot_firewall_rules: >-
 # §20 room speakers (role room_audio): each receiver in room_audio_receivers (host_vars) may reach Snapserver's audio port
 # 1704. Nothing else on the LAN. Empty list (the default): no rules at all. An entry that isn't one address gets a `from`
 # that role firewall refuses, so a range never opens the port, whichever playbook runs.
+# room_audio_lan_receivers: true opens 1704 to the home network (lan_cidr) instead, for a router that can't keep a
+# receiver's address fixed. Anyone on that network can then hear the PC's sound (§20.2).
 # room_audio_lan_control: true also gives the gaming PC the control page (1780). It has no login: read §20.3 first.
 room_audio_lan_control: false
+room_audio_lan_receivers: false
 room_audio_firewall_rules: >-
   {%- set rules = [] -%}
-  {%- for ip in room_audio_receivers | default([]) -%}
+  {%- if room_audio_lan_receivers | bool -%}
+  {%- set _ = rules.append({'port': 1704, 'proto': 'tcp', 'iface': lan_iface, 'from': lan_cidr, 'comment': 'room speaker audio, home network'}) -%}
+  {%- endif -%}
+  {%- for ip in ([] if room_audio_lan_receivers | bool else room_audio_receivers | default([])) -%}
   {%- set source = ip if ip is match('^[0-9.]+$') else 'room_audio_receivers: not one address' -%}
   {%- set _ = rules.append({'port': 1704, 'proto': 'tcp', 'iface': lan_iface, 'from': source, 'comment': 'room speaker audio'}) -%}
   {%- endfor -%}
