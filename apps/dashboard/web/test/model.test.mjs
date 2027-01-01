@@ -2,6 +2,7 @@
 import { test, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import * as m from '../public/js/model.js';
+import { backupLines } from '../public/js/screens/overview.js';
 import { setTimeZone, dayKey } from '../public/js/format.js';
 import { SCENARIOS, NAMES, normal, badNight, mediaLost, clean, troubled, dockerDown, sabDown } from './fixtures.mjs';
 
@@ -407,6 +408,20 @@ test('backups: the server status, or derived from status.json fields', () => {
   assert.equal(m.backupView({ last_ok: '2026-10-22T03:12:00Z', ok: true }, th, NOW).status, 'stale');
   assert.equal(m.backupView({ last_ok: '2026-10-24T03:12:00Z', ok: false }, th, NOW).status, 'failed');
   assert.equal(m.backupView({}, th, NOW).status, 'none');
+});
+
+test('backups: a PC pull that stopped is an issue and marks the tile line', () => {
+  const s = normal(NOW);
+  delete s.issues;
+  const withPull = (over) => view({ ...s, backups: { ...s.backups, ...over } });
+  const issues = (over) => m.deriveIssues(withPull(over)).map((i) => i.text).filter((x) => x.includes('PC'));
+  assert.deepEqual(issues({ pullStatus: 'stale', lastPull: new Date(NOW - 240 * 3600000).toISOString() }), ['The PC last connected for backups 10 days ago.']);
+  assert.deepEqual(issues({ pullStatus: 'none', lastPull: null }), ['No backup pull from the PC on record.']);
+  assert.deepEqual(issues({ pullStatus: 'ok' }), []);
+  assert.deepEqual(issues({}), [], 'an older server sends no pullStatus');
+  assert.equal(backupLines(withPull({ pullStatus: 'stale' })).pullTone, 'warn');
+  assert.equal(backupLines(withPull({ pullStatus: 'ok' })).pullTone, null);
+  assert.match(backupLines(withPull({ pullStatus: 'ok' })).pull, /^PC last connected · /);
 });
 
 test('renewals: countdown tones (≤7 fail, ≤30 warn), soonest first', () => {

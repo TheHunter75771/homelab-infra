@@ -65,6 +65,10 @@ export function buildIssues(s, { now = Date.now(), timeZone } = {}) {
   if (s.backups.status === 'failed') add('fail', 'The last nightly backup failed.', 'backups');
   else if (s.backups.status === 'stale' && s.backups.lastOk) add('warn', `Last good backup was ${ago(s.backups.lastOk, now)}.`, 'backups');
 
+  // Not on a clean start: until the first nightly backup there is nothing to pull.
+  if (s.backups.pullStatus === 'stale') add('warn', `The PC last connected for backups ${ago(s.backups.lastPull, now)}.`, 'backups');
+  else if (s.backups.pullStatus === 'none' && s.backups.status !== 'none') add('warn', 'No backup pull from the PC on record.', 'backups');
+
   if (s.push.storeError) add('fail', 'The push subscription list is unreadable. Alerts may not arrive.', 'alerts');
 
   for (const sub of s.subscriptions) {

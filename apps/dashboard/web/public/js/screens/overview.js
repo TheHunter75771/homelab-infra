@@ -113,19 +113,21 @@ function HostTile({ view, ctx, actions }) {
 export function backupLines(view) {
   const b = view.backups;
   const now = view.now;
-  const pull = b.lastPull ? `Pulled to PC · ${fmtStamp(b.lastPull, now)}` : 'Not pulled to the PC yet';
+  // The server sees the PC's sessions, not what the PC kept, so the line says no more than that.
+  const pull = b.lastPull ? `PC last connected · ${fmtStamp(b.lastPull, now)}` : 'Not pulled to the PC yet';
+  const pullTone = b.pullStatus === 'stale' || (b.pullStatus === 'none' && b.status !== 'none') ? 'warn' : null;
   const sized = (d) => `${fmtStamp(d, now)}${Number.isFinite(b.size) ? ` · ${fmtBytes(b.size)}` : ''}`;
   switch (b.status) {
     case 'ok':
-      return { tone: 'ok', icon: 'check-circle', head: `Nightly OK · ${fmtAgo(b.lastOk, now)}`, sub: sized(b.lastOk), pull };
+      return { tone: 'ok', icon: 'check-circle', head: `Nightly OK · ${fmtAgo(b.lastOk, now)}`, sub: sized(b.lastOk), pull, pullTone };
     case 'stale':
-      return { tone: 'warn', icon: 'warning', head: `Nightly late · ${fmtAgo(b.lastOk, now)}`, sub: sized(b.lastOk), pull };
+      return { tone: 'warn', icon: 'warning', head: `Nightly late · ${fmtAgo(b.lastOk, now)}`, sub: sized(b.lastOk), pull, pullTone };
     case 'failed':
-      return { tone: 'fail', icon: 'x-circle', head: 'Last run failed', sub: b.lastOk ? `Last good: ${fmtStamp(b.lastOk, now)}` : 'No good backup yet', pull };
+      return { tone: 'fail', icon: 'x-circle', head: 'Last run failed', sub: b.lastOk ? `Last good: ${fmtStamp(b.lastOk, now)}` : 'No good backup yet', pull, pullTone };
     case 'unknown':
-      return { tone: 'warn', icon: 'question', head: "Can't read the backup status", sub: 'status.json is missing or broken', pull };
+      return { tone: 'warn', icon: 'question', head: "Can't read the backup status", sub: 'status.json is missing or broken', pull, pullTone };
     default:
-      return { tone: 'idle', icon: 'clock-counter-clockwise', head: 'No backup yet', sub: 'First nightly run at 03:30', pull };
+      return { tone: 'idle', icon: 'clock-counter-clockwise', head: 'No backup yet', sub: 'First nightly run at 03:30', pull, pullTone };
   }
 }
 
@@ -135,7 +137,7 @@ function BackupsTile({ view }) {
     <span class="label"><${Icon} name="archive" />Backups</span>
     <span class="status-line"><${Icon} name=${l.icon} cls=${`tc tone-${l.tone}`} />${l.head}</span>
     <span class="sub">${l.sub}</span>
-    <span class="pull"><${Icon} name="desktop" />${l.pull}</span>
+    <span class="pull"><${Icon} name=${l.pullTone ? 'warning' : 'desktop'} />${l.pull}</span>
   </div>`;
 }
 

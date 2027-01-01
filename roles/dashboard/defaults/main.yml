@@ -92,6 +92,9 @@ dashboard_reboot_required_file: /run/reboot-required
 dashboard_rehearsal_flag: /etc/homelab/rehearsal
 dashboard_notify_history: /var/lib/homelab-notify/history.jsonl
 dashboard_backup_status: /var/lib/homelab-backup/status.json
+# The overview warns when the workstation's backup pull hasn't connected for this long. Long enough for a
+# PC that is off for a weekend; 0 turns it off (a server nobody pulls from).
+dashboard_backup_pull_max_age_h: 96
 
 # Privileged helper (homelab-dockerctl): socket-activated, one instance per connection.
 dashboard_dockerctl_script: /usr/local/sbin/homelab-dockerctl

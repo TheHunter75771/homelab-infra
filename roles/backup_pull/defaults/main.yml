@@ -7,3 +7,9 @@
 backup_pull_on_calendar: "*-*-* 06:00:00"
 # The unit fails when the server's LAST_OK is older than this (its timer stopped, or it fails).
 backup_pull_max_age_hours: 48
+# Retention here, independent of the server's: an archive goes only when it is beyond the newest
+# `keep` complete ones AND dated more than `min_age_days` ago. Partial ones (a database failed that
+# night) go when either limit is passed, also while the server has no recent complete success.
+# On disk: about 30 archives, up to about 45 while one database keeps failing every night.
+backup_pull_keep: 14
+backup_pull_min_age_days: 30

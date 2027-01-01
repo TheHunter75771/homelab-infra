@@ -468,7 +468,7 @@ export function backupView(backups, thresholds, now = Date.now()) {
     else if (!lastOk) status = 'none';
     else status = ageH > (num(pick(b, 'maxAgeHours')) || thresholds.backupMaxAgeH) ? 'stale' : 'ok';
   }
-  return { status, lastOk, size, lastPull, ageH };
+  return { status, lastOk, size, lastPull, ageH, pullStatus: pick(b, 'pullStatus') ?? null };
 }
 
 // --- renewals --------------------------------------------------------------------------------
@@ -624,6 +624,10 @@ export function deriveIssues(view) {
   }
   if (backups.status === 'failed') add('fail', 'The last nightly backup failed.', null);
   else if (backups.status === 'stale' && backups.lastOk) add('warn', `Last good backup was ${Math.round(backups.ageH)} h ago.`, null);
+  if (backups.pullStatus === 'stale' && backups.lastPull) {
+    const h = Math.round((view.now - backups.lastPull.getTime()) / 3600000);
+    add('warn', `The PC last connected for backups ${h < 48 ? `${h} h` : `${Math.round(h / 24)} days`} ago.`, null);
+  } else if (backups.pullStatus === 'none' && backups.status !== 'none') add('warn', 'No backup pull from the PC on record.', null);
   if (view.storeError) add('fail', 'The push subscription list is unreadable. Alerts may not arrive.', { name: 'alerts' });
   for (const r of renewalList) {
     if (!Number.isFinite(r.days)) continue;
