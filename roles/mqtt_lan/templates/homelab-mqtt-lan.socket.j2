@@ -1,0 +1,14 @@
+# {{ ansible_managed }}
+[Unit]
+Description=MQTT for devices on the home network (docs/CONTRACTS.md 17.7)
+
+[Socket]
+ListenStream={{ lan_ip }}:{{ mqtt_lan_port }}
+# The address may not be up yet at boot.
+FreeBind=true
+# A second lock behind UFW, which allows the same network on {{ lan_iface }} only.
+IPAddressDeny=any
+IPAddressAllow=localhost {{ lan_ip }} {{ lan_cidr }}
+
+[Install]
+WantedBy=sockets.target

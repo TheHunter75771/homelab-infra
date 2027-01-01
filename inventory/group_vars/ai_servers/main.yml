@@ -33,6 +33,12 @@ home_iot_firewall_rules: >-
   {%- set _ = rules.append({'port': 8093, 'proto': 'tcp', 'iface': lan_iface, 'from': ip, 'comment': 'jarvis-voice from room node'}) -%}
   {%- endfor -%}
   {{ rules }}
+# §17.7 (role mqtt_lan): the home network may reach Mosquitto on 1883, for devices whose address may
+# change. Off by default; set mqtt_lan_enabled: true in host_vars and run playbooks/mqtt-lan.yml.
+mqtt_lan_enabled: false
+mqtt_lan_firewall_rules: >-
+  {{ [{'port': 1883, 'proto': 'tcp', 'iface': lan_iface, 'from': lan_cidr, 'to': lan_ip, 'comment': 'mqtt from the home network'}]
+     if mqtt_lan_enabled | bool else [] }}
 # §20 room speakers (role room_audio): each receiver in room_audio_receivers (host_vars) may reach Snapserver's audio port
 # 1704. Nothing else on the LAN. Empty list (the default): no rules at all. An entry that isn't one address gets a `from`
 # that role firewall refuses, so a range never opens the port, whichever playbook runs.
@@ -67,7 +73,7 @@ room_audio_firewall_rules: >-
   {%- set _ = rules.append({'port': 1780, 'proto': 'tcp', 'iface': lan_iface, 'from': gaming_pc_lan_ip, 'comment': 'room speaker control from gaming-pc'}) -%}
   {%- endif -%}
   {{ rules }}
-firewall_allow_rules: "{{ ai_servers_firewall_base_rules + home_iot_firewall_rules + room_audio_firewall_rules }}"
+firewall_allow_rules: "{{ ai_servers_firewall_base_rules + home_iot_firewall_rules + mqtt_lan_firewall_rules + room_audio_firewall_rules }}"
 # §12.8: install Docker from Docker's apt repo (pinned in versions.yml -> apt_packages, held).
 docker_install: true
 operator_key_from: ["{{ gaming_pc_tailnet_ip }}", "{{ gaming_pc_lan_ip }}"]

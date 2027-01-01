@@ -1,0 +1,43 @@
+---
+- name: The proxy units are installed
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [homelab-mqtt-lan.service, homelab-mqtt-lan.socket]
+  notify: Restart the MQTT proxy
+
+- name: The home-network listener is on, now and after a reboot
+  ansible.builtin.systemd_service:
+    name: homelab-mqtt-lan.socket
+    enabled: true
+    state: started
+    daemon_reload: true
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Apply a changed unit now
+  ansible.builtin.meta: flush_handlers
+
+- name: Check it from the home-network address
+  block:
+    - name: The broker answers there and refuses a visitor without a login
+      ansible.builtin.command:
+        argv: [python3, -c, "{{ mqtt_lan_probe_script }}", "{{ lan_ip }}", "{{ mqtt_lan_port }}"]
+      register: mqtt_lan_probe
+      changed_when: false
+      failed_when: mqtt_lan_probe.rc != 0 or mqtt_lan_probe.stdout != '20020005'
+  rescue:
+    - name: Close the listener again
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        enabled: "{{ false if item is search('socket') else omit }}"
+        state: stopped
+      loop: [homelab-mqtt-lan.socket, homelab-mqtt-lan.service]
+
+    - name: Stop here
+      ansible.builtin.fail:
+        msg: >-
+          The check through {{ lan_ip }}:{{ mqtt_lan_port }} failed, so the listener is off again. Expected 20020005, got
+          "{{ mqtt_lan_probe.stdout | default('') }}". {{ mqtt_lan_probe.stderr | default('') }}

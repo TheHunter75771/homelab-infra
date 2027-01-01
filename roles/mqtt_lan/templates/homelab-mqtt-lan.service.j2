@@ -1,0 +1,36 @@
+# {{ ansible_managed }}
+# Passes home-network connections to the Mosquitto container on loopback. It runs on the host, not in Docker, so UFW's
+# rules apply to it. The broker checks the login and the ACL.
+[Unit]
+Description=MQTT proxy from the home network to Mosquitto
+Requires=homelab-mqtt-lan.socket
+After=homelab-mqtt-lan.socket docker.service
+
+[Service]
+# Stay shut if another deploy dropped the access rules from the broker's config.
+ExecStartPre=+/usr/bin/grep -qxF "{{ mqtt_lan_acl_line }}" {{ mqtt_lan_config_dirs[0] }}/mosquitto.conf
+ExecStart={{ mqtt_lan_proxy_bin }} --connections-max=64 127.0.0.1:{{ mqtt_lan_port }}
+DynamicUser=true
+MemoryMax=32M
+TasksMax=16
+CapabilityBoundingSet=
+NoNewPrivileges=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# 172.16.0.0/12: Docker rewrites 127.0.0.1:{{ mqtt_lan_port }} to the container's address before this filter sees it.
+IPAddressDeny=any
+IPAddressAllow=localhost 172.16.0.0/12 {{ lan_ip }} {{ lan_cidr }}

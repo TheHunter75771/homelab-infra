@@ -1,0 +1,18 @@
+---
+# Home-network access to Mosquitto on ai-box (docs/CONTRACTS.md §17.7), for the ESP32 room devices.
+# Needs mqtt_lan_enabled: true in host_vars and a broker login for each device. Steps: docs/runbooks/mqtt-lan.md.
+# The firewall role here deletes any UFW rule that isn't declared, so read the --check output first.
+#   .venv/bin/ansible-playbook playbooks/mqtt-lan.yml --check --diff </dev/null 2>&1 | cat
+#   .venv/bin/ansible-playbook playbooks/mqtt-lan.yml </dev/null 2>&1 | cat
+- name: Home-network access to the MQTT broker
+  hosts: ai_servers
+  become: true
+  pre_tasks:
+    # Before the firewall role: a problem must stop the play while nothing has changed.
+    - name: Check the settings and the broker
+      ansible.builtin.include_role:
+        name: mqtt_lan
+        tasks_from: preflight
+  roles:
+    - role: firewall
+    - role: mqtt_lan

@@ -1,0 +1,20 @@
+---
+mqtt_lan_proxy_bin: /usr/lib/systemd/systemd-socket-proxyd
+mqtt_lan_logins: "{{ [mqtt_lan_manager] + mqtt_lan_nodes + mqtt_lan_full_access }}"
+mqtt_lan_acl_line: "acl_file {{ mqtt_lan_config_mount }}/{{ mqtt_lan_acl_name }}"
+# From preflight's reads. Comment and blank lines dropped, spaces trimmed.
+mqtt_lan_conf: "{{ (mqtt_lan_conf_raw.content | b64decode).splitlines() | map('trim') | reject('match', '^(#|$)') | list }}"
+# Mosquitto 2.1 can name its password file in two ways: `password_file X`, or its own plugin with `plugin_opt_password_file X`.
+mqtt_lan_password_plugin_line: global_plugin /usr/lib/mosquitto_password_file.so
+mqtt_lan_password_files: "{{ mqtt_lan_conf | select('match', '^(plugin_opt_)?password_file\\s') | map('split') | map('last') | list }}"
+# StartedAt is UTC, such as 2026-12-31T05:19:02.123456789Z. Seconds since 1970, to compare with a file's mtime.
+mqtt_lan_started_s: >-
+  {{ ((mqtt_lan_started[:19] | to_datetime('%Y-%m-%dT%H:%M:%S')) - ('1970-01-01 00:00:00' | to_datetime)).total_seconds()
+     + ('0' ~ (mqtt_lan_started[19:] | regex_replace('Z$', ''))) | float }}
+# Speaks MQTT without a login and prints the broker's answer. 20020005 is "not authorized".
+mqtt_lan_probe_script: |
+  import socket, sys
+  s = socket.create_connection((sys.argv[1], int(sys.argv[2])), 10)
+  s.sendall(bytes.fromhex("100d00044d5154540402000a000178"))
+  print(s.recv(4).hex())
+mqtt_lan_password_path: "{{ mqtt_lan_config_dirs[0] }}/{{ mqtt_lan_password_files[0] | basename }}"

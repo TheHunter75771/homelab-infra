@@ -1,0 +1,16 @@
+---
+# Order matters: the ACL is in force before anything listens on the home network.
+- name: Preflight checks
+  ansible.builtin.import_tasks: preflight.yml
+
+- name: Access rules in the broker
+  ansible.builtin.import_tasks: acl.yml
+  when: mqtt_lan_enabled | bool
+
+- name: Listener on the home network
+  ansible.builtin.import_tasks: listener.yml
+  when: mqtt_lan_enabled | bool
+
+- name: Close the home-network listener
+  ansible.builtin.import_tasks: remove.yml
+  when: not mqtt_lan_enabled | bool

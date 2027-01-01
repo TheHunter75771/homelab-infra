@@ -1,0 +1,77 @@
+---
+- name: Read the password file's owner, mode and age
+  ansible.builtin.stat:
+    path: "{{ mqtt_lan_password_path }}"
+  register: mqtt_lan_passwd_stat
+
+- name: The access rules are installed (readable by whoever reads the password file)
+  ansible.builtin.template:
+    src: homelab.acl.j2
+    dest: "{{ mqtt_lan_config_dirs[0] }}/{{ mqtt_lan_acl_name }}"
+    owner: "{{ mqtt_lan_passwd_stat.stat.uid }}"
+    group: "{{ mqtt_lan_passwd_stat.stat.gid }}"
+    mode: "{{ mqtt_lan_passwd_stat.stat.mode }}"
+  register: mqtt_lan_acl_file
+
+- name: The broker's config uses them
+  ansible.builtin.lineinfile:
+    path: "{{ mqtt_lan_config_dirs[0] }}/mosquitto.conf"
+    line: "{{ mqtt_lan_acl_line }}"
+    backup: true
+  register: mqtt_lan_conf_edit
+
+# Not "changed in this run": if an earlier run stopped before its restart, the files are right but the broker still runs
+# without the rules. The password file counts too, so a new login works after this play.
+- name: When the broker's files last changed
+  ansible.builtin.stat:
+    path: "{{ mqtt_lan_config_dirs[0] }}/{{ item }}"
+  loop: ["{{ mqtt_lan_acl_name }}", mosquitto.conf, "{{ mqtt_lan_password_files[0] | basename }}"]
+  register: mqtt_lan_files
+
+- name: Put the rules in force
+  when: >-
+    mqtt_lan_acl_file is changed or mqtt_lan_conf_edit is changed
+    or mqtt_lan_files.results | map(attribute='stat') | map(attribute='mtime', default=0) | max >= mqtt_lan_started_s | float
+  vars:
+    mqtt_lan_line_is_new: "{{ mqtt_lan_conf_edit is changed }}"
+  block:
+    # Never `docker kill -s HUP`: Docker then leaves the container down after the next reboot (docs/runbooks/home-iot.md).
+    - name: Restart the broker
+      ansible.builtin.command:
+        argv: [docker, restart, "{{ mqtt_lan_container }}"]
+      changed_when: true
+
+    - name: The broker is back and refuses a visitor without a login
+      ansible.builtin.command:
+        argv: [python3, -c, "{{ mqtt_lan_probe_script }}", 127.0.0.1, "{{ mqtt_lan_port }}"]
+      register: mqtt_lan_loopback
+      changed_when: false
+      until: mqtt_lan_loopback.stdout == '20020005'
+      retries: 10
+      delay: 3
+      when: not ansible_check_mode
+  rescue:
+    # Only a line this run added. An older one may protect a listener that is already open.
+    - name: Close a listener that was open without these rules
+      ansible.builtin.include_tasks: remove.yml
+      when: mqtt_lan_line_is_new
+
+    - name: Take the new line out again
+      ansible.builtin.lineinfile:
+        path: "{{ mqtt_lan_config_dirs[0] }}/mosquitto.conf"
+        line: "{{ mqtt_lan_acl_line }}"
+        state: absent
+      when: mqtt_lan_line_is_new
+
+    - name: Start the broker as it was
+      ansible.builtin.command:
+        argv: [docker, restart, "{{ mqtt_lan_container }}"]
+      changed_when: true
+      when: mqtt_lan_line_is_new
+
+    - name: Stop here
+      ansible.builtin.fail:
+        msg: >-
+          Mosquitto did not come back right with the access rules. Read `docker logs --tail 30 {{ mqtt_lan_container }}`.
+          {{ 'Its old config is back.' if mqtt_lan_conf_edit is changed else 'Its config was not changed in this run.' }}
+          Nothing new is open to the home network.
