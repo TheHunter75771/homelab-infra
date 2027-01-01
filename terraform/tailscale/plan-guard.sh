@@ -1,0 +1,1 @@
+../cloudflare/plan-guard.sh

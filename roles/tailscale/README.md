@@ -12,4 +12,5 @@ joined node; it doesn't install or join.
   systemd-resolved stub), so internet lookups never depend on MagicDNS.
 
 The mapping lives in `vars/main.yml` (`tailscale_required_prefs`). The tailnet policy is the repo
-file `tailscale/policy.example.hujson` (tags and groups only; logins are added privately).
+file `tailscale/policy.example.hujson` (tags and groups only). `terraform/tailscale/` fills in the logins
+and checks it against the live policy.

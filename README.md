@@ -47,6 +47,7 @@ Every module is built to a written contract, reviewed adversarially, and tested 
 | `apps/` | The services the roles deploy: dashboards, PWAs, helpers and tools, each with its own tests |
 | `inventory/group_vars/` | Public defaults, the encrypted vault, and `all/versions.yml` (every pinned version) |
 | `terraform/cloudflare/` | DNS, tunnel and Pages as code (OpenTofu, encrypted local state, plan guard) |
+| `terraform/tailscale/` | The tailnet policy as code, with offline access tests ([ADR 0020](docs/adr/0020-tailnet-policy-as-code.md); not adopted yet) |
 | `docs/CONTRACTS.md` | The spec between modules. Section numbers are cited throughout the code |
 | `docs/adr/` · `docs/runbooks/` | Decision records and operating procedures |
 
