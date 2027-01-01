@@ -107,6 +107,9 @@
           - "'ExecStart=/opt/node22/bin/node start.mjs' in web"
           - "'LoadCredential=web_token:/etc/home-ai-web/web-token' in web"
           - "'LoadCredential=iot_api_token:/etc/home-ai-web/iot-api-token' in web"
+          - "'StateDirectory=home-ai-web' in web"
+          - "'StateDirectoryMode=0700' in web"
+          - "'Environment=HOME_AI_PEOPLE_FILE=%S/home-ai-web/people.json' in web"
           - "'a' * 48 not in web"
           - "home_iot_web_serve_handler == {'port': 8455, 'mount': '/', 'backend': 'http://127.0.0.1:8098'}"
       vars:

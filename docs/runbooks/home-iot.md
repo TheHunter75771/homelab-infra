@@ -127,6 +127,8 @@ Re-pairing a bulb changes its key: run step 3 again and deploy.
    `{port: 8455, mount: /, backend: "http://127.0.0.1:8098"}`
 3. `ansible-playbook playbooks/home-iot.yml --tags web --check --diff`, then without `--check`, then again (`changed=0`).
 4. On a phone with Tailscale on, open `https://<ai-box tailnet name>:8455/devices` and sign in with `home_iot_web_token`.
+5. To let someone else control the lights: Devices, People, enter their name, Share link. In the tailnet policy, their
+   device needs `tcp:8455` on ai-box. Remove on the same page signs them out at once.
 
 Rollback: `sudo systemctl disable --now home-ai-web` and `sudo tailscale serve --https=8455 off`, and take the handler out
 of host_vars.

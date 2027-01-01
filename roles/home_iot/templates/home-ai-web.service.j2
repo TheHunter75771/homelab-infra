@@ -23,6 +23,10 @@ Environment=OLLAMA_MODEL={{ home_iot_brain_model }}
 LoadCredential=web_token:{{ home_iot_web_conf_dir }}/web-token
 LoadCredential=iot_api_token:{{ home_iot_web_conf_dir }}/iot-api-token
 Environment=HOME_AI_TOKEN_FILE=%d/web_token
+# People with a lights-only link. The owner adds and removes them on the /people page, so the app writes this file.
+StateDirectory=home-ai-web
+StateDirectoryMode=0700
+Environment=HOME_AI_PEOPLE_FILE=%S/home-ai-web/people.json
 Environment=IOT_API_TOKEN_FILE=%d/iot_api_token
 
 MemoryMax=384M
