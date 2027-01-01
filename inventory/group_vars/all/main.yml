@@ -25,6 +25,9 @@ docker_dns_bip: 172.17.0.1/16
 # outside this repo). It fills the 16 GB card and keeps about 12 GB of weights in PC RAM.
 ai_gpu_model: "qwen3.5:35b"
 ai_cpu_model: "qwen3.5:4b"
+# 2026-12-29 (Noah): coding questions get their own model under the alias "coding". In the Home AI coding test it passed 52%
+# against 41% for qwen3.5:35b, about as fast. While the PC is busy, the alias falls back to ai_cpu_model.
+ai_coding_model: "gpt-oss:20b"
 # 2026-10-29 (§12.30, Reviewer Q7-1): ONE context size for the GPU model. qwen3.5:35b fits once, and Ollama reloads it
 # (about 25 s) on any num_ctx change. Read by the PC's Ollama default (OLLAMA_CONTEXT_LENGTH) and the broker's gpu_num_ctx.
 ai_gpu_num_ctx: 32768

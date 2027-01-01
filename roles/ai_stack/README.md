@@ -353,6 +353,9 @@ the GPU Ollama answers 404, and a 404 doesn't fail over to the CPU.
      `{{MESSAGES:END:2}}` is Open WebUI's own placeholder (the last two messages).
 3. Admin Panel → Settings → **Models**: **hide** both `embed` and `nomic-embed-text:v1.5`. Neither is a chat
    model. The raw name is listed too: the broker's `/api/tags` lists the aliases, then ollama-cpu's own models.
+   With `ai_coding_model` set, **disable** `coding` (its switch off), right after the deploy that adds it. Hiding isn't enough: Open WebUI gives any
+   model without saved settings its built-in tools (Knowledge files, past chats), and that model follows orders
+   planted in a file. Coding questions go through the desktop app, which sends no files or tools.
 4. Set `ai_stack_verify_search_settings: true` (inventory) and re-run. The play then checks these from now on.
 
 **Integrator (§12.22.3, plus):**
@@ -557,6 +560,15 @@ model only while it's used, Tika peaks only during an upload, the services sit f
 that is a decision: lower a limit in `ai_stack_mem_limits`, or set `ai_stack_mem_overcommit_mb` (host_vars)
 to accept the overcommit. (Before the RAM upgrade ai-box ran with 7305 MiB and an overcommit of 4968.)
 
+## CPU caps
+`ai_stack_cpu_limits` renders compose `cpus:` on the services it names, and only on those; the default `{}` renders
+none, so other hosts are unchanged. The ai-box inventory sets `{ollama_cpu: 3.0}`: while the CPU model serves, one of
+the four cores stays free for Home Assistant and the host. The preflight (`tasks/cpu_limits.yml`) refuses an unknown
+key, and a value that isn't a number (a quoted "3.0", a boolean) or isn't from 0.01 to the host's CPU count
+(`ansible_facts.processor_vcpus`), NaN and infinity included. Changing a cap recreates that container
+(`docker inspect ollama-cpu` then shows `NanoCpus` 3000000000), which briefly interrupts the CPU fallback: deploy it
+while no game runs on the gaming PC.
+
 ## Networks
 - **`ai`** (`ai_stack_network_name`, `ai_ai`) is pinned to `ai_stack_network_subnet` (`172.20.0.0/24`, the
   subnet Docker gave it from role docker's first pool). Role `finance_digest` can derive its broker range from
@@ -681,6 +693,8 @@ The shared settings keep their `ai_stack_skills_*` names.
 | `ai_webui_enable_signup` | `true` | Open WebUI `ENABLE_SIGNUP` (see First login) |
 | `ai_embed_model` | **unset** | Embedding model (§12.22): pulled into ollama-cpu, broker alias `ai_stack_embed_alias` |
 | `ai_stack_embed_alias` | `embed` | Broker alias for the embedding model (must differ from `ai_stack_alias_name`) |
+| `ai_coding_model` | **unset** | Coding model on the gaming PC, also listed in its `ollama_rocm_extra_models`; the fallback is `ai_cpu_model` |
+| `ai_stack_coding_alias` | `coding` | Broker alias for the coding model (must differ from the other two) |
 | `ai_stack_rag_top_k` / `ai_stack_rag_top_k_reranker` / `ai_stack_rag_hybrid_search` | `8` / `8` / `false` | Retrieval (fresh-database env; top_k is the minimum the search check expects; hybrid stays off, see Search settings) |
 | `ai_stack_rag_embedding_batch_size` | `16` | Embedding batch size (fresh-database env) |
 | `ai_stack_rag_embedding_concurrent_requests` | `2` | Embedding Concurrent Requests (fresh-database env; the admin's click) |
@@ -691,6 +705,7 @@ The shared settings keep their `ai_stack_skills_*` names.
 | `ai_stack_expect_hybrid_search` / `ai_stack_expect_reranker_model` | `false` / `""` | The hybrid and reranker state the search check expects (§12.30) |
 | `ai_stack_mem_limits` | 5g / 256m / 2g / 1g | Per-container memory limits (ollama-cpu, broker, open-webui, tika) |
 | `ai_stack_mem_other_containers` | `{searxng: 384m}` | Other roles' containers on this host, for the budget |
+| `ai_stack_cpu_limits` | `{}` | Compose `cpus:` per service (keys `ollama_cpu`, `gpu_broker`, `open_webui`, `tika`; each a number from 0.01 to the host's CPU count); see CPU caps |
 | `ai_stack_mem_host_services` | 7 × 256m services (ai-control, research-gate, finance-digest, skill-drafter, voice-profile, forge-api, ai-backup) + 2 × 128m (Mission Control and its briefing) + 768m daemons = 2816m | The host's own memory, for the budget |
 | `ai_stack_network_name` / `ai_stack_network_subnet` | `ai_ai` / `172.20.0.0/24` | The pinned main network (role-owned) |
 | `ai_stack_ollama_cpu_ip` / `ai_stack_broker_ip` / `ai_stack_webui_ip` | `172.20.0.2` / `.3` / `.4` | Pinned addresses on `ai` (§12.23); `ai_stack_broker_ip` is for the other roles' egress filters |
@@ -751,7 +766,7 @@ settings incl. the extraction env, the config-hash labels; `tika` on the interna
 publish, hardening, tmpfs, its read-only config mount); renders `tika-config.xml`, parses it and reads the
 OCR settings back, and checks its hash label and the Tika 3.x API pin; checks that the verify step expects
 exactly what compose sets; runs the role's own `tasks/memory_budget.yml` (`tests/budget_case.yml`) against a
-7.1 GiB host (refused), the same with the overcommit accepted, and a 16 GiB host; renders the broker config for every model combination and validates each
+7.1 GiB host (refused), the same with the overcommit accepted, and a 16 GiB host; checks the CPU caps (none by default, `cpus:` only on the named services, `tests/cpu_case.yml` for accepted and refused values); renders the broker config for every model combination and validates each
 with the broker's own `python -m gpu_broker --check` (from `apps/gpu-broker/.venv`, see that README), and
 checks that `--check` rejects a bad file; runs the boot helper (`tests/boot_case.yml`, one case each)
 against fake `ip` and `docker` commands: up without a binding, restarting without one, the wrong address

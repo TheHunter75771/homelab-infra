@@ -1,0 +1,28 @@
+---
+# One CPU-cap case for test_render.yml: runs the role's real tasks/cpu_limits.yml against a 4-CPU host with
+# cpu_case.limits, and checks that it passes or is refused as expected (cpu_case.ok).
+- name: CPU case | run the role's cpu_limits.yml for {{ cpu_case.name }}
+  block:
+    - name: CPU case | the role's tasks/cpu_limits.yml for {{ cpu_case.name }}
+      ansible.builtin.include_tasks: "{{ ai_stack_test_role }}/tasks/cpu_limits.yml"
+      vars:
+        ai_stack_cpu_limits: "{{ cpu_case.limits }}"
+        ai_stack_host_cpu_count: 4
+
+    - name: CPU case | it passed for {{ cpu_case.name }}
+      ansible.builtin.set_fact:
+        cpu_case_failed: false
+        cpu_case_by: ""
+  rescue:
+    - name: CPU case | it failed for {{ cpu_case.name }}
+      ansible.builtin.set_fact:
+        cpu_case_failed: true
+        cpu_case_by: "{{ ansible_failed_task.name }}"
+
+- name: CPU case | outcome is as expected for {{ cpu_case.name }}
+  ansible.builtin.assert:
+    that:
+      - (not cpu_case_failed) == (cpu_case.ok | bool)
+      - cpu_case.ok | bool or cpu_case_by == "Preflight | CPU caps name known services, each a number from 0.01 to the host's CPU count"
+    fail_msg: "{{ cpu_case.name }}: expected {{ 'pass' if cpu_case.ok else 'refusal' }}, got {{ 'refusal by ' ~ cpu_case_by if cpu_case_failed else 'pass' }}"
+    quiet: true

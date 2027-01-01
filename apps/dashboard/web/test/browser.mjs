@@ -89,7 +89,9 @@ export async function openApp({ base, hash = '#/', width = 390, caches = createC
 
   async function close() {
     app.stop();
-    await new Promise((r) => setTimeout(r, 5));
+    // Work queued before the stop is a chain of timers (frame, then effects). One wait can end between two
+    // links on a slow machine, and the next link would then run without a document, so wait several turns.
+    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 5));
     console.error = origError;
     process.off('uncaughtException', onErr);
     process.off('unhandledRejection', onErr);
