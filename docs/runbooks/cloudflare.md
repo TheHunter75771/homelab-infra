@@ -5,8 +5,8 @@ the token from the vault (`vault_cloudflared_tunnel_token`), and `cloudflared` f
 (the tunnel's ingress) from Cloudflare. Ansible never calls the Cloudflare API.
 
 **The zone's configuration is code.** The tunnel's ingress, all DNS records, the HTTPS/TLS settings
-(HSTS included), the `watch.` cache rule, the apex's Pages custom domain and Email Routing live in
-OpenTofu in [`terraform/cloudflare/`](../../terraform/cloudflare/README.md), the source of truth
+(HSTS included), the `watch.` cache rule, the sign-in rate limit, the apex's Pages custom domain and
+Email Routing live in OpenTofu in [`terraform/cloudflare/`](../../terraform/cloudflare/README.md), the source of truth
 (its README lists exactly what it manages and what it leaves out). Change them only there, with a
 plan that passes `plan-guard.sh` and is applied as that README says. For anything the module
 manages, the dashboard is **read-only**: a hand edit shows up as drift in the next plan, and the
@@ -22,7 +22,8 @@ Only one thing is public through the tunnel: Jellyfin, on its own hostname `<pub
 (the `watch.` subdomain, ADR 0016). Every admin UI (Sonarr, Radarr, Prowlarr, SABnzbd, Jellyseerr,
 the dashboard) is tailnet-only through `tailscale serve`, and **none of them gets a Cloudflare route
 on any hostname**. The `cloudflared` container sits on the `hl-public` network next to Jellyfin only,
-so even a wrong route cannot reach anything else.
+and the DOCKER-USER guard (role `firewall`) stops that network from opening connections to private or
+tailnet addresses, so a wrong route can't lead to the home network either.
 
 Values below in `<angle brackets>` are your own and live in `inventory/host_vars/` (never in this
 repo): `<public_watch_host>` is the `public_watch_host` variable (`watch.<domain>`), and `<domain>`
@@ -52,7 +53,8 @@ tunnel → **Public hostnames** / **Routes** tab (the name depends on the dashbo
   HTTP inside Docker).
 - Jellyfin trusts `cloudflared` as a proxy (Known proxies `172.30.10.0/24`, the `hl-public` subnet,
   preset by role `stacks`), so it logs the real client address and treats tunnel visitors as
-  remote (its per-user login lockout still applies; there is no per-address rate limit).
+  remote. Once `ratelimit.tf` is applied (section 3), Cloudflare rate-limits sign-in attempts per
+  address. Don't count on Jellyfin's own per-user lockout: give every account a long random password.
   The Jellyfin admin account can't sign in through the tunnel (its remote access is off,
   [first-run-apps.md](first-run-apps.md) section 1 step 7); use the tailnet or the home LAN for
   admin work. Jellyfin API keys (the ones Sonarr, Radarr and the dashboard use) are not users and
@@ -97,6 +99,11 @@ on the apex; the homepage only links to public things.
   ([default cache behavior](https://developers.cloudflare.com/cache/concepts/default-cache-behavior/)),
   which matches Jellyfin's direct-play URLs (`…/Videos/<id>/stream.mkv`). HLS (`.m3u8`, `.ts`) is
   not on the list, but bypassing the whole hostname covers everything.
+- **Rate limit on sign-in:** `ratelimit.tf` in the module, never a dashboard rule. It is written for the
+  Free plan ([limits](https://developers.cloudflare.com/waf/rate-limiting-rules/)): more than 5 tries
+  in 10 seconds from one address are blocked for 10 seconds. It slows guessing down, it is not a
+  lockout. A household behind one address shares the count. It takes effect once applied
+  ([steps](../../terraform/cloudflare/README.md#adding-the-sign-in-rate-limit)).
 - **Security → WAF / Bots**: leave Bot Fight Mode **off** for this hostname. It breaks the Jellyfin
   mobile and TV apps, which cannot solve challenges.
 - **Rules → Managed Transforms** (the menu path depends on the dashboard version): leave **Remove
@@ -120,7 +127,9 @@ From a device **off** the tailnet (phone on mobile data):
 - `https://<public_watch_host>/` redirects to `…/watch/web/` and shows the Jellyfin login page.
   From a shell: `curl -sI https://<public_watch_host>/ | grep -i '^location'` shows `watch/web/`.
 - `https://<public_watch_host>/sonarr` (or any path outside `/watch`) also redirects to Jellyfin's
-  `/watch/web/`. It is **never** an admin app: the tunnel can reach nothing but Jellyfin.
+  `/watch/web/`. It is **never** an admin app: on this box
+  and the home network, the tunnel can reach nothing but Jellyfin and the host's DNS resolver (the
+  DOCKER-USER guard covers the network, UFW the host itself).
 - Jellyfin apps (phone, TV) take the server address **with** the base URL:
   `https://<public_watch_host>/watch`.
 - `https://<domain>/` is the Pages homepage (or nothing yet), never Jellyfin or the tunnel.

@@ -33,6 +33,9 @@ firewall_allow_rules:
   - { port: 22, proto: tcp, iface: "{{ lan_iface }}", from: "{{ gaming_pc_lan_ip }}", comment: "ssh from workstation" }
   - { port: 8096, proto: tcp, iface: "{{ lan_iface }}", from: "{{ lan_cidr }}", comment: "jellyfin lan" }
   - { port: 9999, proto: tcp, iface: tailscale0, comment: "wol-relay over tailnet" }
+# The tunnel's Docker network (role stacks, stacks_public_bridge; a firewall test keeps the two equal): the
+# DOCKER-USER guard stops it from opening connections to private addresses (docs/CONTRACTS.md §7).
+firewall_public_bridge: br-hl-public
 # §12.13: the operator account may SSH in (from the gaming PC only, via key from=).
 ssh_hardening_allow_users: ["{{ admin_user }}", "{{ automation_user }}", "{{ backup_pull_user }}", "{{ operator_user }}"]
 operator_key_from: ["{{ gaming_pc_tailnet_ip }}", "{{ gaming_pc_lan_ip }}"]

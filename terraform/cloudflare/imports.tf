@@ -1,6 +1,6 @@
 # Adopts the hand-made configuration. Each id is built from git-ignored variables, so no
-# identifier is committed. `tofu plan` must show only imports: N to import, 0 to add,
-# 0 to change, 0 to destroy. Once a reviewed apply has imported everything, these blocks are
+# identifier is committed. The first plan must show N to import, 1 to add (the rate limit in
+# ratelimit.tf, which is new), 0 to change, 0 to destroy. Once a reviewed apply has imported everything, these blocks are
 # no-ops; they (and the *_id variables) can then be removed in a follow-up change.
 
 import {
