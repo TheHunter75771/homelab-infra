@@ -91,15 +91,25 @@
         mqtt_lan_present: "{{ (mqtt_lan_passwd_raw.content | b64decode).splitlines() | select('search', ':') | map('regex_replace', ':.*$', '') | list }}"
       no_log: true
 
+    - name: Preflight | keep the logins that are still missing
+      ansible.builtin.set_fact:
+        mqtt_lan_missing: "{{ ([mqtt_lan_manager] + mqtt_lan_nodes) | difference(mqtt_lan_present) }}"
+
     - name: Preflight | every login has a place in the access rules, and the manager and the nodes have a login
       ansible.builtin.assert:
         that:
           - mqtt_lan_present | difference(mqtt_lan_logins) | length == 0
-          - ([mqtt_lan_manager] + mqtt_lan_nodes) | difference(mqtt_lan_present) | length == 0
+          # A preview may run before the logins are made; the next task names them.
+          - ansible_check_mode or mqtt_lan_missing | length == 0
         fail_msg: >-
           Logins with no access rule: {{ mqtt_lan_present | difference(mqtt_lan_logins) }}. List each under
           mqtt_lan_nodes or mqtt_lan_full_access, or delete it from the broker. Logins that don't exist yet:
-          {{ ([mqtt_lan_manager] + mqtt_lan_nodes) | difference(mqtt_lan_present) }}. Make each with
+          {{ mqtt_lan_missing }}. Make each with
           docker exec -it {{ mqtt_lan_container }} mosquitto_passwd {{ mqtt_lan_password_files[0] }} <login>
           (docs/runbooks/mqtt-lan.md).
         quiet: true
+
+    - name: Preflight | logins to make before the real run
+      ansible.builtin.debug:
+        msg: "These logins don't exist yet, and the real run stops without them: {{ mqtt_lan_missing }}"
+      when: mqtt_lan_missing | length > 0
