@@ -22,12 +22,12 @@
     quiet: true
   loop: "{{ room_audio_receivers }}"
 
-# A wide range here would open the port to other networks, so only a private /16 or smaller.
+# A wide range here would open the port to other networks, so only a private /16 or smaller
+# with lan_ip in it. The check is in group_vars, where ai-server.yml's firewall run uses it too.
 - name: Preflight | the home network is one private network
   ansible.builtin.assert:
     that:
-      - lan_cidr | default('') is match('^(10|172\.(1[6-9]|2[0-9]|3[01])|192\.168)(\.[0-9]{1,3}){2,3}/(1[6-9]|2[0-9]|30)$')
-      - lan_ip.split('.')[:2] == lan_cidr.split('.')[:2]
+      - room_audio_lan_source == lan_cidr | default('')
     fail_msg: "room_audio_lan_receivers needs lan_cidr in host_vars: the home network, such as x.y.z.0/24, with lan_ip in it."
     quiet: true
   when: room_audio_lan_receivers | bool

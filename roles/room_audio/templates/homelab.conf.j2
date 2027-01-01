@@ -9,7 +9,7 @@ RestartSec=10
 IPAddressDeny=any
 IPAddressAllow=localhost
 IPAddressAllow={{ room_audio_source_host }}
-{% for ip in ([lan_cidr] if room_audio_lan_receivers | bool else room_audio_receivers) %}
+{% for ip in ([room_audio_lan_source] if room_audio_lan_receivers | bool else room_audio_receivers) %}
 IPAddressAllow={{ ip }}
 {% endfor %}
 SocketBindDeny=any

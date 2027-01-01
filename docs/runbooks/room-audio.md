@@ -22,7 +22,7 @@ Addresses below are placeholders. Real ones go in host_vars only, never in a com
    ```
    **Stop unless `would_delete` is empty.** The firewall role removes every rule the checkout doesn't declare, so a branch
    without another feature's rules would close that feature's ports. `would_add` should list only port 1704, once per
-   receiver. On a first check, one "Could not find the requested service snapserver" error is expected and ignored.
+   receiver, or once in all with `room_audio_lan_receivers`. On a first check, one "Could not find the requested service snapserver" error is expected and ignored.
 4. Run it without `--check --diff`, then once more. The second run must say `changed=0`.
 5. On the PC, make a "Room speakers" output. Create `~/.config/pipewire/pipewire.conf.d/room-speakers.conf`:
    ```

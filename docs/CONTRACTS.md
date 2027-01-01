@@ -3569,8 +3569,9 @@ host. Two powered speaker pairs, each with an ESP32 receiver.
   `room_audio_receivers`, on `lan_iface`. An empty list, the default, adds no rules.
 - `room_audio_lan_receivers: true` (default false, added 2026-12-31) replaces that list with one rule from `lan_cidr`. The home
   router can't reserve addresses, so a receiver's address may change, and the host can be set up before the receivers exist.
-  The cost: any device on the home network can connect to 1704 and hear the PC. The control page stays on loopback.
-  Preflight takes only a private network of /16 or smaller that holds `lan_ip`. Owner's choice.
+  The cost: any device on the home network can connect to 1704 and hear the PC, and the service itself can reach the whole
+  home network (20.3). It doesn't open the control page. Anything but a private network of /16 or smaller that holds
+  `lan_ip` stops the firewall role before it changes anything, in every playbook. Owner's choice.
 - `room_audio_lan_control` (default false) also adds 1780/tcp from `gaming_pc_lan_ip`. Read 20.3 first.
 - An entry that isn't one address, such as a range, stops the firewall role before it changes anything, in every playbook.
   `playbooks/room-audio.yml` also checks the settings before the firewall role runs.
@@ -3590,7 +3591,8 @@ Reviewed and tested on 0.34.0, 2026-12-28. Snapserver 0.34.0 has no working logi
   the loopback API later, behind its own login.
 - **`room_audio_lan_control: true`** gives the page to the PC. The firewall goes by address, so a device that takes the PC's
   address gets in as well, and the web page risk above applies to every browser on the PC. The owner's decision.
-- **Limits either way:** the service exchanges packets only with loopback, the PC and the receivers; may listen only on 1704
+- **Limits either way:** the service exchanges packets only with loopback, the PC and the receivers (with
+  `room_audio_lan_receivers`, the whole home network, so whoever reaches 1780 can also reach the router through it); may listen only on 1704
   and 1780; can't see home folders, `/srv`, `/mnt`, `/media` or tailscaled's socket (§12.30); holds no capabilities; and
   finds no plug-in scripts to start (`plugin_dir`). World-readable files in `/etc` and `/opt` stay readable, and loopback
   stays reachable.
@@ -3605,7 +3607,7 @@ Reviewed and tested on 0.34.0, 2026-12-28. Snapserver 0.34.0 has no working logi
 | PipeWire 1.6.2 with the runbook's config, playing into this Snapserver | Builder | done 2026-12-28, stream state only; not heard on a speaker |
 | `--check --diff` on the host | Integrator | `would_delete` is empty, no change outside this section |
 | Deploy, then a second run `changed=0` | Integrator | yes |
-| 1780 and 1704 on the AI host, and 4711 on the PC, refused from a LAN device that isn't listed | Integrator | yes |
+| 1780 and 1704 on the AI host, and 4711 on the PC, refused from a LAN device that isn't listed (with `room_audio_lan_receivers`, 1704 answers every LAN device and the other two refuse) | Integrator | yes |
 | Reboot the AI host: `snapserver` listens on `lan_ip` without help | Integrator | yes |
 | Ten minutes of music on a real receiver, then a video | Owner | no gaps; delay acceptable |
 | Adversarial review of every file | Reviewer | APPROVED |

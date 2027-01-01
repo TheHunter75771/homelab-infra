@@ -57,6 +57,7 @@
       vars:
         room_audio_lan_receivers: true
         lan_cidr: 192.168.50.0/24
+        lan_ip: 192.168.50.10
         room_audio_receivers: [192.0.2.31]
 
     - name: Home-network mode passes preflight with a private network and no list
@@ -73,7 +74,32 @@
         lan_ip: 192.168.50.10
         bad_receivers: []
         lan_cidr: "{{ bad_cidr }}"
-      loop: [0.0.0.0/0, 192.168.0.0/8, 203.0.113.0/24, 10.0.0.0/16, ""]
+      loop: &bad_cidrs
+        - 0.0.0.0/0
+        - 0.0.0.0/1
+        - 192.168.0.0/8
+        - 192.0.0.0/8
+        - 203.0.113.0/24
+        - 10.0.0.0/16
+        - 192.168.60.0/24
+        - 192.168.50.10/24
+        - 192.168.1.2.3/24
+        - 192.168.50/24
+        - 192.168.300.0/24
+        - "2000::/3"
+        - ""
+      loop_control:
+        loop_var: bad_cidr
+
+    - name: The firewall rule refuses them too, so ai-server.yml can't open the port to them
+      ansible.builtin.assert:
+        that:
+          - "room_audio_firewall_rules | map(attribute='from') | list == ['lan_cidr: not the private home network']"
+      vars:
+        room_audio_lan_receivers: true
+        lan_ip: 192.168.50.10
+        lan_cidr: "{{ bad_cidr }}"
+      loop: *bad_cidrs
       loop_control:
         loop_var: bad_cidr
 
