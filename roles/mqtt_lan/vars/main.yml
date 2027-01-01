@@ -4,5 +4,7 @@ mqtt_lan_logins: "{{ [mqtt_lan_manager] + mqtt_lan_nodes + mqtt_lan_full_access 
 mqtt_lan_acl_line: "acl_file {{ mqtt_lan_config_mount }}/{{ mqtt_lan_acl_name }}"
 # From preflight's reads. Comment and blank lines dropped, spaces trimmed.
 mqtt_lan_conf: "{{ (mqtt_lan_conf_raw.content | b64decode).splitlines() | map('trim') | reject('match', '^(#|$)') | list }}"
-mqtt_lan_password_files: "{{ mqtt_lan_conf | select('match', '^password_file\\s') | map('split') | map('last') | list }}"
+# Mosquitto 2.1 can name its password file in two ways: `password_file X`, or its own plugin with `plugin_opt_password_file X`.
+mqtt_lan_password_plugin_line: global_plugin /usr/lib/mosquitto_password_file.so
+mqtt_lan_password_files: "{{ mqtt_lan_conf | select('match', '^(plugin_opt_)?password_file\\s') | map('split') | map('last') | list }}"
 mqtt_lan_password_path: "{{ mqtt_lan_config_dirs[0] }}/{{ mqtt_lan_password_files[0] | basename }}"

@@ -74,10 +74,11 @@
           - mqtt_lan_password_files | length == 1
           - mqtt_lan_password_files[0] is match('^' ~ (mqtt_lan_config_mount | regex_escape) ~ '/[A-Za-z0-9._-]+$')
           - mqtt_lan_conf | select('match', '^(include_dir|per_listener_settings|plugin|global_plugin|auth_plugin|acl_file)\b')
-            | reject('equalto', mqtt_lan_acl_line) | list | length == 0
+            | reject('in', [mqtt_lan_acl_line, mqtt_lan_password_plugin_line]) | list | length == 0
         fail_msg: >-
-          {{ mqtt_lan_config_dirs[0] }}/mosquitto.conf must have `allow_anonymous false`, one `password_file` in
-          {{ mqtt_lan_config_mount }}, and no include_dir, per_listener_settings, plugin or other acl_file.
+          {{ mqtt_lan_config_dirs[0] }}/mosquitto.conf must have `allow_anonymous false`, one password file in
+          {{ mqtt_lan_config_mount }}, and no include_dir, per_listener_settings, other acl_file, or plugin except
+          Mosquitto's own for the password file.
         quiet: true
 
     - name: Preflight | read which logins the broker has

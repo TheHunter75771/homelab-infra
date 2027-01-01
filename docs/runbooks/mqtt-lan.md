@@ -11,8 +11,8 @@ Role `mqtt_lan`, contract §17.7. Lets devices on the home network reach the bro
    ```bash
    docker exec -it mosquitto mosquitto_passwd /mosquitto/config/<password file> room-sensor-1
    ```
-   The file's name is on the `password_file` line of the broker's `mosquitto.conf`. Use a long random password
-   (`openssl rand -hex 24`): MQTT here has no encryption of its own, only the Wi-Fi's.
+   The file's name is on the `password_file` or `plugin_opt_password_file` line of the broker's `mosquitto.conf`. Use a
+   long random password (`openssl rand -hex 24`): MQTT here has no encryption of its own, only the Wi-Fi's.
 3. **host_vars** for ai-box: `mqtt_lan_enabled: true`, and `lan_cidr` (such as `x.y.z.0/24`) if it isn't there yet.
 
 ## Run

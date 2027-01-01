@@ -3410,6 +3410,7 @@ a rule per device address (17.2) doesn't fit them. Role `mqtt_lan`, `playbooks/m
 |---|---|---|
 | `roles/mqtt_lan/tests/test_render.yml` | CI | green |
 | Throwaway Ubuntu 26.04 with systemd, UFW and Mosquitto 2.1.2 in Docker: first run, second run `changed=0`, each login's reach, refused from another network and from a container, reboot, lost `acl_file`, off path | Builder | done 2026-12-31 |
+| The same with the live broker's way of naming its password file (`global_plugin` + `plugin_opt_password_file`): preview, first run, second run `changed=0`, each login's reach, wrong and missing login refused | Builder | done 2026-12-31 |
 | Adversarial review of every file | Reviewer | APPROVED |
 | `--check --diff` on the host: nothing outside this section, no UFW rule deleted | Integrator | yes |
 | Deploy, second run `changed=0`, the sensor on the Devices page | Integrator | yes |
