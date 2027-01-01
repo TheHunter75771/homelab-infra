@@ -20,19 +20,24 @@
 - name: Apply a changed unit now
   ansible.builtin.meta: flush_handlers
 
-# Speaks MQTT without a login: the broker must refuse it (CONNACK code 5, not authorized).
-- name: The broker answers through the home-network address and refuses a visitor without a login
-  ansible.builtin.command:
-    argv:
-      - python3
-      - -c
-      - |
-        import socket, sys
-        s = socket.create_connection((sys.argv[1], int(sys.argv[2])), 10)
-        s.sendall(bytes.fromhex("100d00044d5154540402000a000178"))
-        print(s.recv(4).hex())
-      - "{{ lan_ip }}"
-      - "{{ mqtt_lan_port }}"
-  register: mqtt_lan_probe
-  changed_when: false
-  failed_when: mqtt_lan_probe.rc != 0 or mqtt_lan_probe.stdout != '20020005'
+- name: Check it from the home-network address
+  block:
+    - name: The broker answers there and refuses a visitor without a login
+      ansible.builtin.command:
+        argv: [python3, -c, "{{ mqtt_lan_probe_script }}", "{{ lan_ip }}", "{{ mqtt_lan_port }}"]
+      register: mqtt_lan_probe
+      changed_when: false
+      failed_when: mqtt_lan_probe.rc != 0 or mqtt_lan_probe.stdout != '20020005'
+  rescue:
+    - name: Close the listener again
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        enabled: "{{ false if item is search('socket') else omit }}"
+        state: stopped
+      loop: [homelab-mqtt-lan.socket, homelab-mqtt-lan.service]
+
+    - name: Stop here
+      ansible.builtin.fail:
+        msg: >-
+          The check through {{ lan_ip }}:{{ mqtt_lan_port }} failed, so the listener is off again. Expected 20020005, got
+          "{{ mqtt_lan_probe.stdout | default('') }}". {{ mqtt_lan_probe.stderr | default('') }}

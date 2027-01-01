@@ -13,6 +13,7 @@ Role `mqtt_lan`, contract §17.7. Lets devices on the home network reach the bro
    ```
    The file's name is on the `password_file` or `plugin_opt_password_file` line of the broker's `mosquitto.conf`. Use a
    long random password (`openssl rand -hex 24`): MQTT here has no encryption of its own, only the Wi-Fi's.
+   Ignore its warning about `chown root`: with that owner the broker can't read the file at its next start.
 3. **host_vars** for ai-box: `mqtt_lan_enabled: true`, and `lan_cidr` (such as `x.y.z.0/24`) if it isn't there yet.
 
 ## Run
@@ -28,8 +29,9 @@ it expects, and says what it found.
 
 ## Check
 
-From a computer on the home network, with the sensor's login. Leave `-P` out of your shell history:
+From a computer on the home network, with the sensor's login. `read` keeps the password out of your shell history:
 ```bash
+read -rs PW
 mosquitto_pub -h <ai-box LAN address> -u room-sensor-1 -P "$PW" -q 1 -t home/room-sensor-1/event -m '{"type":"test"}'
 ```
 A wrong password must be refused. Then switch the device on and look at the Devices page.
