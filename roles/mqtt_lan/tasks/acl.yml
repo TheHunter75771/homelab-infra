@@ -49,8 +49,13 @@
       until: mqtt_lan_loopback.stdout == '20020005'
       retries: 10
       delay: 3
+      when: not ansible_check_mode
   rescue:
     # Only a line this run added. An older one may protect a listener that is already open.
+    - name: Close a listener that was open without these rules
+      ansible.builtin.include_tasks: remove.yml
+      when: mqtt_lan_line_is_new
+
     - name: Take the new line out again
       ansible.builtin.lineinfile:
         path: "{{ mqtt_lan_config_dirs[0] }}/mosquitto.conf"
@@ -69,4 +74,4 @@
         msg: >-
           Mosquitto did not come back right with the access rules. Read `docker logs --tail 30 {{ mqtt_lan_container }}`.
           {{ 'Its old config is back.' if mqtt_lan_conf_edit is changed else 'Its config was not changed in this run.' }}
-          This run did not open anything new to the home network.
+          Nothing new is open to the home network.
