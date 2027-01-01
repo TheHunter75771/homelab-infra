@@ -99,5 +99,12 @@ Skipping: raise `room_audio_buffer_ms` by 100, up to 700. Late video: lower it b
 ```bash
 sudo systemctl disable --now snapserver
 ```
-Then empty `room_audio_receivers` (and set `room_audio_lan_receivers: false`) and run `playbooks/ai-server.yml`, which closes the ports. Do both: with an empty list,
-the room-audio playbook stops at its first check and changes nothing.
+Then empty `room_audio_receivers`, set `room_audio_lan_receivers: false`, and close the port. With
+`room_audio_lan_receivers` there is one rule:
+```bash
+sudo ufw delete allow in on <lan_iface> from <lan_cidr> to any port 1704 proto tcp
+```
+With a list there is one per receiver: use its address in place of `<lan_cidr>`. Check with `sudo ufw show added`.
+`playbooks/ai-server.yml` closes the ports too, but it stops before the firewall step if anything on the host listens on
+UDP 5353, as Home Assistant does. The room-audio playbook can't be used for this: with the speakers off, it stops at its
+first check and changes nothing.
