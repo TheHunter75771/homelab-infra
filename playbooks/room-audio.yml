@@ -1,0 +1,18 @@
+---
+# Room speakers (docs/CONTRACTS.md §20): Snapserver on the AI host. The firewall rules come from
+# group_vars/ai_servers and are applied by the firewall role here, before the service starts.
+# Needs room_audio_receivers in host_vars. Steps: docs/runbooks/room-audio.md.
+#   .venv/bin/ansible-playbook playbooks/room-audio.yml --check --diff </dev/null 2>&1 | cat
+#   .venv/bin/ansible-playbook playbooks/room-audio.yml </dev/null 2>&1 | cat
+- name: Room speakers on the AI host
+  hosts: ai_servers
+  become: true
+  pre_tasks:
+    # Before the firewall role: a bad receiver list must stop the play while nothing has changed.
+    - name: Check the room_audio settings
+      ansible.builtin.include_role:
+        name: room_audio
+        tasks_from: preflight
+  roles:
+    - role: firewall
+    - role: room_audio

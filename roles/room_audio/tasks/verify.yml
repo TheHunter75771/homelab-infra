@@ -1,0 +1,47 @@
+---
+- name: Verify | the control API answers
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ room_audio_control_port }}/jsonrpc"
+    method: POST
+    body_format: json
+    body: {id: 1, jsonrpc: "2.0", method: Server.GetStatus}
+    return_content: true
+    use_proxy: false
+  register: room_audio_status
+  until: room_audio_status is succeeded
+  retries: 10
+  delay: 2
+
+- name: Verify | listening sockets
+  ansible.builtin.command:
+    argv: [ss, -Hltnp]
+  register: room_audio_ss
+  changed_when: false
+
+- name: Verify | the PC is the only sound source
+  ansible.builtin.assert:
+    that: room_audio_status.json.result.server.streams | map(attribute='id') | list == ['PC']
+    fail_msg: >-
+      Snapserver's sources are {{ room_audio_status.json.result.server.streams | map(attribute='id') | list }}, not just PC.
+      A control command changed them. `sudo systemctl restart snapserver` puts the config's source back.
+    quiet: true
+
+- name: Verify | only the declared addresses listen
+  ansible.builtin.assert:
+    that:
+      - room_audio_listeners | sort == room_audio_expected | sort
+    fail_msg: "Expected snapserver on {{ room_audio_expected | sort }}, found {{ room_audio_listeners | sort }}."
+    quiet: true
+  vars:
+    room_audio_listeners: >-
+      {{ room_audio_ss.stdout_lines | select('search', '"snapserver"') | map('split') | map(attribute=3) | list }}
+    room_audio_expected: >-
+      {{ [lan_ip ~ ':' ~ room_audio_stream_port, '127.0.0.1:' ~ room_audio_control_port]
+      + ([lan_ip ~ ':' ~ room_audio_control_port] if room_audio_lan_control | bool else []) }}
+
+- name: Verify | what is connected now (information, not a failure)
+  ansible.builtin.debug:
+    msg: >-
+      PC sound is {{ room_audio_status.json.result.server.streams[0].status }}.
+      Receivers connected: {{ room_audio_status.json.result.server.groups | map(attribute='clients') | flatten
+      | selectattr('connected') | list | length }}{{ '' if room_audio_lan_receivers | bool else ' of ' ~ room_audio_receivers | length }}.

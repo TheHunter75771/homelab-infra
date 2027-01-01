@@ -79,3 +79,8 @@ speech_models:
     revision: 856d185c267ad13c45e707792c8c6fbf5fac01d9
     path: en/en_US/lessac/medium
     files: [en_US-lessac-medium.onnx, en_US-lessac-medium.onnx.json]
+# §20 Snapweb, Snapserver's control page (role room_audio). The project publishes no checksum file: this sha256 was
+# computed from the release's snapweb.zip on 2026-12-27.
+snapweb_release:
+  version: "v0.9.3"
+  sha256: "cc258df98b8c474ea19048bc84c0c2e2c5fbc3b0856aef03a838f3a4489fa4c7"

@@ -1,0 +1,21 @@
+---
+# One bad receiver list: the role's preflight must fail.
+- name: Preflight must refuse this list
+  block:
+    - name: Run the preflight
+      ansible.builtin.include_tasks: ../tasks/preflight.yml
+      vars:
+        room_audio_receivers: "{{ bad_receivers }}"
+    - name: Remember that it passed
+      ansible.builtin.set_fact:
+        room_audio_preflight_passed: true
+  rescue:
+    - name: Refused, as it should be
+      ansible.builtin.set_fact:
+        room_audio_preflight_passed: false
+
+- name: It was refused
+  ansible.builtin.assert:
+    that: not room_audio_preflight_passed
+    fail_msg: "preflight accepted {{ bad_receivers }}"
+    quiet: true

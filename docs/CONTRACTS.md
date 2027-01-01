@@ -192,6 +192,7 @@ This is the single spec for the MVP build. Builders own exactly the paths listed
 | Q calendar | `roles/calendar/`, `playbooks/calendar.yml`, `docs/runbooks/calendar.md` (§13) |
 | R calendar view | `apps/calendar-view/`, `roles/calendar_view/` (§14) |
 | MR movie request | `apps/movie-request/`, `roles/movie_request/`, `docs/runbooks/movie-requests.md` (§19) |
+| RA room audio | `roles/room_audio/`, `playbooks/room-audio.yml`, `docs/runbooks/room-audio.md` (§20) |
 
 ## 11. Dashboard v2 (build started 2026-10-24)
 Design: `docs/design/handoff/README.md` (high fidelity), corrected by `docs/design/handoff/CORRECTIONS.md`. Decisions: **host service outside Docker** (ADR 0013), **tailnet-only in v2.0** (ADR 0014). The dashboard **absorbs push-core**: the same port, the push store and every push-core endpoint the notifier and phones use.
@@ -3540,3 +3541,85 @@ So `movie_request_ip_allow` is `localhost` plus `docker_address_pools_container`
 - **Seerr:** the pinned Jellyseerr image is deprecated upstream and replaced by Seerr. Seerr's auth middleware and request routes are the same in the source checked on 2026-12-19, so the relay should keep working after the move. Re-run 19.7's phone check after it.
 - **Serve's identity headers** were checked in Tailscale's docs and source, not live. 19.7's phone check is the proof.
 - **TV shows:** not in v1. They need a season choice, which a Shortcut makes awkward.
+
+## 20. Room speakers on the AI host (build started 2026-12-27)
+Asked by Noah 2026-12-27: four speakers in the room play the PC's sound without a wire to the PC, managed from the AI
+host. Two powered speaker pairs, each with an ESP32 receiver.
+
+### 20.1 Runtime (module RA, role `room_audio`, playbook `playbooks/room-audio.yml`)
+| Piece | Where | Listens |
+|---|---|---|
+| Snapserver, Ubuntu's `snapserver` package | AI host, the package's `_snapserver` account, state in `/var/lib/snapserver` | `lan_ip:1704` (audio), `127.0.0.1:1780` (control API and page; also `lan_ip:1780` when `room_audio_lan_control` is true) |
+| Snapweb, pinned in `versions.yml` `snapweb_release` | `/opt/homelab-snapweb/<version>/`, static files served by Snapserver | - |
+| PC sound: PipeWire `protocol-simple` sink | gaming PC, set up by hand (runbook) | 4711 |
+
+- Snapserver connects **out** to the PC. The PC opens no connection to the audio side, and the server waits and
+  reconnects by itself when the PC is off.
+- The TCP control port 1705 and mDNS are off. Receivers get the server's address on their own settings page.
+- Sound is 48000:16:2 on both sides, FLAC to the receivers, 500 ms buffer. Preflight allows 100-700 ms: ESP32 boards
+  without PSRAM can't hold more.
+- Snapserver doesn't exit when it can't bind an address. The drop-in's `ExecStartPre` waits for `lan_ip`, and
+  `Restart=always` tries again.
+- The package is unpinned and in `universe`. The host's automatic updates take only the release, security and ESM pockets, so
+  a fix published to `-updates`, or to ESM without Ubuntu Pro, never arrives by itself. Upgrade by hand (runbook).
+- Config changes restart the service before the package step, so a run that fails later can't leave old settings running.
+
+### 20.2 Network (Lead: `group_vars/ai_servers/main.yml`; module A rules unchanged)
+- `firewall_allow_rules` adds `room_audio_firewall_rules` to the base and §17 lists: 1704/tcp from each address in host_vars
+  `room_audio_receivers`, on `lan_iface`. An empty list, the default, adds no rules.
+- `room_audio_lan_receivers: true` (default false, added 2026-12-31) replaces that list with one rule from `lan_cidr`. The home
+  router can't reserve addresses, so a receiver's address may change, and the host can be set up before the receivers exist.
+  The cost: any device on the home network can connect to 1704 and hear the PC, and the service itself can reach the whole
+  home network (20.3). It doesn't open the control page. Anything but a private network of /16 or smaller that holds
+  `lan_ip` stops the firewall role before it changes anything, in every playbook. Owner's choice.
+- `room_audio_lan_control` (default false) also adds 1780/tcp from `gaming_pc_lan_ip`. Read 20.3 first.
+- An entry that isn't one address, such as a range, stops the firewall role before it changes anything, in every playbook.
+  `playbooks/room-audio.yml` also checks the settings before the firewall role runs.
+- After changing receivers, run `playbooks/room-audio.yml`. `ai-server.yml` alone changes the firewall but not the
+  service's own address list, and a removed receiver's open connection survives until the restart.
+- With `--check`, role firewall prints `would_add` and `would_delete` (module A change, made for this section's gate).
+- The PC's own firewall must allow 4711 from the AI host only. Not managed here; the runbook has the commands.
+
+### 20.3 The control API has no login
+Reviewed and tested on 0.34.0, 2026-12-28. Snapserver 0.34.0 has no working login: its source turns authentication off.
+- **What reaching 1780 gives:** volume, the PC's live sound, and any file or TCP address the service can reach, because
+  `Stream.AddStream` turns it into a sound stream that can be read back.
+- **A web page can do it too.** The server checks neither `Origin` nor `Host`. A page from another origin, open in a browser
+  that could reach 1780, received the PC's sound and read `/etc/passwd`. Chrome's local network check stopped a page it
+  treated as public. Other browsers were not tested.
+- **So 1780 is on loopback only by default.** Volume for now is by command on the host (runbook). The Devices page can use
+  the loopback API later, behind its own login.
+- **`room_audio_lan_control: true`** gives the page to the PC. The firewall goes by address, so a device that takes the PC's
+  address gets in as well, and the web page risk above applies to every browser on the PC. The owner's decision.
+- **Limits either way:** the service exchanges packets only with loopback, the PC and the receivers (with
+  `room_audio_lan_receivers`, the whole home network, so whoever reaches 1780 can also reach the router through it); may listen only on 1704
+  and 1780; can't see home folders, `/srv`, `/mnt`, `/media` or tailscaled's socket (§12.30); holds no capabilities; and
+  finds no plug-in scripts to start (`plugin_dir`). World-readable files in `/etc` and `/opt` stay readable, and loopback
+  stays reachable.
+- A receiver gets all of the PC's sound. That is its job, so list only receivers.
+
+### 20.4 Tests and review gates
+| Check | Who | Pass |
+|---|---|---|
+| `roles/room_audio/tests/test_render.yml`: rules, bad receiver entries, listeners, unit limits | CI | green |
+| Whole role on a throwaway Ubuntu 26.04 with systemd: first run, second run `changed=0`, sound from a stand-in PC to a Snapcast client, start with `lan_ip` missing | Builder | done 2026-12-27 |
+| Role firewall on a throwaway UFW: `--check` names an undeclared rule, a range changes nothing, the off path closes the ports | Builder | done 2026-12-28 |
+| PipeWire 1.6.2 with the runbook's config, playing into this Snapserver | Builder | done 2026-12-28, stream state only; not heard on a speaker |
+| `--check --diff` on the host | Integrator | `would_delete` is empty, no change outside this section |
+| Deploy, then a second run `changed=0` | Integrator | yes |
+| 1780 and 1704 on the AI host, and 4711 on the PC, refused from a LAN device that isn't listed (with `room_audio_lan_receivers`, 1704 answers every LAN device and the other two refuse) | Integrator | yes |
+| Reboot the AI host: `snapserver` listens on `lan_ip` without help | Integrator | yes |
+| Ten minutes of music on a real receiver, then a video | Owner | no gaps; delay acceptable |
+| Adversarial review of every file | Reviewer | APPROVED |
+
+### 20.5 Ownership
+| Module | Owns in §20 |
+|---|---|
+| RA room audio | `roles/room_audio/`, `playbooks/room-audio.yml`, `docs/runbooks/room-audio.md` |
+| Lead | this section, the §10 line, `versions.yml`, `group_vars/ai_servers/main.yml`, `README.md`, `ci.yml` |
+| Integration | the 20.4 host checks |
+
+### 20.6 Open points
+- Alarms that play with the PC off, and volume on the Devices page: separate work.
+- The receiver software is built (snapclient commit 166f8516, ESP-IDF 5.5.1) and starts in an emulator up to the Wi-Fi radio. It has
+  not run on a real board or against this server; a desktop Snapcast client stood in.

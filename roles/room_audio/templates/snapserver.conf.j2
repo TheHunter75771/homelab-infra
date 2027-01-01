@@ -1,0 +1,32 @@
+# Managed by Ansible: role room_audio (docs/CONTRACTS.md §20). Local edits are overwritten.
+
+[server]
+mdns_enabled = false
+
+[http]
+enabled = true
+bind_to_address = 127.0.0.1
+{% if room_audio_lan_control | bool %}
+bind_to_address = {{ lan_ip }}
+{% endif %}
+port = {{ room_audio_control_port }}
+doc_root = {{ room_audio_web_dir }}
+
+[tcp-control]
+enabled = false
+
+[tcp-streaming]
+enabled = true
+bind_to_address = {{ lan_ip }}
+port = {{ room_audio_stream_port }}
+
+[stream]
+# A control command could otherwise start the package's plug-in scripts.
+plugin_dir = /nonexistent
+source = tcp://{{ room_audio_source_host }}:{{ room_audio_source_port }}?name=PC&mode=client
+sampleformat = {{ room_audio_sampleformat }}
+codec = flac
+buffer = {{ room_audio_buffer_ms }}
+
+[streaming_client]
+initial_volume = {{ room_audio_initial_volume }}

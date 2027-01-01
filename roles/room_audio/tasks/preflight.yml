@@ -1,0 +1,46 @@
+---
+- name: Preflight | addresses are set
+  ansible.builtin.assert:
+    that:
+      - lan_ip | default('') is match(room_audio_ipv4_re)
+      - room_audio_source_host | default('') is match(room_audio_ipv4_re)
+      - room_audio_receivers is sequence
+      - room_audio_receivers is not string
+      - room_audio_receivers | length > 0 or room_audio_lan_receivers | bool
+      - room_audio_receivers | unique | length == room_audio_receivers | length
+    fail_msg: >-
+      Set lan_ip, gaming_pc_lan_ip and room_audio_receivers (a list with each speaker receiver's fixed LAN address, once) in
+      the AI host's host_vars, or room_audio_lan_receivers instead of the list. See docs/runbooks/room-audio.md.
+    quiet: true
+
+- name: Preflight | each receiver is one IPv4 address
+  ansible.builtin.assert:
+    that:
+      - item is string
+      - item is match(room_audio_ipv4_re)
+    fail_msg: "room_audio_receivers: {{ item }} is not one IPv4 address"
+    quiet: true
+  loop: "{{ room_audio_receivers }}"
+
+# A wide range here would open the port to other networks, so only a private /16 or smaller
+# with lan_ip in it. The check is in group_vars, where ai-server.yml's firewall run uses it too.
+- name: Preflight | the home network is one private network
+  ansible.builtin.assert:
+    that:
+      - room_audio_lan_source == lan_cidr | default('')
+    fail_msg: "room_audio_lan_receivers needs lan_cidr in host_vars: the home network, such as x.y.z.0/24, with lan_ip in it."
+    quiet: true
+  when: room_audio_lan_receivers | bool
+
+- name: Preflight | settings are in range
+  ansible.builtin.assert:
+    that:
+      - room_audio_source_port | int in range(1024, 65536)
+      - room_audio_buffer_ms | int in range(100, 701)
+      - room_audio_initial_volume | int in range(0, 101)
+      - room_audio_address_wait_seconds | int in range(1, 81)
+      - room_audio_sampleformat is match('^[0-9]+:(16|24|32):[12]$')
+    fail_msg: >-
+      room_audio: source port 1024-65535, buffer 100-700 ms, initial volume 0-100, address wait 1-80 s (systemd gives
+      up on a start after 90 s), sample format RATE:BITS:CHANNELS.
+    quiet: true
