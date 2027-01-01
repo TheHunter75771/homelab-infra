@@ -141,9 +141,8 @@
         fail_msg: >-
           Logins with no access rule: {{ mqtt_lan_present | difference(mqtt_lan_logins) }}. List each under
           mqtt_lan_nodes or mqtt_lan_full_access, or delete it from the broker. Logins that don't exist yet:
-          {{ mqtt_lan_missing }}. Make each with
-          docker exec -it {{ mqtt_lan_container }} mosquitto_passwd {{ mqtt_lan_password_files[0] }} <login>
-          (docs/runbooks/mqtt-lan.md).
+          {{ mqtt_lan_missing }}. Make each as in
+          docs/runbooks/mqtt-lan.md, step 2.
         quiet: true
 
     - name: Preflight | logins to make before the real run

@@ -3405,6 +3405,7 @@ a rule per device address (17.2) doesn't fit them. Role `mqtt_lan`, `playbooks/m
 - **Limits:** no TLS, so the Wi-Fi's encryption is what protects a password. Any device on the home network can try to log
   in. The broker sees every such connection as coming from the host, not from the device's address.
 - **Owned outside this repo:** the container and `mosquitto.conf`. The role adds one line to that file and keeps a backup.
+  The Home Assistant setup's own guard also has to let `lan_cidr` reach 1883 (found at the first deploy, 2027-01-01).
 
 | Check | Who | Pass |
 |---|---|---|
