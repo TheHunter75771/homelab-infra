@@ -27,3 +27,4 @@ notifier_alertfloor_script: /usr/local/sbin/homelab-alertfloor
 notifier_alertfloor_state_dir: /var/lib/homelab-alertfloor
 notifier_alertfloor_interval_minutes: 2
 notifier_bootgate_status_file: /var/lib/bootgate/status
+notifier_bootgate_run_status_file: /run/bootgate-state/status  # if it exists it wins (CONTRACTS §3)

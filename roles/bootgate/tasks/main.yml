@@ -53,88 +53,87 @@
     group: "{{ bootgate_group }}"
     mode: "0770"
 
-- name: Install the boot gate script
-  ansible.builtin.copy:
-    src: bootgate.py
-    dest: "{{ bootgate_script }}"
-    owner: root
-    group: root
-    mode: "0755"
+# The watcher and the retries are paused while the script, its settings and units change. Whatever
+# happens in the block, they are started again and a failure is still reported.
+- name: Update the gate with its watcher and retries paused
+  block:
+    - name: Pause the watcher and the retries
+      ansible.builtin.import_tasks: pause.yml
 
-- name: Write the boot gate settings
-  ansible.builtin.template:
-    src: bootgate.default.j2
-    dest: "{{ bootgate_config_file }}"
-    owner: root
-    group: root
-    mode: "0644"
+    - name: Install the boot gate script
+      ansible.builtin.copy:
+        src: bootgate.py
+        dest: "{{ bootgate_script }}"
+        owner: root
+        group: root
+        mode: "0755"
 
-- name: Install the boot gate units
-  ansible.builtin.template:
-    src: "{{ item }}.j2"
-    dest: /etc/systemd/system/{{ item }}
-    owner: root
-    group: root
-    mode: "0644"
-  loop:
-    - bootgate.service
-    - bootgate-alert.service
-    - bootgate-retry.service
-    - bootgate-retry.timer
-    - bootgate-rerun.path
-    - bootgate-watch.service
-    - bootgate-watch.timer
-  notify: Bootgate daemon-reload
+    - name: Write the boot gate settings
+      ansible.builtin.template:
+        src: bootgate.default.j2
+        dest: "{{ bootgate_config_file }}"
+        owner: root
+        group: root
+        mode: "0644"
 
-- name: Create the docker.service drop-in directory
-  ansible.builtin.file:
-    path: /etc/systemd/system/docker.service.d
-    state: directory
-    owner: root
-    group: root
-    mode: "0755"
+    - name: Install the boot gate units
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "{{ bootgate_unit_dir }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - bootgate.service
+        - bootgate-alert.service
+        - bootgate-retry.service
+        - bootgate-retry.timer
+        - bootgate-rerun.path
+        - bootgate-watch.service
+        - bootgate-watch.timer
+      notify: Bootgate daemon-reload
 
-- name: Make Docker require and wait for the boot gate
-  ansible.builtin.template:
-    src: 10-bootgate.conf.j2
-    dest: /etc/systemd/system/docker.service.d/10-bootgate.conf
-    owner: root
-    group: root
-    mode: "0644"
-  notify: Bootgate daemon-reload
+    - name: Create the docker.service drop-in directory
+      ansible.builtin.file:
+        path: /etc/systemd/system/docker.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
 
-- name: Remove the old setup's media-wait docker drop-ins
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: absent
-  loop: "{{ bootgate_legacy_dropins }}"
-  notify: Bootgate daemon-reload
+    - name: Make Docker require and wait for the boot gate
+      ansible.builtin.template:
+        src: 10-bootgate.conf.j2
+        dest: /etc/systemd/system/docker.service.d/10-bootgate.conf
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Bootgate daemon-reload
 
-- name: Load the new units
-  ansible.builtin.meta: flush_handlers
+    - name: Remove the old setup's media-wait docker drop-ins
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: "{{ bootgate_legacy_dropins }}"
+      notify: Bootgate daemon-reload
 
-- name: Enable the boot gate on every boot
-  ansible.builtin.systemd_service:
-    name: bootgate.service
-    enabled: true
-  ignore_errors: "{{ ansible_check_mode }}"
+    - name: Load the new units
+      ansible.builtin.meta: flush_handlers
 
-# Outside boot the gate uses the short wait and can never power-cycle (it checks
-# `systemctl is-system-running`), so this cannot reboot the host. A no-op once it has passed:
-# the unit stays active (RemainAfterExit). If the drive is not verified, the run fails here.
-- name: Run the gate now so its state is current
-  ansible.builtin.systemd_service:
-    name: bootgate.service
-    state: started
-  ignore_errors: "{{ ansible_check_mode }}"
+    - name: Enable the boot gate on every boot
+      ansible.builtin.systemd_service:
+        name: bootgate.service
+        enabled: true
+      ignore_errors: "{{ ansible_check_mode }}"
 
-- name: Enable and start the retry timer, the re-run path and the drop-out watcher
-  ansible.builtin.systemd_service:
-    name: "{{ item }}"
-    enabled: true
-    state: started
-  loop:
-    - bootgate-retry.timer
-    - bootgate-rerun.path
-    - bootgate-watch.timer
-  ignore_errors: "{{ ansible_check_mode }}"
+    # Outside boot the gate uses the short wait and can never power-cycle (it checks
+    # `systemctl is-system-running`), so this cannot reboot the host. A no-op once it has passed:
+    # the unit stays active (RemainAfterExit). If the drive is not verified, the run fails here.
+    - name: Run the gate now so its state is current
+      ansible.builtin.systemd_service:
+        name: bootgate.service
+        state: started
+      ignore_errors: "{{ ansible_check_mode }}"
+  always:
+    - name: Resume the watcher and the retries
+      ansible.builtin.import_tasks: resume.yml

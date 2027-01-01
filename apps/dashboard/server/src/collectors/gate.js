@@ -1,8 +1,8 @@
-// Boot gate (CONTRACTS §3, contracts 1 and 2): /var/lib/bootgate/{status,attempts,history.jsonl,media-stopped}
-// plus the retry timer's next elapse. Read-only; the only write the dashboard ever makes for the gate is the
-// re-run trigger (actions.js).
+// Boot gate (CONTRACTS §3, contracts 1 and 2): /var/lib/bootgate/{status,attempts,history.jsonl}, the markers
+// media-stopped and docker-start-pending, and the retry timer's next elapse. Read-only; the only write the
+// dashboard ever makes for the gate is the re-run trigger (actions.js).
 import path from 'node:path';
-import { exists, readJsonlTail, readText } from '../util/fsx.js';
+import { readJsonlTail, readText } from '../util/fsx.js';
 import { parseKeyValues } from '../util/run.js';
 import { localMonth, monotonicNowUs, parseTimespanUs, shortDateTime, shortTime } from '../util/time.js';
 
@@ -13,8 +13,28 @@ const PROBLEM_EVENTS = new Set(['fail', 'media-lost', 'powercycle', 'repair']);
 
 export const normBootId = (id) => (typeof id === 'string' ? id.replace(/-/g, '').toLowerCase() : '');
 
-function readStatus(dir) {
-  const raw = readText(path.join(dir, 'status'));
+// CONTRACTS §3, reader rule: a copy in the run-state directory exists only while the disk refused the value, and wins.
+const readKept = (cfg, name) => readAny(path.join(cfg.gateRunStateDir, name));
+const readStored = (cfg, name) => readAny(path.join(cfg.gateDir, name));
+
+// null when missing; '' when it is a directory: never "ok". Other errors (EACCES, EIO) propagate.
+function readAny(file) {
+  try {
+    return readText(file);
+  } catch (err) {
+    if (err.code === 'EISDIR') return '';
+    throw err;
+  }
+}
+
+// A marker is set when it exists; an empty run-state copy means "removed".
+function marked(cfg, name) {
+  const kept = readKept(cfg, name);
+  return kept === null ? readStored(cfg, name) !== null : kept.trim() !== '';
+}
+
+function readStatus(cfg) {
+  const raw = readKept(cfg, 'status') ?? readStored(cfg, 'status');
   if (raw === null) return 'unknown';
   const s = raw.trim();
   return GATE_STATUSES.includes(s) ? s : 'unknown';
@@ -124,9 +144,10 @@ function lineFor({ status, since, lastPass, heldCount, retryMinutes, mountPath, 
 
 export function collectGate({ cfg, timeZone, now = Date.now(), currentBootId, nextRetryAt = null, heldCount = 0 }) {
   const dir = cfg.gateDir;
-  const status = readStatus(dir);
+  const status = readStatus(cfg);
   const attempts = readAttempts(dir);
-  const mediaStopped = exists(path.join(dir, 'media-stopped'));
+  const mediaStopped = marked(cfg, 'media-stopped');
+  const restartPending = mediaStopped || marked(cfg, 'docker-start-pending');
   const events = readJsonlTail(path.join(dir, 'history.jsonl'), { maxLines: 300 }).map(cleanEvent).filter(Boolean);
   events.sort((a, b) => (a.ts < b.ts ? -1 : 1));
   const start = status === 'ok' ? null : incidentStart(events);
@@ -134,7 +155,7 @@ export function collectGate({ cfg, timeZone, now = Date.now(), currentBootId, ne
   const powercycled =
     status === 'failed' && start ? events.some((e) => e.event === 'powercycle' && e.ts >= start.ts) : false;
   const retrying = status === 'failed' || status === 'media-lost' || status === 'waiting';
-  const canRerun = retrying || (status === 'ok' && mediaStopped);
+  const canRerun = retrying || (status === 'ok' && restartPending);
   return {
     status,
     line: lineFor(
@@ -159,7 +180,7 @@ export function collectGate({ cfg, timeZone, now = Date.now(), currentBootId, ne
 }
 
 export function readGateStatus(cfg) {
-  return { status: readStatus(cfg.gateDir), mediaStopped: exists(path.join(cfg.gateDir, 'media-stopped')) };
+  return { status: readStatus(cfg), restartPending: marked(cfg, 'media-stopped') || marked(cfg, 'docker-start-pending') };
 }
 
 export function readBootId(cfg) {

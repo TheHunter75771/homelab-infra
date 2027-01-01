@@ -1,6 +1,7 @@
 # Managed by Ansible (role bootgate). Do not edit by hand.
 # Started by bootgate-retry.timer and by bootgate-rerun.path (touch {{ bootgate_run_dir }}/rerun).
-# Acts only when the gate status is failed or media-lost. NEVER reboots.
+# Acts when the gate status is failed or media-lost, or when a restart of Docker or the media apps
+# is unfinished. NEVER reboots.
 [Unit]
 Description=Boot gate: retry a failed or lost media drive (never reboots)
 After=bootgate.service
@@ -9,8 +10,12 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
-# Consume the trigger before anything can fail, so the path unit can never loop on it.
-ExecStartPre=-/usr/bin/rm -f {{ bootgate_run_dir }}/rerun
+# Consume the trigger, whatever kind of entry it is, before anything can fail (never follows a symlink).
+# If it can't be removed, pause: the path unit starts this service again as soon as it is done, and
+# that must not become a busy loop. A request made during a run is served right after it.
+ExecStartPre=-/bin/sh -c 'rm -rf --one-file-system -- {{ bootgate_run_dir }}/rerun || exec sleep 60'
 ExecStart={{ bootgate_script }} check --retry
-TimeoutStartSec=20min
+# Above the sum of its own limits (about 53 min), waiting up to 10 min (twice) for a watcher run and
+# the pause included.
+TimeoutStartSec=60min
 SyslogIdentifier=bootgate

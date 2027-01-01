@@ -1,0 +1,42 @@
+---
+# Runs in an always: section, so also after a failed task: then it starts whatever is installed again,
+# and the play still fails with the original error.
+- name: See which of the gate's timers and paths are installed now
+  ansible.builtin.stat:
+    path: "{{ bootgate_unit_dir }}/{{ item }}"
+  loop: "{{ bootgate_triggers }}"
+  register: bootgate_installed
+
+- name: Enable the retry timer, the re-run path and the drop-out watcher
+  ansible.builtin.systemd_service:
+    name: "{{ item.item }}"
+    enabled: true
+    daemon_reload: true # a failed play never reached its handler
+  loop: "{{ bootgate_installed.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.stat.exists
+
+- name: Start the retry timer, the re-run path and the drop-out watcher
+  ansible.builtin.systemd_service:
+    name: "{{ item.item }}"
+    state: started
+  loop: "{{ bootgate_installed.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.stat.exists
+  register: bootgate_resumed
+  # A change only if it was not running before the pause.
+  changed_when: bootgate_resumed is changed and item.item not in bootgate_were_running
+  vars:
+    bootgate_were_running: >-
+      {{ (bootgate_paused | default({})).results | default([]) | selectattr('status', 'defined')
+         | selectattr('status.ActiveState', 'defined') | selectattr('status.ActiveState', 'equalto', 'active')
+         | map(attribute='item') | list }}
+
+- name: Cancel the automatic resume
+  ansible.builtin.command: # noqa: command-instead-of-module (a transient unit; the module fails when it is absent)
+    argv: [systemctl, stop, "{{ bootgate_resume_unit }}.timer"]
+  register: bootgate_resume_cancelled
+  changed_when: false
+  failed_when: bootgate_resume_cancelled.rc not in [0, 5]

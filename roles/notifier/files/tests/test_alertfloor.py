@@ -62,7 +62,9 @@ class Harness(unittest.TestCase):
             os.environ,
             {
                 "HOMELAB_ALERTFLOOR_STATE": str(root / "af/state.json"),
+                "HOMELAB_ALERTFLOOR_RUN_STATE": str(root / "run/af/state.json"),
                 "HOMELAB_ALERTFLOOR_BOOTGATE_STATUS": str(self.gate),
+                "HOMELAB_ALERTFLOOR_BOOTGATE_RUN_STATUS": str(root / "run-status"),
             },
         )
         self.env.start()
@@ -848,6 +850,49 @@ class GateGuard(Harness):
             self.check([ctr(status="exited")])
         self.assertEqual(self.notify.pushes, [])
         self.assertEqual(self.windows, [], "docker must not even be queried")
+
+    def test_run_state_status_wins_when_it_exists(self):
+        """CONTRACTS §3, reader rule: the disk copy can be outdated on a read-only disk."""
+        run_status = self.gate.parent / "run-status"
+        down = [ctr(status="exited", exit_code=1)]
+        run_status.write_text("media-lost\n")
+        self.assertEqual(self.check(down), [])
+        self.gate.write_text("failed\n")
+        run_status.write_text("ok\n")
+        self.assertEqual(self.check(down), ["jellyfin is down"])
+        run_status.unlink()
+        self.assertEqual(self.check([ctr()]), ["jellyfin is down"], "without it the disk copy counts")
+
+    def test_unreadable_status_counts_as_not_ok(self):
+        run_status = self.gate.parent / "run-status"
+        for path in (run_status, self.gate):
+            path.unlink(missing_ok=True)
+            path.write_bytes(b"\xff\xfe")
+            self.assertEqual(self.check([ctr(status="exited")]), [])
+            path.unlink()
+            path.mkdir()
+            self.assertEqual(self.check([ctr(status="exited")]), [])
+            path.rmdir()
+        self.assertEqual(self.windows, [])
+
+    def test_unwritable_state_does_not_repeat_a_push(self):
+        state = self.gate.parent / "af"
+        kept = self.gate.parent / "run/af/state.json"
+        down = [ctr(status="exited", exit_code=1)]
+        self.assertEqual(self.check([ctr()]), [])
+        saved = (state / "state.json").read_text()
+        (state / "state.json").unlink()
+        state.rmdir()
+        state.write_text("")  # a file in its place: nothing can be stored there
+        self.assertEqual(self.check(down), ["jellyfin is down"])
+        self.assertEqual(self.check(down), ["jellyfin is down"])
+        self.assertEqual(kept.parent.stat().st_mode & 0o777, 0o700)
+        state.unlink()
+        state.mkdir()
+        (state / "state.json").write_text(saved)  # writable again, with the outdated state
+        self.assertEqual(self.check(down), ["jellyfin is down"])
+        self.assertFalse(kept.exists(), "stored on the disk again")
+        self.assertEqual(self.check(down), ["jellyfin is down"])
 
     def test_missing_gate_status_skips(self):
         self.gate.unlink()

@@ -1,0 +1,50 @@
+---
+# Stop starting watcher and retry runs, then wait for a run in progress, so no run ever sees a half
+# updated script, settings and units. tasks/resume.yml undoes it, also when the play fails.
+# Safe on a first install (nothing to stop yet) and in check mode (nothing is stopped).
+- name: See which of the gate's timers and paths are installed
+  ansible.builtin.stat:
+    path: "{{ bootgate_unit_dir }}/{{ item }}"
+  loop: "{{ bootgate_triggers }}"
+  register: bootgate_installed
+
+- name: Pause the watcher and the retries
+  when: bootgate_pausable | length > 0
+  vars:
+    bootgate_pausable: >-
+      {{ bootgate_installed.results | selectattr('stat.exists') | map(attribute='item') | list }}
+  block:
+    # The safety net for a play that never reaches resume.yml (lost connection, Ctrl-C): systemd
+    # itself starts them again. A leftover of an earlier interrupted play is replaced.
+    - name: Remove an old automatic resume
+      ansible.builtin.command: # noqa: command-instead-of-module (a transient unit; the module fails when it is absent)
+        argv: [systemctl, stop, "{{ bootgate_resume_unit }}.timer"]
+      register: bootgate_resume_old
+      changed_when: false
+      failed_when: bootgate_resume_old.rc not in [0, 5]
+
+    - name: Have systemd resume them by itself if this play is cut off
+      ansible.builtin.command:
+        argv: >-
+          {{ ['systemd-run', '--quiet', '--collect', '--unit=' ~ bootgate_resume_unit,
+              '--on-active=' ~ bootgate_resume_after_seconds, 'systemctl', 'start'] + bootgate_pausable }}
+      changed_when: false
+
+    # Not reported as a change: they are started again below, and whatever that changes is reported.
+    - name: Stop the timers and the re-run path
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: stopped
+      loop: "{{ bootgate_pausable }}"
+      register: bootgate_paused
+      changed_when: false
+
+    - name: Wait for a watcher or retry run in progress
+      ansible.builtin.command:
+        argv: [systemctl, show, --property=ActiveState, --value, bootgate-watch.service, bootgate-retry.service]
+      register: bootgate_running
+      changed_when: false
+      until: bootgate_running.stdout_lines | select | reject('in', ['inactive', 'failed']) | list | length == 0
+      retries: "{{ (bootgate_pause_wait_seconds | int / bootgate_pause_poll_seconds | int) | round(0, 'ceil') | int }}"
+      delay: "{{ bootgate_pause_poll_seconds }}"
+      when: not ansible_check_mode

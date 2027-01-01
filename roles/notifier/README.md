@@ -14,7 +14,7 @@ alerts still work while the boot gate holds Docker down.
 | `/etc/homelab/rehearsal` | present only while `rehearsal: true` |
 | `/var/lib/homelab-notify/` | 0755: `history.jsonl` (0644, read by the dashboard) and the dedupe state `dedupe.json` + `.lock` (0600) |
 | `/usr/local/sbin/homelab-alertfloor` + `homelab-alertfloor.{service,timer}` | alert floor, every 2 min (system Python, stdlib only) |
-| `/var/lib/homelab-alertfloor/state.json` | alert floor memory (0700) |
+| `/var/lib/homelab-alertfloor/state.json` | alert floor memory (0700). While the disk refuses it: `/run/homelab-alertfloor/state.json` |
 
 ## homelab-notify
 `homelab-notify --title T --body B [--tag TAG] [--test]`
@@ -33,6 +33,8 @@ alerts still work while the boot gate holds Docker down.
     failed. That send is in the history, so the next alert on the tag must not be hidden.
   - Other tags are untouched. The clear and the new entry are one atomic write of the 0600
     dedupe state.
+  - If the state can't be locked, read or written (full or read-only disk), it logs a warning and
+    sends without dedupe. An outdated entry is removed if it can be.
   - A duplicate is suppressed (exit 0) before the subscriptions are even looked at.
 - **Rehearsal** (`/etc/homelab/rehearsal` exists): the title gets a `[REHEARSAL] ` prefix and
   only subscriptions with `label == "test"` receive it. **`--test`** applies the same `test`
@@ -72,7 +74,7 @@ alerts still work while the boot gate holds Docker down.
   status only, never the exception text (which embeds the endpoint).
 
 ## Alert floor
-Runs every 2 min, and only while `/var/lib/bootgate/status` is `ok` (otherwise the gate alerts
+Runs every 2 min, and only while the boot gate status is `ok` (CONTRACTS §3, reader rule) (otherwise the gate alerts
 for itself). It watches every container labelled `homelab.watch=true` and pushes **once per
 incident**, then "`<name>` recovered" when the incident clears:
 - health `unhealthy` on 2 consecutive checks (counted only while the container is running);

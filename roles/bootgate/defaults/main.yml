@@ -16,6 +16,13 @@ bootgate_sentinel_name: .homelab-media-sentinel
 bootgate_mount_unit: "{{ media_mount | regex_replace('^/', '') | replace('/', '-') }}.mount"
 bootgate_media_compose: "{{ homelab_stacks_dir }}/media/compose.yaml"
 bootgate_notify_cmd: /usr/local/bin/homelab-notify
+bootgate_unit_dir: /etc/systemd/system
+# What starts watcher and retry runs. Paused while the gate is updated (tasks/pause.yml, resume.yml).
+bootgate_triggers:
+  - bootgate-retry.timer
+  - bootgate-rerun.path
+  - bootgate-watch.timer
+bootgate_resume_unit: bootgate-resume
 
 # Tuning.
 bootgate_retry_wait_seconds: 30      # device wait for --retry and for any non-boot run
@@ -23,8 +30,15 @@ bootgate_rebind_wait_seconds: 90     # device wait after a USB re-bind (enumerat
 bootgate_rtcwake_seconds: 60         # power-off time for bootgate_powercycle_method=rtcwake
 bootgate_fsck_timeout_seconds: 900   # fsck -n is diagnostics only; cap it
 bootgate_watch_interval_seconds: 60
-# bootgate.service TimeoutStartSec = wait + this (repair ladder, fsck -n, power-cycle grace).
-bootgate_timeout_margin_seconds: 2700
+# bootgate.service TimeoutStartSec = wait + this (repair ladder, fsck -n, power-cycle grace, and
+# waiting for a retry or watcher run that holds the lock).
+bootgate_timeout_margin_seconds: 3600
+
+# During a deploy: how long to wait for a watcher or retry run in progress before the play stops with an
+# error, and when systemd starts the timers again by itself if the play was cut off.
+bootgate_pause_wait_seconds: 1200
+bootgate_pause_poll_seconds: 5
+bootgate_resume_after_seconds: 5400
 
 # Docker drop-ins from the old setup that bypassed the gate (RequiresMountsFor=/media).
 bootgate_legacy_dropins:

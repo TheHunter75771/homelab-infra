@@ -1,0 +1,146 @@
+---
+# Offline test of how role bootgate pauses the gate's timers during a deploy (tasks/pause.yml and
+# resume.yml), with a stub systemctl and systemd-run (tests/bin). No root, no host, nothing real touched.
+#   .venv/bin/ansible-playbook -i localhost, -c local roles/bootgate/tests/test_deploy.yml </dev/null 2>&1 | cat
+# CI runs it once more with --check.
+- name: Role bootgate pauses its timers while it updates the gate
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - ../defaults/main.yml
+  vars:
+    media_mount: /media
+    homelab_stacks_dir: /srv/homelab/stacks
+    deploy_dir: "{{ deploy_tmp.path }}/case"
+    stops: [stop bootgate-retry.timer, stop bootgate-rerun.path, stop bootgate-watch.timer]
+    starts: [start bootgate-retry.timer, start bootgate-rerun.path, start bootgate-watch.timer]
+  tasks:
+    - name: A scratch directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: bootgate-deploy-
+      register: deploy_tmp
+      check_mode: false
+
+    # Block vars: above vars_files (the role defaults).
+    - name: All the cases, then clean up
+      vars:
+        bootgate_unit_dir: "{{ deploy_dir }}/units"
+        bootgate_pause_wait_seconds: 3
+        bootgate_pause_poll_seconds: 1
+      environment:
+        PATH: "{{ playbook_dir }}/bin:{{ lookup('ansible.builtin.env', 'PATH') }}"
+        BOOTGATE_TEST_DIR: "{{ deploy_dir }}"
+      block:
+        - name: The role installs everything between pause and resume
+          vars:
+            role_tasks: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../tasks/main.yml') | from_yaml }}"
+            update: "{{ role_tasks | selectattr('always', 'defined') | first }}"
+            outside: "{{ role_tasks | rejectattr('always', 'defined') | list | to_json }}"
+          ansible.builtin.assert:
+            that:
+              - update.block[0]['ansible.builtin.import_tasks'] == 'pause.yml'
+              - update.always[0]['ansible.builtin.import_tasks'] == 'resume.yml'
+              - "'bootgate_script' in update.block | to_json and 'bootgate_script' not in outside"
+              - "'bootgate_unit_dir' in update.block | to_json and 'bootgate_unit_dir' not in outside"
+            quiet: true
+
+        - name: Case 1, everything runs and a watcher run is in progress
+          ansible.builtin.include_tasks: deploy_case.yml
+          vars: { deploy_units: "{{ bootgate_triggers }}", deploy_active: "{{ bootgate_triggers }}", deploy_busy: 2 }
+
+        - name: Paused, waited, updated, resumed, and not reported as a change
+          vars:
+            call_order: "{{ deploy_calls | reject('equalto', 'daemon-reload') | list }}"
+          ansible.builtin.assert:
+            that:
+              - not deploy_failed
+              - >-
+                call_order == ['stop bootgate-resume.timer',
+                'systemd-run systemctl start ' ~ bootgate_triggers | join(' ')] + stops
+                + ['wait busy=1', 'wait busy=0', 'wait busy=0', 'update'] + starts + ['stop bootgate-resume.timer']
+              - deploy_world.active | sort == bootgate_triggers | sort
+              - not deploy_changed
+            fail_msg: "{{ call_order }}"
+            quiet: true
+          when: not ansible_check_mode
+
+        - name: Nothing is touched in check mode
+          ansible.builtin.assert:
+            that:
+              - not deploy_failed
+              - deploy_calls == []
+              - deploy_world.active == bootgate_triggers
+            fail_msg: "{{ deploy_calls }}"
+            quiet: true
+          when: ansible_check_mode
+
+        - name: Case 2, a first install
+          ansible.builtin.include_tasks: deploy_case.yml
+          vars: { deploy_units: [], deploy_active: [] }
+
+        - name: Nothing to pause, all enabled and started, reported as a change
+          ansible.builtin.assert:
+            that:
+              - not deploy_failed
+              - deploy_calls | select('match', '(stop bootgate-(retry|rerun|watch)|systemd-run|wait)') | list == []
+              - deploy_world.active | sort == bootgate_triggers | sort
+              - deploy_world.enabled | sort == bootgate_triggers | sort
+              - deploy_changed
+            fail_msg: "{{ deploy_calls }}"
+            quiet: true
+          when: not ansible_check_mode
+
+        - name: A first install in check mode fails nowhere
+          ansible.builtin.assert:
+            that:
+              - not deploy_failed
+              - deploy_calls == []
+            quiet: true
+          when: ansible_check_mode
+
+        - name: The cases that need real runs
+          when: not ansible_check_mode
+          block:
+            - name: Case 3, the update fails
+              ansible.builtin.include_tasks: deploy_case.yml
+              vars: { deploy_units: "{{ bootgate_triggers }}", deploy_active: "{{ bootgate_triggers }}", deploy_fail: true }
+
+            - name: Resumed, and the play still fails
+              ansible.builtin.assert:
+                that:
+                  - deploy_failed
+                  - deploy_world.active | sort == bootgate_triggers | sort
+                quiet: true
+
+            - name: Case 4, a run that does not end in time
+              ansible.builtin.include_tasks: deploy_case.yml
+              vars: { deploy_units: "{{ bootgate_triggers }}", deploy_active: "{{ bootgate_triggers }}", deploy_busy: 99 }
+
+            - name: Nothing was installed over it, resumed, and the play fails
+              ansible.builtin.assert:
+                that:
+                  - deploy_failed
+                  - "'update' not in deploy_calls"
+                  - deploy_world.active | sort == bootgate_triggers | sort
+                quiet: true
+
+            - name: Case 5, after a play that was cut off (timers stopped, its automatic resume still waiting)
+              ansible.builtin.include_tasks: deploy_case.yml
+              vars: { deploy_units: "{{ bootgate_triggers }}", deploy_active: [bootgate-resume.timer] }
+
+            - name: Everything runs again, reported as a change
+              ansible.builtin.assert:
+                that:
+                  - not deploy_failed
+                  - deploy_world.active | sort == bootgate_triggers | sort
+                  - deploy_changed
+                fail_msg: "{{ deploy_calls }}"
+                quiet: true
+      always:
+        - name: Remove the scratch directory
+          ansible.builtin.file:
+            path: "{{ deploy_tmp.path }}"
+            state: absent
+          check_mode: false

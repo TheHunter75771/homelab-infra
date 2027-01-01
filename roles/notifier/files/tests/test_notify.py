@@ -115,6 +115,61 @@ class NotifyCase(unittest.TestCase):
         return hn.main(list(argv), sender=sender or StubSender(), unsubscribe=unsubscribe or self.unsub, now=now)
 
 
+class UnusableState(NotifyCase):
+    """A push matters more than its dedupe: whatever is wrong with the state, it is sent."""
+
+    def setUp(self):
+        super().setUp()
+        self.write_subs([sub("a")])
+
+    def send(self, title="Media drive lost", **kw):
+        sender = StubSender(**kw)
+        return self.run_cli("--tag", "t", "--title", title, "--body", "B", sender=sender), sender.names
+
+    def read_only(self):
+        """Everything below the state directory refuses writes, as on a read-only disk."""
+        real = os.open
+
+        def guarded(path, flags, *a, **kw):
+            if str(path).startswith(str(self.state)) and flags & (os.O_WRONLY | os.O_RDWR):
+                raise OSError(30, "Read-only file system")
+            return real(path, flags, *a, **kw)
+
+        patcher = mock.patch.object(hn.os, "open", side_effect=guarded)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return patcher
+
+    def test_read_only_disk_sends_without_dedupe(self):
+        self.assertEqual(self.send(), (0, ["a"]))
+        self.assertEqual(self.send(), (0, []), "a normal duplicate")
+        self.read_only()
+        self.assertEqual(self.send(), (0, ["a"]))
+        self.assertEqual(self.send(), (0, ["a"]))
+        self.assertIn("without dedupe", self.err.getvalue())
+
+    def test_failed_delivery_is_still_reported(self):
+        self.read_only()
+        self.assertEqual(self.send(statuses={"a": 500})[0], 1)
+
+    def test_state_directory_cannot_be_created(self):
+        self.state.write_text("")
+        self.assertEqual(self.send(), (0, ["a"]))
+
+    def test_unreadable_dedupe_state_is_replaced(self):
+        self.state.mkdir()
+        for content in (b"{broken", b"\xff\xfe"):
+            (self.state / "dedupe.json").write_bytes(content)
+            self.assertEqual(self.send(), (0, ["a"]))
+            self.assertEqual(self.send(), (0, []), "dedupe works again")
+
+    def test_full_disk_does_not_leave_an_outdated_entry(self):
+        self.assertEqual(self.send(), (0, ["a"]))
+        with mock.patch.object(hn, "write_file", side_effect=OSError(28, "No space left on device")):
+            self.assertEqual(self.send("Media drive back"), (0, ["a"]))
+        self.assertEqual(self.send(), (0, ["a"]), "the second loss is a new alert")
+
+
 class Delivery(NotifyCase):
     def test_sends_to_every_subscription(self):
         self.write_subs([sub("a"), sub("b", "tablet")])

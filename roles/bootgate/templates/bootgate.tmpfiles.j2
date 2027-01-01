@@ -1,2 +1,3 @@
-# Managed by Ansible (role bootgate). Contract 2: the re-run trigger directory.
+# Managed by Ansible (role bootgate). Contract 2: the re-run trigger directory, for the trigger only.
+# The gate keeps its own runtime state in /run/bootgate-state, which it creates as root.
 d {{ bootgate_run_dir }} 0770 root {{ bootgate_group }} -

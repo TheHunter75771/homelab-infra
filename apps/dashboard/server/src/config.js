@@ -16,6 +16,7 @@ export const ENV_KEYS = {
   DASHBOARD_WEB_DIR: ['webDir'],
   DASHBOARD_DOCKERCTL_SOCKET: ['helperSocket'],
   DASHBOARD_BOOTGATE_DIR: ['gateDir'],
+  DASHBOARD_BOOTGATE_RUN_STATE_DIR: ['gateRunStateDir'],
   DASHBOARD_BOOTGATE_RERUN: ['gateRerunFile'],
   DASHBOARD_BOOTGATE_RETRY_TIMER: ['gateRetryTimer'],
   DASHBOARD_BOOTGATE_RETRY_MINUTES: ['gateRetryMinutes', 'int'],
@@ -52,6 +53,7 @@ export const DEFAULTS = Object.freeze({
   procDir: '/proc',
   helperSocket: '/run/homelab-dockerctl.sock',
   gateDir: '/var/lib/bootgate',
+  gateRunStateDir: '/run/bootgate-state',
   gateRerunFile: '/run/bootgate/rerun',
   gateRetryTimer: 'bootgate-retry.timer',
   gateRetryService: undefined, // the timer's service: bootgate-retry.service
@@ -92,6 +94,7 @@ export const CONFIG_KEYS = {
   proc_dir: 'procDir',
   helper_socket: 'helperSocket',
   gate_dir: 'gateDir',
+  gate_run_state_dir: 'gateRunStateDir',
   gate_rerun_file: 'gateRerunFile',
   gate_retry_timer: 'gateRetryTimer',
   gate_retry_service: 'gateRetryService',
@@ -115,7 +118,7 @@ const intIn = (lo, hi) => (v) => Number.isInteger(v) && v >= lo && v <= hi;
 const str = (max = 256) => (v) => typeof v === 'string' && v.length > 0 && v.length <= max;
 const PATH_KEYS = [
   'webDir', 'stateDir', 'pushDir', 'dataDir', 'mediaMount', 'rootPath', 'procDir', 'helperSocket', 'gateDir',
-  'gateRerunFile', 'rebootRequiredFile', 'backupStatusFile', 'notifyHistoryFile', 'rehearsalFlag', 'timezoneFile',
+  'gateRunStateDir', 'gateRerunFile', 'rebootRequiredFile', 'backupStatusFile', 'notifyHistoryFile', 'rehearsalFlag', 'timezoneFile',
 ];
 // camelCase key -> [check, what it must be]
 const CHECKS = {
