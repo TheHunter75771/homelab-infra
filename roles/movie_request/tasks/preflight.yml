@@ -2,7 +2,7 @@
 - name: Preflight | where it listens and where Jellyseerr is
   ansible.builtin.assert:
     that:
-      # Exactly 127.0.0.1: role tailscale_serve proxies 8448 to http://127.0.0.1:5056 only.
+      # Exactly 127.0.0.1: role tailscale_serve proxies 8449 to http://127.0.0.1:5056 only.
       - movie_request_listen_host == '127.0.0.1'
       - movie_request_port | string is match('^[0-9]{1,5}$')
       - movie_request_port | int > 1023 and movie_request_port | int < 65536
@@ -16,7 +16,7 @@
         | select('match', '^172[.](1[6-9]|2[0-9]|3[01])[.][0-9]{1,3}[.][0-9]{1,3}/(1[2-9]|2[0-9]|3[0-2])$')
         | list | length == movie_request_ip_allow | length - 1
     fail_msg: >-
-      movie_request_listen_host must be exactly 127.0.0.1 (tailscale serve proxies 8448 there),
+      movie_request_listen_host must be exactly 127.0.0.1 (tailscale serve proxies 8449 there),
       movie_request_port an unprivileged port other than Jellyseerr's 5055, movie_request_seerr_url
       http://127.0.0.1:<port>, and movie_request_ip_allow localhost followed only by networks inside 172.16.0.0/12.
     quiet: true

@@ -9,7 +9,7 @@
 #         /lidarr                                    (CONTRACTS §16, admins only like the rest of 8444)
 #   8445  /                                          Household Calendar (role calendar, CONTRACTS §13), its own origin
 #   8447  /                                          Navidrome (music, CONTRACTS §16), its own origin
-#   8448  /                                          Movie requests (role movie_request, CONTRACTS §19), its own origin
+#   8449  /                                          Movie requests (role movie_request, CONTRACTS §19), its own origin
 # No UFW rule for any of these ports: serve listeners belong to tailscaled (ADR 0015).
 #
 # `tailscale serve` STRIPS the mount path before proxying (ipn/ipnlocal/serve.go: http.StripPrefix),
@@ -28,7 +28,7 @@ tailscale_serve_handlers:
   - { port: 8444, mount: /lidarr, backend: "http://127.0.0.1:8686/lidarr" }     # Lidarr (CONTRACTS §16)
   - { port: 8445, mount: /, backend: "http://127.0.0.1:5232" }                   # Household Calendar (Radicale host service, CONTRACTS §13)
   - { port: 8447, mount: /, backend: "http://127.0.0.1:4533" }                   # Navidrome (music, CONTRACTS §16)
-  - { port: 8448, mount: /, backend: "http://127.0.0.1:5056" }                   # Movie requests (host service, CONTRACTS §19)
+  - { port: 8449, mount: /, backend: "http://127.0.0.1:5056" }                   # Movie requests (host service, CONTRACTS §19)
 
 # ADR 0015 guard, checked before anything is applied: the dashboard's port carries exactly one
 # handler, `/` to the dashboard. An app added to this port would share the dashboard's origin.

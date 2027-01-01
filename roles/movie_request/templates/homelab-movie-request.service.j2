@@ -1,6 +1,6 @@
 # {{ ansible_managed }}
 # movie-request (docs/CONTRACTS.md §19): movie requests from a phone Shortcut, filed in Jellyseerr as whoever
-# tailscale serve says is calling. On loopback only (tailscale serve publishes it on 8448). A host service, outside
+# tailscale serve says is calling. On loopback only (tailscale serve publishes it on 8449). A host service, outside
 # Docker: no ordering on docker.service or bootgate.service, on purpose. With Jellyseerr down it keeps answering,
 # with a "try again later" message.
 # It requires the local-access guard (§19.4): if the guard can't load, the app doesn't run.

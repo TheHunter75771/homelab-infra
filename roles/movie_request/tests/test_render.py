@@ -202,17 +202,17 @@ class Rendered(unittest.TestCase):
     # --- exposure: tailscale serve and the tailnet policy ----------------------------------------------
     def test_the_serve_handler(self) -> None:
         serve = rr.yaml.safe_load((rr.REPO / "roles/tailscale_serve/defaults/main.yml").read_text())
-        mine = [h for h in serve["tailscale_serve_handlers"] if h["port"] == 8448]
-        self.assertEqual(mine, [{"port": 8448, "mount": "/", "backend": "http://127.0.0.1:5056"}])
+        mine = [h for h in serve["tailscale_serve_handlers"] if h["port"] == 8449]
+        self.assertEqual(mine, [{"port": 8449, "mount": "/", "backend": "http://127.0.0.1:5056"}])
 
     def test_the_policy_lets_household_and_nobody_tagged_in(self) -> None:
         text = (rr.REPO / "tailscale/policy.example.hujson").read_text()
         household = next(line for line in text.splitlines() if '"src": ["group:household"]' in line)
-        self.assertIn('"tcp:8448"', household)
+        self.assertIn('"tcp:8449"', household)
         for tag in ("tag:edge", "tag:kiosk"):
             block = text.split(f'"src": "{tag}"', 1)[1].split("}", 1)[0]
             with self.subTest(tag=tag):
-                self.assertIn("tag:server:8448", block.split('"deny"', 1)[1])
+                self.assertIn("tag:server:8449", block.split('"deny"', 1)[1])
 
     def test_site_runs_it_after_stacks_and_before_serve(self) -> None:
         roles = [r["role"] for r in rr.yaml.safe_load((rr.REPO / "playbooks/site.yml").read_text())[0]["roles"]]

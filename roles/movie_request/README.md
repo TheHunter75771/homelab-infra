@@ -8,11 +8,11 @@ calling (`Tailscale-User-Login`), and the relay files the request in Jellyseerr 
 user (`X-API-User`), with their permissions, auto-approve setting and quota. A login that isn't in
 `movie_request_users` gets a 403, and so does every tagged device.
 
-The relay listens on `127.0.0.1:5056` only. `tailscale_serve` publishes it on `https://<node>:8448/` (its own
+The relay listens on `127.0.0.1:5056` only. `tailscale_serve` publishes it on `https://<node>:8449/` (its own
 origin, §19.3). Nothing in this role touches Docker or the boot gate.
 
 **Deploy only with `playbooks/movie-request.yml`** (§19.6). It doesn't run `tailscale_serve`, because the
-committed serve role resets the whole serve config on drift. The 8448 handler is added through the live
+committed serve role resets the whole serve config on drift. The 8449 handler is added through the live
 safe-apply serve role, as in §16.1. The setup steps are in `docs/runbooks/movie-requests.md`.
 
 ## Installed

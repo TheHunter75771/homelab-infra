@@ -35,10 +35,10 @@
           - >-
             tailscale_serve_desired.TCP
             == {'443': {'HTTPS': true}, '8443': {'HTTPS': true}, '8444': {'HTTPS': true}, '8445': {'HTTPS': true},
-                '8447': {'HTTPS': true}, '8448': {'HTTPS': true}}
+                '8447': {'HTTPS': true}, '8449': {'HTTPS': true}}
           - >-
             web.keys() | sort
-            == [node ~ ':443', node ~ ':8443', node ~ ':8444', node ~ ':8445', node ~ ':8447', node ~ ':8448']
+            == [node ~ ':443', node ~ ':8443', node ~ ':8444', node ~ ':8445', node ~ ':8447', node ~ ':8449']
           - >-
             web[node ~ ':443'] == {'Handlers': {'/': {'Proxy': 'http://127.0.0.1:8085'}}}
           - >-
@@ -52,7 +52,7 @@
             web[node ~ ':8447'] == {'Handlers': {'/': {'Proxy': 'http://127.0.0.1:4533'}}}
           # Movie requests (CONTRACTS §19): its own origin, `/` only, to the relay on loopback.
           - >-
-            web[node ~ ':8448'] == {'Handlers': {'/': {'Proxy': 'http://127.0.0.1:5056'}}}
+            web[node ~ ':8449'] == {'Handlers': {'/': {'Proxy': 'http://127.0.0.1:5056'}}}
           # Serve strips the mount, so no path-based backend may be a bare host:port.
           - >-
             web[node ~ ':8444'].Handlers | dict2items
@@ -78,13 +78,13 @@
             "/sabnzbd": {"Proxy": "http://127.0.0.1:8080/sabnzbd"}, "/sonarr": {"Proxy": "http://127.0.0.1:8989/sonarr"},
             "/radarr": {"Proxy": "http://127.0.0.1:7878/radarr"}, "/prowlarr": {"Proxy": "http://127.0.0.1:9696/prowlarr"},
             "/lidarr": {"Proxy": "http://127.0.0.1:8686/lidarr"}}},
-            "{{ node }}:8448": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:5056"}}},
+            "{{ node }}:8449": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:5056"}}},
             "{{ node }}:8447": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:4533"}}},
             "{{ node }}:8445": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:5232"}}},
             "{{ node }}:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8085"}}},
             "{{ node }}:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:5055"}}}},
             "TCP": {"8447": {"HTTPS": true}, "8444": {"HTTPS": true}, "8445": {"HTTPS": true}, "443": {"HTTPS": true},
-            "8448": {"HTTPS": true}, "8443": {"HTTPS": true}}}
+            "8449": {"HTTPS": true}, "8443": {"HTTPS": true}}}
           want: false
         - { name: "empty serve config", json: "{}", want: true }
         - { name: "pre-ADR-0015 layout (apps on 443)", json: "{{ fixture_before }}", want: true }
@@ -105,10 +105,10 @@
                | to_json }}
           want: true
         # The live state before CONTRACTS §19: no movie-request origin. The deploy must add it.
-        - name: "pre-movie-request layout (no 8448)"
+        - name: "pre-movie-request layout (no 8449)"
           json: >-
-            {{ {'TCP': (fixture_adr0015 | from_json).TCP | dict2items | rejectattr('key', 'equalto', '8448') | items2dict,
-                'Web': (fixture_adr0015 | from_json).Web | dict2items | rejectattr('key', 'equalto', node ~ ':8448') | items2dict}
+            {{ {'TCP': (fixture_adr0015 | from_json).TCP | dict2items | rejectattr('key', 'equalto', '8449') | items2dict,
+                'Web': (fixture_adr0015 | from_json).Web | dict2items | rejectattr('key', 'equalto', node ~ ':8449') | items2dict}
                | to_json }}
           want: true
         - name: "funnel switched on"
