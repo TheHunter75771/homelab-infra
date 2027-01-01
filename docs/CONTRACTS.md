@@ -3380,6 +3380,10 @@ Noah's ask: control the lights and plug from his phone with the tower off. The H
   refuses a port that already carries something else, and never resets the serve config. `ai_control_serve_extra_handlers`
   (host_vars) must list the same handler, or the next `ai-control.yml` would reset it away; the preflight checks that.
 - The app has its own sign-in and does not trust Tailscale identity headers, so it needs no local-access guard.
+- Other people get a link of their own on the app's `/people` page (added 2027-01-01): lights only, no plugs, chat or
+  settings. The list, with the links' secrets, is `/var/lib/home-ai-web/people.json` (0600, `homeaiweb`), written by the
+  app and not by Ansible, so the owner can add or remove someone from a phone. It isn't backed up; lost links are made again.
+  Their device also needs to reach port 8455 on ai-box in the tailnet policy.
 - `playbooks/home-iot.yml --tags web` deploys only this piece and leaves the manager and the voice service alone.
 
 ### 17.6 Open points
