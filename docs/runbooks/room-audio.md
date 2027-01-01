@@ -45,9 +45,10 @@ Addresses below are placeholders. Real ones go in host_vars only, never in a com
    ]
    ```
    Run `systemctl --user restart pipewire`. **Room speakers** appears as an output only while the AI host is connected, a few
-   seconds later. Pick it.
-6. Close port 4711 on the PC to everything but the AI host. It has no password: whoever reaches it hears the PC, and
-   Fedora Workstation's default zone usually leaves ports above 1024 open.
+   seconds later, so if it doesn't, do step 6 first. Pick it.
+6. Open port 4711 on the PC to the AI host and nothing else. It has no password: whoever reaches it hears the PC. Some
+   zones (`public`) block the port until the first rule below is added. Fedora Workstation's default zone usually leaves
+   ports above 1024 open to everyone, which the second rule stops.
    ```bash
    ZONE=$(firewall-cmd --get-zone-of-interface=<pc-lan-interface>)
    sudo firewall-cmd --permanent --zone=$ZONE --add-rich-rule='rule family="ipv4" source address="<ai-host-lan-ip>" port port="4711" protocol="tcp" accept'
@@ -84,8 +85,9 @@ Stop at the first check that fails.
 1. On the AI host, `systemctl status snapserver`. Stuck in `start-pre`: the host doesn't have its LAN address.
 2. The playbook says Snapserver's sources are "not just PC", or `systemctl status` shows it crashing:
    `sudo systemctl restart snapserver` loads the source from the config again.
-3. A receiver isn't in the list from the first command under "Use": its address isn't in `room_audio_receivers`, it
-   changed in the router, or only `ai-server.yml` was run.
+3. A receiver isn't in the list from the first command under "Use": the AI host's address on the receiver's own page is
+   wrong, its address isn't in `room_audio_receivers` or changed in the router (neither matters with
+   `room_audio_lan_receivers: true`), or only `ai-server.yml` was run.
 4. `PC sound is idle` in the playbook's last line while music plays: the PC isn't using the Room speakers output, or its
    firewall blocks 4711 from the AI host. After server restarts the PC can show leftover "Room speakers" outputs. Run
    `systemctl --user restart pipewire` to clear them.
