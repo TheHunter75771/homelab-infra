@@ -1,0 +1,54 @@
+---
+- name: Service | is the package installed already
+  ansible.builtin.stat:
+    path: /usr/lib/systemd/system/snapserver.service
+  register: room_audio_unit
+
+- name: Service | config
+  ansible.builtin.template:
+    src: snapserver.conf.j2
+    dest: /etc/snapserver.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart snapserver
+
+- name: Service | drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/snapserver.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Service | hardening drop-in
+  ansible.builtin.template:
+    src: homelab.conf.j2
+    dest: /etc/systemd/system/snapserver.service.d/homelab.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart snapserver
+
+# Before anything else can fail: a run that stops after this must not leave the old settings running, because the next run
+# would find both files unchanged and never restart.
+- name: Service | restart now if a file changed
+  ansible.builtin.meta: flush_handlers
+
+# On a first run the package starts the service itself, with the files above in place.
+# Ansible's apt default (force-confdef, force-confold) keeps the config written above.
+- name: Service | package
+  ansible.builtin.apt:
+    name: snapserver
+    state: present
+    install_recommends: false
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Service | enabled and running
+  ansible.builtin.systemd_service:
+    name: snapserver.service
+    enabled: true
+    state: started
+  # A first --check run has not installed the package, so systemd cannot find the unit.
+  ignore_errors: "{{ ansible_check_mode }}"

@@ -30,6 +30,9 @@ Every run:
    anything**. A rule matching the tailnet SSH rule is never deleted, whatever else happens.
 4. Every other rule is deleted (`ufw delete …`, `ufw route delete …` for route rules).
 
+With `--check` nothing is added or deleted. The run prints `would_add` and `would_delete` instead; a changed comment shows
+up in both.
+
 The tailnet SSH rule is never absent while UFW is enabled: it's added (or kept) before anything is
 deleted, and UFW swaps its user chain atomically. A second run changes nothing. Media server rules
 (`group_vars/media_servers`): SSH on `tailscale0`; SSH from `gaming_pc_lan_ip` on `lan_iface`; 8096/tcp

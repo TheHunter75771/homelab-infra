@@ -1,0 +1,31 @@
+---
+# docs/CONTRACTS.md §20. host_vars for the AI host must set room_audio_receivers: the fixed LAN address of each ESP32
+# speaker receiver. Addresses are identifiers: never committed.
+room_audio_receivers: []
+
+# true: any device on lan_cidr may be a receiver, and room_audio_receivers is ignored. For a router that can't keep
+# addresses fixed. Set it in host_vars, so the firewall rule sees it too (docs/CONTRACTS.md §20.2).
+room_audio_lan_receivers: false
+
+# The gaming PC's PipeWire sink (module protocol-simple). Snapserver connects out to it; nothing on the PC connects in.
+room_audio_source_host: "{{ gaming_pc_lan_ip }}"
+room_audio_source_port: 4711
+
+# Must match the PipeWire sink exactly, or the sound plays at the wrong speed or as noise.
+room_audio_sampleformat: "48000:16:2"
+
+# Delay from PC to speakers, in ms. ESP32 boards without PSRAM run out of memory above about 700, so preflight stops there.
+room_audio_buffer_ms: 500
+
+# Volume (percent) of a receiver the server has never seen, so a new pair doesn't start at full volume.
+room_audio_initial_volume: 40
+
+# Snapserver's control API and page (port 1780) have no login. false: loopback only. true: also on lan_ip, for the PC.
+# Set it in host_vars, so the firewall rule sees it too (docs/CONTRACTS.md §20.3).
+room_audio_lan_control: false
+
+# Seconds to wait at boot for lan_ip. Snapserver doesn't exit when it can't bind; it would run without listening.
+room_audio_address_wait_seconds: 60
+
+# Read-only checks after the deploy.
+room_audio_verify: true

@@ -4,9 +4,9 @@ Role `mqtt_lan`, contract §17.7. Lets devices on the home network reach the bro
 
 ## Before the first run
 
-1. **Merge PR 30 first**, or read `sudo ufw show added` on ai-box against the declared rules by hand. The firewall role
-   deletes every UFW rule that isn't declared here, and only PR 30 makes `--check` name them. A
-   rule added by hand, or from a branch that isn't merged, would go.
+1. **Use an up-to-date checkout**: `main`, with the host_vars of the last deploy. The firewall role deletes every UFW
+   rule that isn't declared there, such as the room speakers' rule for port 1704 if `room_audio_*` is missing from
+   host_vars. `--check` names those rules in `would_delete`.
 2. **Make a login for each device** (it asks for the password; use the one built into the device):
    ```bash
    docker exec -it mosquitto mosquitto_passwd /mosquitto/config/<password file> room-sensor-1
@@ -18,7 +18,7 @@ Role `mqtt_lan`, contract §17.7. Lets devices on the home network reach the bro
 ## Run
 
 ```bash
-ansible-playbook playbooks/mqtt-lan.yml --check --diff </dev/null 2>&1 | cat   # would_delete must be empty (PR 30)
+ansible-playbook playbooks/mqtt-lan.yml --check --diff </dev/null 2>&1 | cat   # would_delete must be empty
 ansible-playbook playbooks/mqtt-lan.yml </dev/null 2>&1 | cat
 ansible-playbook playbooks/mqtt-lan.yml </dev/null 2>&1 | cat                  # again: changed=0
 ```

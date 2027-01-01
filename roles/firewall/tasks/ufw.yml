@@ -95,6 +95,25 @@
   when: item.content | b64decode | trim != '1'
   changed_when: true
 
+# The add and delete commands below and above don't run in check mode, so say what a real run would do.
+- name: Check mode | what a real run would add and delete
+  when: ansible_check_mode
+  block:
+    - name: Check mode | read the rules UFW has
+      ansible.builtin.command: ufw show added
+      environment: "{{ firewall_ufw_env }}"
+      register: firewall_check_added
+      changed_when: false
+      check_mode: false
+
+    - name: Check mode | rules a real run would add and DELETE
+      ansible.builtin.debug:
+        msg:
+          would_add: "{{ firewall_rules | difference(firewall_check_present) }}"
+          would_delete: "{{ firewall_check_present | difference(firewall_rules) }}"
+      vars:
+        firewall_check_present: "{{ firewall_check_added.stdout_lines | select('match', '^ufw ') | map('regex_replace', '^ufw ', '') | list }}"
+
 - name: Prune rules that are not declared
   when: not ansible_check_mode
   block:
