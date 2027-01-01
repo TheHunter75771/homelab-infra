@@ -25,8 +25,8 @@ Rules
   - Exactly these operations exist: ps, logs, start, stop, restart, update, set-pin, reboot,
     docker-state, last-pull, disk-split, boots (CONTRACTS §11.2, §11.7.1). No exec, build,
     arbitrary paths, other containers, or image and volume management. set-pin rewrites exactly
-    one image: line of one deployed compose file (to a pin of the same repository, by digest) and
-    the helper's own pin record; reboot only schedules `systemctl reboot` through systemd-run.
+    one image: line of one deployed compose file (to a pin of the same repository, by digest, never
+    an older version) and the helper's own pin record; reboot only schedules `systemctl reboot` through systemd-run.
   - Docker is touched only after `systemctl is-active docker.service` prints "active", checked
     again before every docker command: touching the socket would start Docker and so re-run
     the boot gate.
@@ -92,8 +92,10 @@ DISCONNECTED_RE = re.compile(r"^Disconnected from user (?P<user>\S+) (?P<addr>\S
 MAX_PIN_LEN = 512
 PIN_TAG = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}"
 PIN_DIGEST = r"@sha256:[0-9a-f]{64}"
+VERSION_LABEL = "org.opencontainers.image.version"
 PIN_SHAPE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:-]{0,255}:" + PIN_TAG + PIN_DIGEST + r"\Z")
 MAX_PINS_BYTES = 256 * 1024
+MAX_GATE_STATUS_BYTES = 4096
 REBOOT_UNIT = "homelab-dashboard-reboot"
 REBOOT_EXISTS_RE = re.compile(r"already (?:exists|loaded)", re.IGNORECASE)
 REBOOT_UNITS = (f"{REBOOT_UNIT}.timer", f"{REBOOT_UNIT}.service")
@@ -152,6 +154,8 @@ class Config:
     media_dirs: tuple[str, ...] = ("tv", "movies", "downloads")
     media_sentinel: str = ".homelab-media-sentinel"
     bootgate_status_file: str = "/var/lib/bootgate/status"
+    # Exists only while the system disk refuses the file above; then this one counts (gate_status).
+    bootgate_run_status_file: str = "/run/bootgate-state/status"
     held_stacks: tuple[str, ...] = ("media",)
     backup_pull_user: str = "backuppull"
     cache_dir: str = "/var/cache/homelab-dockerctl"
@@ -209,8 +213,8 @@ class Config:
     def validate(self) -> None:
         if not isinstance(self.allowed_uid, int) or isinstance(self.allowed_uid, bool) or self.allowed_uid <= 0:
             raise ValueError("allowed_uid must be a positive integer (never root)")
-        for key in ("stacks_dir", "media_mount", "bootgate_status_file", "cache_dir", "docker", "systemctl",
-                    "journalctl", "du", "nice", "ionice", "systemd_run", "proc_uptime", "state_dir"):
+        for key in ("stacks_dir", "media_mount", "bootgate_status_file", "bootgate_run_status_file",
+                    "cache_dir", "docker", "systemctl", "journalctl", "du", "nice", "ionice", "systemd_run", "proc_uptime", "state_dir"):
             if not os.path.isabs(getattr(self, key)):
                 raise ValueError(f"{key} must be an absolute path")
         if not all(DIR_NAME_RE.match(d) for d in self.media_dirs):
@@ -721,6 +725,30 @@ def describe(req: dict[str, Any]) -> str:
     return " ".join(parts)
 
 
+def leading_version(tag: str) -> list[int] | None:
+    """The leading dotted numbers: "4.0.20.3014-ls7" -> [4, 0, 20, 3014], "v1.2.0" -> [1, 2, 0], "latest" -> None."""
+    m = re.match(r"v?([0-9]+(?:\.[0-9]+)*)", tag)
+    return [int(part) for part in m[1].split(".")] if m else None
+
+
+def compare_versions(a: str, b: str) -> int | None:
+    """compareVersions of apps/dashboard/server/src/media-updates.js; keep the two the same (the tests share their
+    vectors). -1 | 0 | 1 by the leading dotted numbers (missing parts count as 0), then by the linuxserver build
+    "-lsN"; None when either has no leading number or the order can't be told."""
+    na, nb = leading_version(a), leading_version(b)
+    if na is None or nb is None:
+        return None
+    width = max(len(na), len(nb))
+    na += [0] * (width - len(na))
+    nb += [0] * (width - len(nb))
+    if na != nb:
+        return -1 if na < nb else 1
+    la, lb = re.search(r"-ls([0-9]+)\Z", a), re.search(r"-ls([0-9]+)\Z", b)
+    if la is None or lb is None:
+        return None
+    return (int(la[1]) > int(lb[1])) - (int(la[1]) < int(lb[1]))
+
+
 class Helper:
     def __init__(self, cfg: Config, system: System | None = None, log: Log | None = None) -> None:
         self.cfg = cfg
@@ -905,6 +933,17 @@ class Helper:
     # ---- boot gate
 
     def gate_status(self) -> str:
+        """The gate's one-word status. Its runtime file wins when it exists, and anything wrong with that file
+        (unreadable, not root's own, not exactly one word and a newline) reads as "unknown", which is not ok."""
+        try:
+            raw, _st = self._read_trusted(Path(self.cfg.bootgate_run_status_file), MAX_GATE_STATUS_BYTES)
+        except FileNotFoundError:
+            pass  # the normal case: the gate could write its usual file
+        except (OSError, OpError):
+            return "unknown"
+        else:
+            m = re.fullmatch(rb"([a-z][a-z-]*)\n", raw)
+            return m[1].decode() if m else "unknown"
         try:
             words = Path(self.cfg.bootgate_status_file).read_text(encoding="utf-8").split()
         except OSError:
@@ -1147,6 +1186,7 @@ class Helper:
                 return failed(step, "pull-failed", why)
             step = "recreating"
             self._step(reply, step)
+            self.check_gate(decl.stack)  # again: the pull can take minutes
             rc, why = self.run_streamed(
                 [*compose, "up", "--detach", "--no-deps", "--no-build", "--pull", "never", decl.service],
                 self.cfg.up_timeout, emit)
@@ -1260,6 +1300,9 @@ class Helper:
         return {"scheduled_in": delay}
 
     # ---- set-pin (CONTRACTS §11.7.1)
+    # A deploy (role stacks) doesn't take the helper's locks: it writes the same files over several Ansible
+    # tasks, and no single task can hold a flock for the others. So the files are compared again right before
+    # they are written, and a rollback only undoes what this run wrote.
 
     @staticmethod
     def _pin_repo(pin: str) -> str:
@@ -1296,10 +1339,45 @@ class Helper:
         repo = self._pin_repo(current)
         if not re.match("^" + re.escape(repo) + ":" + PIN_TAG + PIN_DIGEST + r"\Z", pin):
             raise OpError("bad-request", f"pin must be {repo}:<tag>@sha256:<64 hex>")
+        old, new = self._pin_tag(current), self._pin_tag(pin)
+        if compare_versions(new, old) == -1:
+            raise OpError("not-allowed", f"{new} is older than {old}; an app only moves forward here")
+        if leading_version(old) is not None and leading_version(new) is None:
+            raise OpError("not-allowed", f"{new} can't be compared with {old}; an app only moves forward here")
+
+    def _check_pulled_version(self, pin: str) -> None:
+        """The pulled image must call itself what the tag says. The server takes the tag it offers from this
+        same label, so an image without one is never offered, and is refused here too."""
+        res = self.docker(["image", "inspect", "--format", "{{json .Config.Labels}}", pin], self.cfg.command_timeout)
+        try:
+            if res.rc != 0:
+                raise ValueError
+            labels = json.loads(res.out)
+        except ValueError as exc:
+            raise OpError("wrong-version", "the pulled image's labels could not be read; nothing was changed") from exc
+        label = labels.get(VERSION_LABEL) if isinstance(labels, dict) else None
+        if not isinstance(label, str) or not label:
+            raise OpError("wrong-version", "the pulled image has no version label, so its version can't be confirmed; "
+                                           "nothing was changed")
+        if label != self._pin_tag(pin):
+            raise OpError("wrong-version", f"the pulled image says it is {clean_log(label, 140)}, "
+                                           f"not {self._pin_tag(pin)}; nothing was changed")
+
+    def _check_unchanged(self, compose_path: Path, original: bytes, pins_raw: bytes | None) -> None:
+        """The compose file and the pin record are still the bytes read before the pull."""
+        try:
+            compose_now, _st = self._read_trusted(compose_path, MAX_COMPOSE_BYTES)
+        except OSError as exc:
+            raise OpError("files-changed", f"cannot read the compose file again ({exc.strerror or exc}); "
+                                           "nothing was changed") from exc
+        if compose_now != original or self._read_pins()[0] != pins_raw:
+            raise OpError("files-changed", "a deploy changed the app's files during the download; "
+                                           "nothing was changed, check for updates again")
 
     def _read_trusted(self, path: Path, limit: int) -> tuple[bytes, os.stat_result]:
         """A root-owned regular file's bytes (never through a symlink) and its stat."""
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        # O_NONBLOCK: opening anything that isn't a regular file must not wait; the check below refuses it.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode) or st.st_uid != self.cfg.trusted_owner_uid or st.st_mode & 0o022:
@@ -1450,15 +1528,20 @@ class Helper:
             if rc != 0:
                 self._step(reply, "failed", failed_step=step, code="pull-failed", message=why)
                 return False, f"{step}: {why}"
+            # The pull can take minutes: look again at everything that was checked before it.
+            self._check_pulled_version(pin)
+            self.check_gate(decl.stack)
+            self._check_unchanged(compose_path, original, pins_raw)
         except OpError as exc:
             self._step(reply, "failed", failed_step=step, code=exc.code, message=exc.message)
             return False, f"{step}: {exc.message}"
 
         # Nothing has changed until here. From pinning on, a failure rolls back.
+        key = f"{decl.stack}/{decl.service}"
+        pins_new: bytes | None = None
         try:
             step, code = "pinning", "pin-failed"
             self._step(reply, step)
-            key = f"{decl.stack}/{decl.service}"
             prior = pins["pins"].get(key)
             previous = decl.pinned
             if isinstance(prior, dict) and prior.get("image") == decl.pinned and isinstance(prior.get("previous"), str):
@@ -1469,14 +1552,19 @@ class Helper:
             # file, which role stacks treats as "repo behind" and renders the host pin (never a silent
             # rollback). The reverse order would leave a new pin with no record.
             Path(self.cfg.state_dir).mkdir(mode=0o755, parents=True, exist_ok=True)
-            self._atomic_write(self._pins_path(), (json.dumps(record, indent=2, sort_keys=True) + "\n").encode(),
-                               0o644, os.getgid())
+            pins_new = (json.dumps(record, indent=2, sort_keys=True) + "\n").encode()
+            self._atomic_write(self._pins_path(), pins_new, 0o644, os.getgid())
+            # Once more, right before the write. A deploy that landed keeps its file: the rollback sees that it isn't
+            # this run's and takes back only the record entry (or leaves it, if that deploy renders the new pin).
+            if self._read_trusted(compose_path, MAX_COMPOSE_BYTES)[0] != original:
+                raise OpError("files-changed", "a deploy changed the compose file before the new version was written")
             self._atomic_write(compose_path, rewritten, mode, gid)
             after = next((d for d in self.declared() if d.name == decl.name), None)
             if after is None or after.pinned != pin or not self._trusted(compose_path):
                 raise OpError("pin-failed", "the rewritten compose file doesn't read back with the new pin")
             step, code = "recreating", "recreate-failed"
             self._step(reply, step)
+            self.check_gate(decl.stack)
             rc, why = self.run_streamed(up, self.cfg.up_timeout, emit)
             if rc != 0:
                 raise OpError(code, why)
@@ -1485,6 +1573,9 @@ class Helper:
             ok, why, image, health = self._wait_health(decl.name)
             if not ok:
                 raise OpError(code, why)
+            after = next((d for d in self.declared() if d.name == decl.name), None)
+            if after is None or after.pinned != pin:
+                raise OpError("files-changed", "a deploy replaced the new version during the update")
         except OpError as exc:
             code, why = exc.code, exc.message
         except OSError as exc:
@@ -1495,25 +1586,70 @@ class Helper:
             self._step(reply, "done", image=image, health=health)
             return True, ""
 
-        rolled_back, result = self._roll_back(decl, reply, compose_path, original, mode, gid, pins_raw, up, emit)
+        rolled_back, result = self._roll_back(decl, pin, reply, compose_path, original, rewritten, mode, gid,
+                                              key, pins_raw, pins_new, up, emit)
         message = f"{why}; {result}"
         self._step(reply, "failed", failed_step=step, code=code, message=message, rolled_back=rolled_back)
         return False, f"{step}: {message}"
 
-    def _roll_back(self, decl: Declared, reply: Reply, compose_path: Path, original: bytes, mode: int, gid: int,
-                   pins_raw: bytes | None, up: list[str], emit: Callable[[str], None]) -> tuple[bool, str]:
-        """Restore the exact compose bytes and pin record, recreate, wait for health."""
+    def _undo_record(self, key: str, pins_raw: bytes | None, pins_new: bytes | None) -> None:
+        """Take this run's entry out of the pin record: the exact prior bytes when nobody else wrote it since,
+        otherwise only this one entry, and only while it is still the one this run wrote."""
+        now_raw, now = self._read_pins()
+        if pins_new is None or now_raw == pins_raw:
+            return
+        if now_raw == pins_new:
+            self._restore_pins(pins_raw)
+            return
+        if now["pins"].get(key) != json.loads(pins_new)["pins"][key]:
+            return
+        before = json.loads(pins_raw)["pins"].get(key) if pins_raw is not None else None
+        entries = {k: v for k, v in now["pins"].items() if k != key}
+        if before is not None:
+            entries[key] = before
+        self._restore_pins((json.dumps({**now, "pins": entries}, indent=2, sort_keys=True) + "\n").encode())
+
+    def _roll_back(self, decl: Declared, pin: str, reply: Reply, compose_path: Path, original: bytes,
+                   rewritten: bytes, mode: int, gid: int, key: str, pins_raw: bytes | None,
+                   pins_new: bytes | None, up: list[str], emit: Callable[[str], None]) -> tuple[bool, str]:
+        """Restore the exact compose bytes and pin record, recreate, wait for health. A compose file that is no
+        longer the one this run wrote belongs to a newer deploy and is left alone; an app the boot gate holds
+        is not started."""
         self._step(reply, "rolling-back", image=decl.pinned)
         problems = []
+        newer_deploy = keep_record = False
         try:
-            self._atomic_write(compose_path, original, mode, gid)
+            current, _st = self._read_trusted(compose_path, MAX_COMPOSE_BYTES)
+            if current == rewritten:
+                self._atomic_write(compose_path, original, mode, gid)
+            elif current != original:
+                newer_deploy = True
+                # A deploy that already rendered the new pin needs its record; any other one must not find it.
+                keep_record = self._repin_compose(current, pin, pin) is not None
+        except FileNotFoundError:
+            newer_deploy = True
         except OSError as exc:
             problems.append(f"the compose file was not restored ({exc.strerror or exc})")
-        try:
-            self._restore_pins(pins_raw)
-        except OSError as exc:
-            problems.append(f"the pin record was not restored ({exc.strerror or exc})")
+        except OpError as exc:
+            problems.append(f"the compose file was not restored ({exc.message})")
+        if not keep_record:
+            try:
+                self._undo_record(key, pins_raw, pins_new)
+            except OSError as exc:
+                problems.append(f"the pin record was not restored ({exc.strerror or exc})")
+            except OpError as exc:
+                problems.append(f"the pin record was not restored ({exc.message})")
+        if newer_deploy:
+            why = ("not rolled back: a newer deploy changed the compose file, which was left as it is; check the app, "
+                   "and run the deploy again if it isn't healthy")
+            return False, "; ".join([why, *problems])
+        held = ""
         if not problems:
+            try:
+                self.check_gate(decl.stack)
+            except OpError as exc:
+                held = exc.message
+        if not problems and not held:
             try:
                 rc, why = self.run_streamed(up, self.cfg.up_timeout, emit)
                 if rc != 0:
@@ -1524,9 +1660,15 @@ class Helper:
                         problems.append(f"waiting-health: {why}")
             except OpError as exc:
                 problems.append(exc.message)
+        # A deploy that had read the record earlier may have written its compose file since.
+        after = next((d for d in self.declared() if d.name == decl.name), None)
+        if not problems and (after is None or after.pinned != decl.pinned):
+            problems.append("a deploy changed the app's version during the rollback; its compose file was left as it is, "
+                            "run the deploy again")
         if problems:
             return False, "rollback also failed: " + "; ".join(problems)
-        return True, f"rolled back to {self._pin_tag(decl.pinned)}"
+        done = f"rolled back to {self._pin_tag(decl.pinned)}"
+        return True, f"{done}, not started: {held}" if held else done
 
     def op_last_pull(self, _req: dict[str, Any]) -> dict[str, Any]:
         user = self.cfg.backup_pull_user

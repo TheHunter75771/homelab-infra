@@ -20,7 +20,7 @@
       - mission_control_guard_list_rc | int == 0
       - before is search('iifname != "' ~ mission_control_tailscale_iface ~ '"')
       - before == after
-      - names | length == 3 and api_names | length == 2
+      - names | length == 3 and api_names | length == 3
       # nobody: refused everywhere.
       - names | reject('in', nobody) | list == []
       - names | map('extract', nobody) | reject('in', refused) | list == []
@@ -31,11 +31,13 @@
       # nobody through the local API: never an HTTP answer.
       - api_names | reject('in', localapi) | list == []
       - api_names | map('extract', localapi) | select('match', '^http ') | list == []
+      # The server's loopback port: not upgraded at all ("refused <status>", or no socket to ask).
+      - localapi[api_names[2]] | default('') is match('^(refused|socket) ')
     fail_msg: >-
       The local-access guard: `nft list table inet {{ mission_control_guard_table }}` exited {{ mission_control_guard_list_rc }}
       (interface rule present: {{ before is search('iifname') }}; unchanged by ufw reload
       ({{ 'ran' if mission_control_guard_ufw_reloaded | bool else 'UFW inactive, skipped' }}): {{ before == after }});
       as {{ mission_control_verify_guard_user }} {{ nobody | to_json }} (want every one refused); as root {{ root | to_json }}
       (want the server ok and serve's :{{ mission_control_serve_port }} refused); local API dials as {{ mission_control_verify_guard_user }}
-      {{ localapi | to_json }} (an "http ..." answer means any local user can act as Noah).
+      {{ localapi | to_json }} (an "http ..." answer means any local user can act as Noah; the dial to the server must be refused).
     quiet: true

@@ -28,6 +28,7 @@ mission_control_guard_file: "{{ mission_control_config_dir }}/guard.nft"
 mission_control_nft: /usr/sbin/nft
 # Read-only interface check at preflight (the tests point it at a fake).
 mission_control_iface_check_cmd: [ip, -o, link, show, dev]
+mission_control_tailscale_version_argv: [tailscale, version]
 # Packages from the Ubuntu archive: the venv module, and nftables for the guard (Q2-3).
 mission_control_packages: [python3-venv, nftables]
 mission_control_tailscaled_socket: /run/tailscale/tailscaled.sock
@@ -45,10 +46,12 @@ mission_control_guard_targets:
   - {name: server, kind: tcp, host: 127.0.0.1, port: "{{ mission_control_listen_port | int }}"}
   - {name: serve on the tailnet IPv4, kind: tcp, host: "{{ tailnet_ip }}", port: "{{ mission_control_serve_port | int }}"}
   - {name: serve on the tailnet IPv6, kind: tcp, host: "{{ mission_control_guard_ip6 }}", port: "{{ mission_control_serve_port | int }}"}
-# Q2-1: dials through tailscaled's local API (what tailscaled itself connects, as root) to serve's port.
+# Q2-1: dials through tailscaled's local API (what tailscaled itself connects, as root) to serve's port, and last
+# to the server's loopback port, which must never be upgraded.
 mission_control_localapi_targets:
   - {name: local API dial to the tailnet IPv4, host: "{{ tailnet_ip }}", port: "{{ mission_control_serve_port | int }}"}
   - {name: local API dial to the tailnet IPv6, host: "{{ mission_control_guard_ip6 }}", port: "{{ mission_control_serve_port | int }}"}
+  - {name: local API dial to the server, host: 127.0.0.1, port: "{{ mission_control_listen_port | int }}"}
 # Sockets that must NOT be reachable from the sandbox (checked live by the egress probe).
 mission_control_run_forbidden:
   - /run/tailscale/tailscaled.sock

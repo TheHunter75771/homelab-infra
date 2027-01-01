@@ -92,6 +92,7 @@
         mission_control_state_dir: "{{ test_tmp }}/var/lib/mission-control"
         mission_control_unit_dir: "{{ test_tmp }}/units"
         mission_control_iface_check_cmd: ["{{ test_bin }}/fake-ip-link"]
+        mission_control_tailscale_version_argv: [printf, "1.98.0\n  tailscale commit: x\n"]
         mission_control_python: python3
         mission_control_journalctl: "{{ test_bin }}/fake-journalctl"
 
@@ -322,6 +323,18 @@
         - name: role ai_control as it was before H13 (443 only, no shared list)
           vars: {mission_control_aictl_vars_file: "{{ playbook_dir }}/fixtures/ai_control_vars_before_h13.yml"}
           task: "Preflight | ai-box's serve set holds AI Control's 443 and Mission Control's :8443, and role ai_control agrees"
+        - name: Tailscale 1.96.5
+          vars: {mission_control_tailscale_version_argv: [printf, "1.96.5\n  tailscale commit: x"]}
+          task: "Preflight | Tailscale is new enough for the local-access guard"
+        - name: Tailscale 1.97.99
+          vars: {mission_control_tailscale_version_argv: [printf, "1.97.99"]}
+          task: "Preflight | Tailscale is new enough for the local-access guard"
+        - name: an unreadable Tailscale version
+          vars: {mission_control_tailscale_version_argv: [printf, "unknown"]}
+          task: "Preflight | Tailscale is new enough for the local-access guard"
+        - name: no Tailscale version at all
+          vars: {mission_control_tailscale_version_argv: [printf, ""]}
+          task: "Preflight | Tailscale is new enough for the local-access guard"
         # B2/B1 (the good fallback is a full setup; tests/expect_preflight_refusal.yml). The bad tokens below are
         # throwaway literals, not the canary.
         - {name: extra sets notify_senders, vars: {mission_control_config_extra: {notify_senders: []}}, task: "Preflight | role inputs"}
@@ -1503,15 +1516,20 @@
         - name: as it must be
           nobody: [ECONNREFUSED, ECONNRESET, ECONNREFUSED]
           root: [ok, ECONNREFUSED, ECONNREFUSED]
-          localapi: ["error EPIPE", reset]
+          localapi: ["error EPIPE", reset, refused 200]
           want: pass
         - {name: nobody reaches the server, nobody: [ok, ECONNREFUSED, ECONNREFUSED], want: fail}
         - {name: nobody reaches serve on IPv6, nobody: [ECONNREFUSED, ECONNREFUSED, ok], want: fail}
         - {name: root refused on the server (no skuid match), root: [ECONNREFUSED, ECONNREFUSED, ECONNREFUSED], want: fail}
         - {name: root reaches serve on IPv4 from the box (Q2-1), root: [ok, ok, ECONNREFUSED], want: fail}
         - {name: root reaches serve on IPv6 from the box (Q2-1), root: [ok, ECONNREFUSED, ok], want: fail}
-        - {name: the local API dial gets an HTTP answer (Q2-1), localapi: ["error EPIPE", "http HTTP/1.1 200 OK"], want: fail}
-        - {name: the local API dial gets a 403 from serve, localapi: ["http HTTP/1.1 403 Forbidden", reset], want: fail}
+        - {name: the local API dial gets an HTTP answer (Q2-1), localapi: ["error EPIPE", "http HTTP/1.1 200 OK", refused 200], want: fail}
+        - {name: the local API dial gets a 403 from serve, localapi: ["http HTTP/1.1 403 Forbidden", reset, refused 200], want: fail}
+        # tailscaled (1.98 or newer) hands a loopback dial back to the caller; an upgraded one is a failure whatever it returned.
+        - {name: the loopback dial was upgraded (no answer read), localapi: [reset, reset, tls WRONG_VERSION_NUMBER], want: fail}
+        - {name: the loopback dial was upgraded then closed, localapi: [reset, reset, closed], want: fail}
+        - {name: the loopback dial didn't run, localapi: [reset, reset], want: fail}
+        - {name: no local API socket, localapi: [socket ENOENT, socket ENOENT, socket ENOENT], want: pass}
         - {name: nobody times out instead of a reset, nobody: [ETIMEDOUT, ECONNREFUSED, ECONNREFUSED], want: fail}
         - {name: the table is missing, rc: 1, want: fail}
         - {name: ufw reload changed the table, after_changed: true, want: fail}

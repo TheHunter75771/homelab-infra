@@ -122,6 +122,10 @@
   no_log: true
   diff: false
 
+# Nothing goes between this check and the compose file: the time between them is the window that is left (§11.7.1).
+- name: Media | host image pins - the record is still the one merged above
+  ansible.builtin.import_tasks: host_pins_recheck.yml
+
 - name: Media | compose definition
   ansible.builtin.template:
     src: media-compose.yaml.j2

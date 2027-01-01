@@ -142,6 +142,13 @@ class StaticKeys(unittest.TestCase):
 class RunIsReadOnly(unittest.TestCase):
     """Static (stdlib only): /run is read-only in both units; only /run/bootgate is writable, nested."""
 
+    def test_the_helper_unit_can_read_the_gates_runtime_state(self) -> None:
+        """/run is read-only there, not hidden, and the helper's default path is the gate's own."""
+        text = (TEMPLATES / "homelab-dockerctl@.service.j2").read_text()
+        self.assertRegex(text, r"(?m)^ReadOnlyPaths=/run$")
+        self.assertNotRegex(text, r"(?m)^(InaccessiblePaths|TemporaryFileSystem|RootDirectory|RootImage|User)=")
+        self.assertEqual(CONFIG_FIELDS["bootgate_run_status_file"].default, "/run/bootgate-state/status")
+
     def test_the_dashboard_unit(self) -> None:
         text = (TEMPLATES / "homelab-dashboard.service.j2").read_text()
         self.assertRegex(text, r"(?m)^ReadOnlyPaths=/run$")

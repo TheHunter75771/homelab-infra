@@ -4,7 +4,7 @@
 #   ai_control_guard_list_rc     `nft list table inet ai_control_guard`'s exit code;
 #   ai_control_guard_root_out / _nobody_out   guard_probe.py tcp's JSON line for serve4, serve6, server;
 #   ai_control_guard_users_out   {user: guard_probe.py tcp's JSON line for server} for each other allowed user;
-#   ai_control_guard_dial_out    guard_probe.py dial's JSON lines (nobody, IPv6 then IPv4);
+#   ai_control_guard_dial_out    guard_probe.py dial's JSON lines (nobody, in ai_control_guard_dials order);
 #   ai_control_guard_main_pid    the server's MainPID; ai_control_guard_ns_tailscaled / _ns_helper: whether
 #                                tailscaled's socket and the helper socket exist in its /run.
 - name: Verify guard | the guard holds ({{ ai_control_guard_round }})
@@ -31,11 +31,13 @@
       - users | length == ai_control_guard_users_out | length
       - users | map(attribute='server', default='') | reject('equalto', 'ok') | list == []
       # The local-API dial: answered (a status or an errno, not a crashed probe), and never AI Control as Noah.
-      - dials | length == 2
+      - dials | length == 3
       - dials | rejectattr('dial', 'defined') | list == []
       - dials | rejectattr('exposed', 'defined') | list == []
       - dials | selectattr('exposed') | list == []
       - dials | selectattr('dial', 'equalto', 101) | map(attribute='upstream') | select('match', '^http ') | list == []
+      # S's loopback port: tailscaled hands the dial back to the caller, whom the guard refuses. Never an upgrade.
+      - dials[2].dial | default(101) != 101
       # Q-2: S's /run has the helper socket and not tailscaled's.
       - ai_control_guard_main_pid | string is match('^[1-9][0-9]*\Z')
       - not ai_control_guard_ns_tailscaled | bool
@@ -45,6 +47,6 @@
       {{ ai_control_guard_list_rc }}; as root {{ root | to_json }} (want serve4/serve6 refused, server ok); as
       {{ ai_control_verify_guard_user }} {{ nobody | to_json }} (want all refused); other allowed users {{ users | to_json }}
       (want server ok); local-API dials as {{ ai_control_verify_guard_user }} {{ dials | to_json }} (want no 200 and no JSON:
-      exposed=true means any local user reaches AI Control as Noah); S (pid {{ ai_control_guard_main_pid }}) sees
+      exposed=true means any local user reaches AI Control as Noah; the third, S's loopback port, must not be 101); S (pid {{ ai_control_guard_main_pid }}) sees
       tailscaled.sock: {{ ai_control_guard_ns_tailscaled }}, the helper socket: {{ ai_control_guard_ns_helper }} (want false, true).
     quiet: true

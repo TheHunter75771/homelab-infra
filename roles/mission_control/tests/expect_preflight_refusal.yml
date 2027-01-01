@@ -28,6 +28,7 @@
           {{ case.vars.get('mission_control_ip_allow', ['127.0.0.1/32', '127.0.0.53/32', '100.64.0.30/32', '172.20.0.4/32', '100.64.0.40/32']) }}
         mission_control_tailnet_ip6: "{{ case.vars.get('mission_control_tailnet_ip6', 'fd7a:115c:a1e0::a') }}"
         mission_control_tailscale_iface: "{{ case.vars.get('mission_control_tailscale_iface', 'tailscale0') }}"
+        mission_control_tailscale_version_argv: "{{ case.vars.get('mission_control_tailscale_version_argv', ['echo', '1.98.0']) }}"
         mission_control_ip_deny: "{{ case.vars.get('mission_control_ip_deny', test_good_deny) }}"
         python_packages: "{{ case.vars.get('python_packages', test_good_packages) }}"
         mission_control_build_lock_src: "{{ case.vars.get('mission_control_build_lock_src', playbook_dir ~ '/../files/build.lock') }}"

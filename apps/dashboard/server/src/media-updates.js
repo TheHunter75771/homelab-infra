@@ -20,8 +20,12 @@ export function majorOf(version) {
   return m ? Number(m[0]) : null;
 }
 
+// Starts with a version number, as compareVersions (and the helper's leading_version) reads it.
+const hasVersion = (v) => /^v?\d/.test(String(v ?? ''));
+
 // Orders two versions by their leading dotted-numeric part ("4.0.20.3014" of "4.0.20.3014-ls7", "10.11.9" of
 // "10.11.9ubu2404-ls33"; missing parts count as 0), then, when that is equal, by the linuxserver build "-lsN".
+// The root helper has the same function (compare_versions in homelab_dockerctl.py): change both, tests included.
 // -> -1 | 0 | 1, or null when either can't be parsed or the order can't be told (then the digest decides).
 export function compareVersions(a, b) {
   const num = (v) => String(v ?? '').match(/^v?(\d+(?:\.\d+)*)/)?.[1]?.split('.').map(Number) ?? null;
@@ -96,6 +100,10 @@ export function createMediaUpdates({ cfg, registry, declared, clock = () => Date
       if (latest.digest === current.digest || latest.platformDigest === current.digest) return { ...entry, status: 'current', message: null };
       // Never offer a downgrade: app databases (Sonarr, …) may not start on an older version.
       if (compareVersions(latest.version, current.version) === -1) return { ...entry, status: 'ahead', major: false, message: AHEAD_MESSAGE };
+      // The helper refuses to move from a version to a tag without one ("main", "latest"), so don't offer it.
+      if (hasVersion(current.version) && !hasVersion(latest.version)) {
+        throw new RegistryError(`the latest release has no version number (${latest.version})`);
+      }
       return { ...entry, status: 'update', message: null };
     } catch (err) {
       const why = err instanceof RegistryError ? err.reason : 'the lookup failed';

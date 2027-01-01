@@ -137,6 +137,30 @@
       {{ ai_control_iface_check.rc }}).
     quiet: true
 
+# The guard trusts sockets owned by root, tailscaled's among them. That holds only from Tailscale 1.98 on, where the
+# local API no longer opens loopback connections for other accounts (as role movie_request, CONTRACTS §19.4).
+# Tailscale is installed outside this repo (§0), so its version is checked here, before anything is written.
+- name: Preflight | read the Tailscale version
+  ansible.builtin.command:
+    argv: "{{ ai_control_tailscale_version_argv }}"
+  register: ai_control_tailscale_version
+  changed_when: false
+  check_mode: false
+
+- name: Preflight | Tailscale is new enough for the local-access guard
+  vars:
+    ai_control_tailscale_running: >-
+      {{ ai_control_tailscale_version.stdout_lines[0] | default('') | regex_search('^[0-9]+[.][0-9]+[.][0-9]+') | default('', true) }}
+  ansible.builtin.assert:
+    that:
+      - ai_control_tailscale_running | length > 0
+      - ai_control_tailscale_running is version(ai_control_tailscale_min, '>=')
+    fail_msg: >-
+      The local-access guard needs Tailscale {{ ai_control_tailscale_min }} or newer; ai-box runs
+      {{ ai_control_tailscale_version.stdout_lines[0] | default('(unreadable)') }}. Update Tailscale on ai-box first (README,
+      "Local-access guard").
+    quiet: true
+
 # Values owned by other roles, read (never copied): role docker's container range for the IP
 # allowlist, and role ai_host_agent's default port.
 - name: Preflight | role docker's defaults (container address range)

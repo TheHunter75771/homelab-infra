@@ -164,6 +164,10 @@ class FakeSystem:
         # set-pin: `docker pull <ref>`, and per-"up" scripts (popped in order; empty = the fields above).
         self.image_pull_output = b"4.0.20: Pulling from linuxserver/sonarr\nStatus: Downloaded newer image\n"
         self.image_pull_rc = 0
+        # `docker image inspect` of what set-pin pulled. "tag" = labelled with the tag it was pulled by, as every image
+        # the dashboard offers is; else the Labels object itself (None: the image has no labels at all).
+        self.image_labels: object = "tag"
+        self.image_inspect_rc = 0
         self.up_rcs: list[int] = []
         self.health_after_ups: list[list] = []
         # reboot: systemd-run is never really run; this records and answers it.
@@ -228,6 +232,13 @@ class FakeSystem:
                 return dockerctl.Result(0, "".join(i + "\n" for i in ids), "")
             if sub == "inspect":
                 return self._inspect(argv[4:])
+            if sub == "image" and argv[2] == "inspect":
+                labels = self.image_labels
+                if labels == "tag":
+                    labels = {"org.opencontainers.image.version": argv[-1].split("@")[0].rpartition(":")[2]}
+                if self.image_inspect_rc != 0:
+                    return dockerctl.Result(self.image_inspect_rc, "", "Error: No such image")
+                return dockerctl.Result(0, json.dumps(labels) + "\n", "")
             if sub in ("start", "stop", "restart"):
                 if self.action_rc == 0:
                     for c in self.containers.values():
@@ -305,6 +316,7 @@ class Env:
             (self.media / d).mkdir(parents=True)
         (self.media / ".homelab-media-sentinel").write_text("")
         self.status = root / "bootgate-status"
+        self.run_status = root / "run" / "bootgate-state" / "status"  # its directory normally does not exist
         self.set_gate(gate)
         self.cache = root / "cache"
         self.state = root / "state"
@@ -315,6 +327,7 @@ class Env:
             "stacks_dir": str(self.stacks),
             "media_mount": str(self.media),
             "bootgate_status_file": str(self.status),
+            "bootgate_run_status_file": str(self.run_status),
             "cache_dir": str(self.cache),
             "state_dir": str(root / "state"),
             "proc_uptime": str(root / "uptime"),
@@ -334,6 +347,11 @@ class Env:
 
     def set_gate(self, status: str) -> None:
         self.status.write_text(f"{status}\n")
+
+    def set_run_gate(self, text: str) -> None:
+        self.run_status.parent.mkdir(parents=True, exist_ok=True)
+        self.run_status.write_text(text)
+        os.chmod(self.run_status, 0o644)
 
     def close(self) -> None:
         self.tmp.cleanup()

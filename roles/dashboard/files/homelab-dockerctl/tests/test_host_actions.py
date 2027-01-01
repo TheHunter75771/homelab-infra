@@ -8,6 +8,7 @@ import fcntl
 import json
 import os
 import stat
+import threading
 import time
 import unittest
 
@@ -251,7 +252,7 @@ class SetPinValidation(SetPinBase):
                     ""):
             with self.subTest(pin=pin):
                 self.assertEqual(self.set_pin(pin)[0], "bad-request")
-        self.assertEqual(self.set_pin(f"{REPO}:" + "a" * 128 + "@sha256:" + "c" * 64)[0], "ok",
+        self.assertEqual(self.set_pin(f"{REPO}:5." + "0" * 126 + "@sha256:" + "c" * 64)[0], "ok",
                          "a 128-character tag is the maximum")
 
     def test_too_long(self) -> None:
@@ -594,6 +595,360 @@ class SetPinRun(SetPinBase):
         self.assertEqual(self.set_pin()[0], "ok")
         self.assertTrue(seen["busy"], "a reboot during a set-pin is refused")
         self.assertIsNone(self.env.helper._held_lock(), "both released at the end")
+
+
+class VersionOrder(unittest.TestCase):
+    """The same vectors as apps/dashboard/server/test/registry.test.js (compareVersions): both sides must agree."""
+
+    def test_the_servers_vectors(self) -> None:
+        for a, b, want in (("4.0.20.3014-ls7", "4.0.17.2952-ls312", 1), ("4.0.17.2952-ls312", "4.0.20.3014-ls7", -1),
+                           ("10.11.9ubu2404-ls33", "12.4ubu2604-ls61", -1), ("1.2", "1.2.0", None),
+                           ("4.0.17.2952-ls300", "4.0.17.2952-ls312", -1), ("4.0.17.2952-ls312", "4.0.17.2952-ls312", 0),
+                           ("v2.1", "2.0", 1), ("latest", "1.0", None), ("nightly-2026", "1.0", None)):
+            with self.subTest(a=a, b=b):
+                self.assertEqual(dockerctl.compare_versions(a, b), want)
+
+
+class SetPinVersion(SetPinBase):
+    """Only forward, and only to an image that says it is the version asked for."""
+
+    def test_an_older_version_is_refused_before_the_pull(self) -> None:
+        for tag in ("4.0.16.2944-ls311", "4.0.17.2952-ls311", "3.9-ls900", "v4.0.16"):
+            with self.subTest(tag=tag):
+                outcome, lines = self.set_pin(f"{REPO}:{tag}@sha256:" + "c" * 64)
+                self.assertEqual(outcome, "not-allowed")
+                self.assertIn("older", lines[0]["error"]["message"])
+        self.assert_nothing_changed()
+        self.assertFalse([c for c in self.env.sys.docker_calls() if c[1] == "pull"])
+
+    def test_a_tag_without_a_version_is_refused_when_the_current_one_has_one(self) -> None:
+        for tag in ("latest", "develop-4.1.0.1-ls1"):
+            with self.subTest(tag=tag):
+                outcome, lines = self.set_pin(f"{REPO}:{tag}@sha256:" + "c" * 64)
+                self.assertEqual(outcome, "not-allowed")
+                self.assertIn("compared", lines[0]["error"]["message"])
+        self.assert_nothing_changed()
+
+    def test_newer_rebuilt_and_unordered_versions_are_accepted(self) -> None:
+        for tag in ("4.0.17.2952-ls313", "4.0.17.2952-ls312", "4.0.17.2952", "12.4ubu2604-ls61", "v5.0"):
+            with self.subTest(tag=tag):
+                env = Env()
+                try:
+                    self.assertEqual(self.set_pin(f"{REPO}:{tag}@sha256:" + "c" * 64, env=env)[0], "ok")
+                finally:
+                    env.close()
+
+    def test_every_media_pin_of_the_repo_can_move_forward(self) -> None:
+        """versions.yml's own tags all parse, so none of those apps is locked out by the order check."""
+        for current, new in (("10.11.9ubu2404-ls33", "10.11.10ubu2404-ls34"), ("6.1.1.10360-ls303", "6.2.0.1-ls304"),
+                             ("2.3.5.5327-ls147", "2.3.5.5327-ls148"), ("5.0.3-ls255", "5.0.4-ls256"),
+                             ("3.1.6.5079-ls50", "3.1.7.1-ls1"), ("2.7.3", "3.0.0"), ("0.65.0", "0.65.1"),
+                             ("v1.2.0", "v1.3.0")):
+            with self.subTest(current=current):
+                self.env.helper._check_new_pin(f"r.example/x:{current}@sha256:" + "a" * 64,
+                                               f"r.example/x:{new}@sha256:" + "b" * 64)
+
+    def assert_refused_after_the_pull(self, code: str, text: str) -> None:
+        outcome, lines = self.set_pin()
+        self.assertEqual(outcome, "failed")
+        self.assertEqual(steps(lines), ["pulling", "failed"])
+        failed = step(lines, "failed")
+        self.assertEqual((failed["failed_step"], failed["code"]), ("pulling", code))
+        self.assertIn(text, failed["message"])
+        self.assertNotIn("rolled_back", failed)
+        self.assert_nothing_changed()
+
+    def test_an_image_labelled_with_another_version_is_refused(self) -> None:
+        self.env.sys.image_labels = {"org.opencontainers.image.version": "4.0.16.2944-ls311"}
+        self.assert_refused_after_the_pull("wrong-version", "4.0.16.2944-ls311")
+
+    def test_an_image_without_a_version_label_is_refused(self) -> None:
+        for labels in (None, {}, {"maintainer": "x"}, {"org.opencontainers.image.version": ""},
+                       {"org.opencontainers.image.version": 5}, ["x"]):
+            with self.subTest(labels=labels):
+                self.env.sys.image_labels = labels
+                self.assert_refused_after_the_pull("wrong-version", "no version label")
+
+    def test_an_image_that_cannot_be_inspected_is_refused(self) -> None:
+        self.env.sys.image_inspect_rc = 1
+        self.assert_refused_after_the_pull("wrong-version", "could not be read")
+
+
+class SetPinAndDeploys(SetPinBase):
+    """A deploy that lands while set-pin runs is kept."""
+
+    DEPLOYED = b"# a newer deploy\n"
+
+    def replace(self, path, data: bytes) -> None:
+        tmp = path.with_name(".deploy")
+        tmp.write_bytes(data)
+        os.chmod(tmp, 0o644)
+        os.rename(tmp, path)
+
+    def deploy_on(self, *words: str, path=None, data: bytes | None = None) -> bytes:
+        """Replace path (default the compose file) when the first docker command with these words starts."""
+        path = path or self.compose
+        data = self.original + self.DEPLOYED if data is None else data
+        done = []
+
+        def hook(argv: list[str]) -> None:
+            if not done and all(w in argv for w in words):
+                done.append(True)
+                path.parent.mkdir(exist_ok=True)
+                self.replace(path, data)
+
+        self.env.sys.on_spawn = hook
+        return data
+
+    def ups(self) -> list[list[str]]:
+        return [c for c in self.env.sys.docker_calls() if c[1] == "compose" and "up" in c]
+
+    def test_a_deploy_during_the_pull_stops_the_run(self) -> None:
+        data = self.deploy_on("pull")
+        outcome, lines = self.set_pin()
+        self.assertEqual(outcome, "failed")
+        self.assertEqual(steps(lines), ["pulling", "failed"])
+        failed = step(lines, "failed")
+        self.assertEqual((failed["failed_step"], failed["code"]), ("pulling", "files-changed"))
+        self.assertIn("nothing was changed", failed["message"])
+        self.assertEqual(self.compose.read_bytes(), data)
+        self.assertFalse(self.pins.exists())
+        self.assertEqual(self.ups(), [])
+
+    def test_a_pin_record_changed_during_the_pull_stops_the_run(self) -> None:
+        record = b'{"version": 1, "pins": {}}\n'
+        self.deploy_on("pull", path=self.pins, data=record)
+        outcome, lines = self.set_pin()
+        self.assertEqual((outcome, step(lines, "failed")["code"]), ("failed", "files-changed"))
+        self.assertEqual(self.pins.read_bytes(), record)
+        self.assertEqual(self.compose.read_bytes(), self.original)
+        self.assertEqual(self.ups(), [])
+
+    def test_a_compose_file_gone_after_the_pull_changes_nothing(self) -> None:
+        self.env.sys.on_spawn = lambda argv: self.compose.unlink() if argv[1] == "pull" else None
+        outcome, lines = self.set_pin()
+        self.assertEqual((outcome, step(lines, "failed")["failed_step"]), ("failed", "pulling"))
+        self.assertFalse(self.compose.exists())
+        self.assertFalse(self.pins.exists())
+
+    def test_a_rollback_never_overwrites_a_newer_deploy(self) -> None:
+        data = self.deploy_on("up")
+        self.env.sys.up_rcs = [1, 0]
+        outcome, lines = self.set_pin()
+        self.assertEqual(outcome, "failed")
+        failed = step(lines, "failed")
+        self.assertIs(failed["rolled_back"], False)
+        self.assertIn("newer deploy", failed["message"])
+        self.assertEqual(self.compose.read_bytes(), data)
+        self.assertFalse(self.pins.exists(), "the failed pin must not stay recorded: that deploy uses the old one")
+        self.assertEqual(len(self.ups()), 1, "the newer deploy brings its own apps up")
+
+    def test_a_newer_deploy_that_took_the_new_pin_keeps_the_record(self) -> None:
+        data = self.deploy_on("up", data=self.original.replace(OLD.encode(), NEW.encode()) + self.DEPLOYED)
+        self.env.sys.up_rcs = [1, 0]
+        self.assertEqual(self.set_pin()[0], "failed")
+        self.assertEqual(self.compose.read_bytes(), data)
+        self.assertEqual(json.loads(self.pins.read_text())["pins"]["media/sonarr"]["image"], NEW)
+
+    def test_a_deploy_that_put_the_old_pin_back_is_not_reported_as_an_update(self) -> None:
+        data = self.deploy_on("up")
+        outcome, lines = self.set_pin()
+        failed = step(lines, "failed")
+        self.assertEqual((outcome, failed["code"], failed["rolled_back"]), ("failed", "files-changed", False))
+        self.assertEqual(self.compose.read_bytes(), data)
+        self.assertFalse(self.pins.exists())
+        self.assertEqual(len(self.ups()), 1)
+
+    def test_a_deploy_that_kept_the_new_pin_is_an_update(self) -> None:
+        self.deploy_on("up", data=self.original.replace(OLD.encode(), NEW.encode()) + self.DEPLOYED)
+        self.assertEqual(self.set_pin()[0], "ok")
+        self.assertEqual(json.loads(self.pins.read_text())["pins"]["media/sonarr"]["image"], NEW)
+
+    def test_a_deploy_during_the_rollback_is_not_reported_as_rolled_back(self) -> None:
+        for held in (False, True):
+            with self.subTest(held=held):
+                self.compose.write_bytes(self.original)
+                self.env.set_gate("ok")
+                deployed = self.original.replace(OLD.encode(), NEW.encode()) + self.DEPLOYED
+                real, first = self.env.helper.check_gate, len(self.ups())
+
+                def gate(stack, held=held, first=first, deployed=deployed, real=real) -> None:
+                    if self.compose.read_bytes() == self.original and len(self.ups()) > first:  # the rollback's own check
+                        self.replace(self.compose, deployed)
+                        if held:
+                            self.env.set_gate("media-lost")
+                    real(stack)
+
+                self.env.helper.check_gate = gate
+                self.env.sys.up_rcs = [1, 0]
+                outcome, lines = self.set_pin()
+                self.env.helper.check_gate = real
+                failed = step(lines, "failed")
+                self.assertEqual((outcome, failed["rolled_back"]), ("failed", False))
+                self.assertIn("a deploy changed the app's version during the rollback", failed["message"])
+                self.assertNotIn("rolled back to", failed["message"])
+                self.assertEqual(self.compose.read_bytes(), deployed)
+
+    def test_a_deploy_between_the_record_and_the_compose_write_is_kept(self) -> None:
+        for data, recorded in ((self.original + self.DEPLOYED, False),
+                               (self.original.replace(OLD.encode(), NEW.encode()) + self.DEPLOYED, True)):
+            with self.subTest(recorded=recorded):
+                self.compose.write_bytes(self.original)
+                self.pins.unlink(missing_ok=True)
+                real = self.env.helper._atomic_write
+
+                def write(path, content, mode, gid, data=data, real=real) -> None:
+                    real(path, content, mode, gid)
+                    if path == self.pins and self.compose.read_bytes() == self.original:
+                        self.replace(self.compose, data)
+
+                self.env.helper._atomic_write = write
+                outcome, lines = self.set_pin()
+                self.env.helper._atomic_write = real
+                failed = step(lines, "failed")
+                self.assertEqual((outcome, failed["failed_step"], failed["code"], failed["rolled_back"]),
+                                 ("failed", "pinning", "files-changed", False))
+                self.assertEqual(self.compose.read_bytes(), data)
+                self.assertEqual(self.pins.exists(), recorded, "recorded only when that deploy renders the new pin")
+                self.assertEqual(self.ups(), [])
+
+    def test_a_rollback_undoes_only_its_own_entry_in_a_changed_record(self) -> None:
+        radarr = {"image": "x", "previous": "y", "at": "z"}
+
+        def hook(argv: list[str]) -> None:
+            if "up" in argv and not self.ups()[1:]:
+                record = json.loads(self.pins.read_text())
+                record["pins"]["media/radarr"] = radarr
+                self.replace(self.pins, json.dumps(record).encode())
+
+        self.env.sys.on_spawn = hook
+        self.env.sys.up_rcs = [1, 0]
+        outcome, lines = self.set_pin()
+        self.assertEqual((outcome, step(lines, "failed")["rolled_back"]), ("failed", True))
+        self.assertEqual(self.compose.read_bytes(), self.original)
+        self.assertEqual(json.loads(self.pins.read_text())["pins"], {"media/radarr": radarr})
+
+
+class GateRuntimeStatus(SetPinBase):
+    """The boot gate keeps its status in /run when the system disk refuses the normal file; then that one counts."""
+
+    def test_the_normal_file_is_used_without_the_directory_or_the_file(self) -> None:
+        self.assertEqual(self.env.helper.gate_status(), "ok")
+        self.env.run_status.parent.mkdir(parents=True)
+        self.assertEqual(self.env.helper.gate_status(), "ok")
+        self.env.set_gate("failed")
+        self.assertEqual(self.env.helper.gate_status(), "failed")
+
+    def test_the_runtime_file_wins(self) -> None:
+        self.env.set_run_gate("media-lost\n")
+        outcome, lines = self.set_pin()
+        self.assertEqual(outcome, "held-by-gate")
+        self.assertIn("media-lost", lines[0]["error"]["message"])
+        self.assertEqual(self.env.call({"op": "start", "name": "sonarr"})[0], "held-by-gate")
+        self.env.set_gate("failed")
+        self.env.set_run_gate("ok\n")
+        self.assertEqual(self.env.helper.gate_status(), "ok")
+
+    def test_an_invalid_runtime_file_is_not_ok(self) -> None:
+        for text in ("", "\n", "ok", "ok ok\n", "ok\n\n", "ok\nfailed\n", "OK!\n", "ok" * 3000):
+            with self.subTest(text=text[:20]):
+                self.env.set_run_gate(text)
+                self.assertEqual(self.env.helper.gate_status(), "unknown")
+        self.env.run_status.write_bytes(b"\xff\xfe")
+        self.assertEqual(self.env.helper.gate_status(), "unknown")
+
+    def test_every_status_the_gate_writes_is_read_as_it_is(self) -> None:
+        for word in ("ok", "waiting", "failed", "media-lost"):
+            with self.subTest(word=word):
+                self.env.set_run_gate(f"{word}\n")
+                self.assertEqual(self.env.helper.gate_status(), word)
+
+    def test_a_runtime_fifo_is_not_ok_and_never_blocks(self) -> None:
+        self.env.run_status.parent.mkdir(parents=True)
+        os.mkfifo(self.env.run_status, 0o644)
+        got: list[str] = []
+        thread = threading.Thread(target=lambda: got.append(self.env.helper.gate_status()), daemon=True)
+        thread.start()
+        thread.join(5)
+        self.assertEqual(got, ["unknown"])
+
+    def test_an_unreadable_or_untrusted_runtime_file_is_not_ok(self) -> None:
+        self.env.set_run_gate("ok\n")
+        os.chmod(self.env.run_status, 0o666)
+        self.assertEqual(self.env.helper.gate_status(), "unknown", "anyone could have written it")
+        self.env.run_status.unlink()
+        self.env.run_status.symlink_to(self.env.status)
+        self.assertEqual(self.env.helper.gate_status(), "unknown", "never through a link")
+        self.env.run_status.unlink()
+        self.env.run_status.mkdir()
+        self.assertEqual(self.env.helper.gate_status(), "unknown", "not a file")
+        if os.geteuid() != 0:
+            self.env.run_status.rmdir()
+            self.env.set_run_gate("ok\n")
+            os.chmod(self.env.run_status, 0)
+            self.assertEqual(self.env.helper.gate_status(), "unknown", "unreadable")
+
+    def test_the_runtime_file_appearing_during_a_pull_holds_the_app(self) -> None:
+        self.env.sys.on_spawn = lambda argv: self.env.set_run_gate("media-lost\n") if argv[1] == "pull" else None
+        outcome, lines = self.set_pin()
+        self.assertEqual((outcome, step(lines, "failed")["code"]), ("failed", "held-by-gate"))
+        self.assert_nothing_changed()
+
+
+class GateBeforeUp(SetPinBase):
+    """The boot gate is read again right before every `up`."""
+
+    def lose_gate_on(self, *words: str) -> None:
+        self.env.sys.on_spawn = lambda argv: (self.env.set_gate("media-lost")
+                                              if all(w in argv for w in words) else None)
+
+    def ups(self) -> list[list[str]]:
+        return [c for c in self.env.sys.docker_calls() if c[1] == "compose" and "up" in c]
+
+    def test_update_does_not_start_a_held_app(self) -> None:
+        self.lose_gate_on("compose", "pull")
+        outcome, lines = self.env.call({"op": "update", "name": "sonarr"})
+        self.assertEqual(outcome, "failed")
+        failed = step(lines, "failed")
+        self.assertEqual((failed["failed_step"], failed["code"]), ("recreating", "held-by-gate"))
+        self.assertEqual(self.ups(), [])
+
+    def test_set_pin_changes_nothing_when_the_gate_is_lost_during_the_pull(self) -> None:
+        self.lose_gate_on("pull")
+        outcome, lines = self.set_pin()
+        self.assertEqual(outcome, "failed")
+        self.assertEqual(steps(lines), ["pulling", "failed"])
+        self.assertEqual(step(lines, "failed")["code"], "held-by-gate")
+        self.assert_nothing_changed()
+
+    def test_set_pin_checks_again_after_writing_the_pin(self) -> None:
+        real = self.env.helper._atomic_write
+
+        def write(path, data, mode, gid):
+            real(path, data, mode, gid)
+            if path == self.compose:
+                self.env.set_gate("media-lost")
+
+        self.env.helper._atomic_write = write
+        outcome, lines = self.set_pin()
+        failed = step(lines, "failed")
+        self.assertEqual((outcome, failed["failed_step"], failed["code"]), ("failed", "recreating", "held-by-gate"))
+        self.assertEqual(self.ups(), [])
+        self.assertEqual(self.compose.read_bytes(), self.original)
+        self.assertFalse(self.pins.exists())
+
+    def test_a_held_rollback_restores_the_files_and_starts_nothing(self) -> None:
+        self.env.sys.up_rcs = [1, 0]
+        self.lose_gate_on("up")
+        outcome, lines = self.set_pin()
+        self.assertEqual(outcome, "failed")
+        failed = step(lines, "failed")
+        self.assertIs(failed["rolled_back"], True)
+        self.assertIn("rolled back to 4.0.17.2952-ls312", failed["message"])
+        self.assertIn("not started: the boot gate status is media-lost", failed["message"])
+        self.assertEqual(len(self.ups()), 1, "only the first up ran")
+        self.assertEqual(self.compose.read_bytes(), self.original)
+        self.assertFalse(self.pins.exists())
 
 
 if __name__ == "__main__":

@@ -76,6 +76,7 @@ class EndToEnd(unittest.TestCase):
             "stacks_dir": str(stacks),
             "media_mount": str(self.root / "media"),
             "bootgate_status_file": str(self.root / "status"),
+            "bootgate_run_status_file": str(self.root / "run-state" / "status"),
             "cache_dir": str(self.root / "cache"),
             "docker": str(bins / "docker"),
             "systemctl": str(bins / "systemctl"),

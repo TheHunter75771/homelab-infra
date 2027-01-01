@@ -152,6 +152,8 @@ mission_control_tailnet_range6: fd7a:115c:a1e0::/48
 # The interface real tailscale serve traffic arrives on (Q2-1: the guard's input rule lets :8443 in only from here).
 # Preflight checks it exists (`ip link show`).
 mission_control_tailscale_iface: tailscale0
+# The oldest Tailscale the guard holds with (README, "Local-access guard"); preflight refuses an older one.
+mission_control_tailscale_min: "1.98.0"
 
 # --- tailscale serve ---
 # Role ai_control's defaults (AI Control's port and serve port), read with include_vars so nothing is copied; and

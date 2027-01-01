@@ -77,6 +77,7 @@
         ai_control_userns_sysctl: "{{ test_tmp }}/userns-1"
         # The guard: the interface check stands in for `ip link show tailscale0`; the probe from the repo.
         ai_control_iface_check_argv: [/usr/bin/true]
+        ai_control_tailscale_version_argv: [printf, "1.98.0\n  tailscale commit: x\n"]
         ai_control_guard_probe_src: "{{ test_repo }}/roles/ai_control/files/guard_probe.py"
 
     - name: Scratch dirs and the synthetic sysctl files
@@ -380,6 +381,18 @@
         - name: guard users an upper-case name
           vars: {ai_control_guard_allow_users: [root, Mc]}
           task: "Preflight | the guard's allowed users are account names and include root"
+        - name: Tailscale 1.96.5
+          vars: {ai_control_tailscale_version_argv: [printf, "1.96.5\n  tailscale commit: x"]}
+          task: "Preflight | Tailscale is new enough for the local-access guard"
+        - name: Tailscale 1.97.99
+          vars: {ai_control_tailscale_version_argv: [printf, "1.97.99"]}
+          task: "Preflight | Tailscale is new enough for the local-access guard"
+        - name: an unreadable Tailscale version
+          vars: {ai_control_tailscale_version_argv: [printf, "unknown"]}
+          task: "Preflight | Tailscale is new enough for the local-access guard"
+        - name: no Tailscale version at all
+          vars: {ai_control_tailscale_version_argv: [printf, ""]}
+          task: "Preflight | Tailscale is new enough for the local-access guard"
         - name: tailscale interface missing
           vars: {ai_control_iface_check_argv: [/usr/bin/false]}
           task: "Preflight | the guard's addresses are ai-box's tailnet IPv4 and IPv6, on an existing tailscale interface"
@@ -1201,7 +1214,12 @@
         - {name: the dial probe crashed, want: fail, dial6: ''}
         # The probe's own verdict counts on its own, whatever the upstream label says.
         - {name: the probe flags exposure, want: fail, dial4: '{"dial": 101, "upstream": "closed", "exposed": true}'}
+        # tailscaled (1.98 or newer) hands a loopback dial back to the caller; an upgraded one is a failure whatever it returned.
+        - {name: the loopback dial was upgraded and answered, want: fail, dial_lo: '{"dial": 101, "upstream": "http 200", "exposed": true}'}
+        - {name: the loopback dial was upgraded only, want: fail, dial_lo: '{"dial": 101, "upstream": "tls: WRONG_VERSION_NUMBER", "exposed": false}'}
+        - {name: the loopback dial probe crashed, want: fail, dial_lo: ''}
         - {name: only one dial ran, want: fail, dials: one}
+        - {name: the loopback dial didn't run, want: fail, dials: two}
         - {name: S sees tailscaled.sock, want: fail, ns_tailscaled: true}
         - {name: S doesn't see the helper socket, want: fail, ns_helper: false}
         - {name: S not running, want: fail, pid: "0"}
@@ -1232,6 +1250,13 @@
           - names[0] == 'Reload systemd for ai-control'
           - names.index('Reload ai-control guard') < names.index('Restart aictl-helper socket') < names.index('Restart ai-control')
           - includes == ['verify_summary.yml', 'verify_guard.yml']
+          - >-
+            (lookup('ansible.builtin.file', playbook_dir ~ '/../tasks/verify_guard.yml') | from_yaml
+             | selectattr('register', 'defined') | selectattr('register', 'equalto', 'ai_control_guard_dial') | first).loop
+            == '{{ "{{" }} ai_control_guard_dials {{ "}}" }}'
+          - ai_control_guard_dials | map(attribute='host') | list == ['fd7a:115c:a1e0::a', '100.64.0.10', '127.0.0.1']
+          - ai_control_guard_dials | map(attribute='port') | map('int') | list == [443, 443, 8095]
+          - ai_control_tailscale_min == '1.98.0'
           - verify[0]['ansible.builtin.command'].argv[2] == '{{ "{{" }} ai_control_guard_unit {{ "}}" }}'
           - "'nftables' in ai_control_packages"
         quiet: true

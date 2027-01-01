@@ -162,6 +162,12 @@ header from any local process.
   `flush ruleset` would otherwise run after it). S `Requires=` it, so S never listens unguarded. A changed file is applied with
   a reload (`nft -f`), never a restart (which would stop S).
 
+**Tailscale 1.98 or newer.** The output rule trusts sockets owned by root, tailscaled's among them. That is only right from
+Tailscale 1.98 on, where the local API no longer opens loopback connections for other accounts (the same requirement as role
+movie_request, CONTRACTS §19.4). Tailscale is installed outside this repo, so preflight reads `tailscale version` and stops
+below `ai_control_tailscale_min` (1.98.0), or when the version can't be read, before anything is written. Update Tailscale on
+ai-box first, then converge.
+
 **Users that don't exist yet.** Names are resolved to uids on every converge. A listed user that doesn't exist is **skipped
 with a warning**, never opened; root must resolve. Why this and not "fail": `mc` is created by role mission_control, and
 `playbooks/mission-control.yml` runs after `playbooks/ai-control.yml`, so on the very first deploy `mc` can't exist yet, and a
@@ -183,6 +189,7 @@ with only what they use bound back in, read-only:
 - the table is loaded;
 - as **root** and as **nobody**, TCP to `<tailnet_ip>:443` and `[<tailnet IPv6>]:443` is refused;
 - `127.0.0.1:8095` is accepted for root and for every other allowed user that exists (`mc`), refused for nobody;
+- as nobody, a local-API dial to `127.0.0.1:8095` is never upgraded (tailscaled hands it back to the caller);
 - as nobody, tailscaled's local API dialling ai-box's own IPv6 and IPv4 :443 gets **no HTTP answer at all** through the dial
   (no 200, no JSON, not even a 502). `files/guard_probe.py` sends the dial and, only on a `101`, a TLS handshake plus one
   `GET /api/summary`;
@@ -239,7 +246,7 @@ roles/ai_control/tests/run.sh       # from anywhere; runs from the repo root wit
 
 `tests/test_ai_control.yml` runs against `tests/inventory.yml` (synthetic; a fake `pc` host carries G's port list). It runs the
 role's own task files into a scratch dir, with stub handlers and no root, and covers:
-- **preflight:** passes, and 102 refusals: no, short or spaced token; no token and no token file to keep; userns 0 or missing; the
+- **preflight:** passes, and 106 refusals: Tailscale 1.96.5, 1.97.99, unreadable or missing; no, short or spaced token; no token and no token file to keep; userns 0 or missing; the
   agent serving another port; S and the agent agreeing on a port that isn't in G's list; a port not in G's list; role-owned config or helper keys; the account named docker;
   and 23 `ai_control_container_allow` values (empty list, a string, a mapping, `0.0.0.0/0`, `0.0.0.0`, `0.0.0.0/32`, a /24 after a
   good /32, a /31, the whole pool, `/320`, an octet over 255, two addresses in one entry, a name, IPv6, a number, a nested list, a
@@ -284,7 +291,7 @@ role's own task files into a scratch dir, with stub handlers and no root, and co
   - the local-API dial probe against a stand-in for tailscaled (`tests/fake_localapi.py`): the request it sends (POST
     `/localapi/v0/dial`, `Upgrade: ts-dial`, `Dial-Host`, `Dial-Port`), and how it reads a 403, a reset after 101, a 200 JSON
     (exposed), a 403 JSON (exposed), a 502 text, and a missing socket;
-  - `verify_guard_assert.yml` with canned answers: 3 healthy shapes pass; 20 fail (table missing, root reaching serve on IPv4
+  - `verify_guard_assert.yml` with canned answers: 3 healthy shapes pass; 24 fail (the loopback dial upgraded, crashed or not run, table missing, root reaching serve on IPv4
     or IPv6, root refused by S, nobody reaching S or serve, a timeout instead of a reset, a crashed or empty probe, mc refused
     or crashed, a dial answered as Noah, JSON or any HTTP answer through the dial, the probe's own exposure flag, a crashed dial probe, one dial only, S
     seeing tailscaled.sock or not the helper socket, S not running);

@@ -32,6 +32,7 @@ want(last.get("when") == ["mission_control_verify | bool", "not ansible_check_mo
      f"verify.yml's include must be when [mission_control_verify | bool, not ansible_check_mode], is {last.get('when')}")
 
 defaults = load("defaults/main.yml")
+want(defaults.get("mission_control_tailscale_min") == "1.98.0", "mission_control_tailscale_min must default to 1.98.0")
 want(defaults.get("mission_control_verify") is True, "mission_control_verify must default to true")
 
 service = load("tasks/service.yml")
@@ -61,6 +62,9 @@ want("mission_control_sandbox" in yaml.safe_dump(load("tasks/verify_check_config
      "check-config must run under mission_control_sandbox")
 
 vars_ = load("vars/main.yml")
+want([(t["host"], t["port"]) for t in vars_["mission_control_localapi_targets"]][-1]
+     == ("127.0.0.1", "{{ mission_control_listen_port | int }}"), "the last local-API dial must be the server's loopback port")
+want(vars_.get("mission_control_tailscale_version_argv") == ["tailscale", "version"], "preflight must run `tailscale version`")
 pip = vars_["mission_control_pip_argv"]
 want(pip[1:4] == ["-I", "-m", "pip"], f"pip must run as `python -I -m pip`, is {pip}")
 want(pip[0] == "{{ mission_control_venv_new_python }}", "pip must install into venv.new, never the live venv")
